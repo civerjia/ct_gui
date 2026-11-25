@@ -213,6 +213,15 @@ def read_board_health(link: "ControllerLink", channels) -> dict | None:
                          "fail_streak": raw[o + 1], "probe_fails": raw[o + 2],
                          "lost_for_ms": u32(o + 3), "next_probe_ms": u32(o + 7),
                          "lost_count": u16(o + 11), "recover_count": u16(o + 13)}
+        # Appended by RP2350 fw 14e9e6a: 8 x 14 bytes of CC visit diagnostics.
+        # Absent on older firmware -- then "cc" is missing, never zeros.
+        base = 9 + 8 * 15
+        if len(raw) >= base + 8 * 14:
+            names = ("visits", "fails", "fails_after_other", "gap_max_ms", "gaps_over_3s",
+                     "revives", "rearms")
+            for m in range(8):
+                o = base + m * 14
+                boards[m]["cc"] = {n: u16(o + 2 * i) for i, n in enumerate(names)}
         out[c] = {"dark": bool(raw[2] & 0x01), "dark_for_ms": u32(3), "dark_count": u16(7),
                   "boards": boards}
     return out
