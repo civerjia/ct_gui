@@ -439,7 +439,7 @@ class ControllerLink:
         # "unknown" / None means the firmware did not report a cause. Logging a
         # bare 0 or an empty string there would read as "no cause", which is a
         # claim we were never given.
-        self._log_stm_wipers("after STM32 RESET #%d" % (self._stm_resets + 1))
+        self._log_stm_wipers("after STM32 RESET #%d" % self._stm_resets)
         if not cause or cause == "unknown":
             log.warning("%s: STM32 RESET #%d — cause NOT REPORTED by this firmware "
                         "(uptime %s -> %s ms)", self.name, self._stm_resets, prev, up)
