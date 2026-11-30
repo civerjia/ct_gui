@@ -161,6 +161,8 @@ class ControllerLink:
         # RP2350 behind it. (monotonic t, ms or None for a failed request)
         self.wifi: dict[str, Any] = {}
         self._wifi_at = 0.0
+        self._rssi_logged: float | None = None
+        self._rssi_logged_at = 0.0
         self._http_hist: deque = deque(maxlen=240)
         # monotonic time this link's bridge went down and stayed down (None =
         # up, or never connected). auto_connect replaces a host that has been
@@ -235,6 +237,8 @@ class ControllerLink:
         (2026-11-20: C2's -22 dBm under Power 2 after it was disconnected)."""
         self.wifi = {}
         self._wifi_at = 0.0
+        self._rssi_logged: float | None = None
+        self._rssi_logged_at = 0.0
         self._http_hist.clear()
         self.stm = {}
         self.stm_good = None
@@ -378,6 +382,7 @@ class ControllerLink:
                     w = fetch_wifi_diag(host)
                     w["at"] = time.time()
                     self.wifi = w
+                    self._log_rssi(w)
             time.sleep(1.0)
 
     # The STM32 counts as OFFLINE after this long without a heartbeat. Well
@@ -440,6 +445,27 @@ class ControllerLink:
             detail = f" fault={stm.get('fault_type')} pc=0x{int(stm['fault_pc']):08X}"
         log.warning("%s: STM32 RESET #%d — cause=%s%s (uptime %s -> %s ms)",
                     self.name, self._stm_resets, cause, detail, prev, up)
+
+    # backend.log gets a line when a bridge's RSSI moves this far from the last
+    # logged value, and at least once an hour (the user, 2026-11-30: when P1's
+    # signal got worse could not be answered from the log).
+    RSSI_LOG_STEP_DB = 5
+    RSSI_LOG_EVERY_S = 3600.0
+
+    def _log_rssi(self, w: dict) -> None:
+        v = w.get("rssi")
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            if self._rssi_logged is not None:
+                log.warning("%s: WiFi RSSI could not be read (%s)", self.name, w.get("error") or "no rssi")
+                self._rssi_logged = None
+            return
+        prev, now = self._rssi_logged, time.monotonic()
+        if prev is None or abs(v - prev) >= self.RSSI_LOG_STEP_DB or now - self._rssi_logged_at >= self.RSSI_LOG_EVERY_S:
+            how = "first reading" if prev is None else f"was {prev} dBm"
+            lvl = logging.WARNING if prev is not None and v - prev <= -self.RSSI_LOG_STEP_DB else logging.INFO
+            log.log(lvl, "%s: WiFi RSSI %s dBm (%s, AP %s, channel %s)", self.name, v, how,
+                    w.get("ap_bssid"), w.get("channel"))
+            self._rssi_logged, self._rssi_logged_at = v, now
 
     def link_quality(self, window_s: float = 60.0) -> dict[str, Any]:
         """WiFi signal and recent latency, the ESP32 alone and the RP2350

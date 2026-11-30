@@ -5133,7 +5133,11 @@ SERIES_MAX_POINTS = 200_000         # per series, whatever the rate
 # fo_v (focus rail) and sp_st (Spellman GetStatus bits as an int, bit k = the
 # k-th of its 17 bits) only for the record and incident evidence: the 11-01
 # over-current was a focus-rail sag the plot did not have.
-SERIES_NAMES = ("sp_kv", "sp_ma", "vac", "em_v", "em_i", "gmc_cpm", "gmc_usvh", "fo_v", "sp_st")
+# rssi1 / rssi2: each bridge ESP32's WiFi RSSI (dBm), one reading per
+# WIFI_DIAG_PERIOD_S. The user, 2026-11-30: "when did P1's signal get worse?"
+# could not be answered -- it was only ever held in memory.
+SERIES_NAMES = ("sp_kv", "sp_ma", "vac", "em_v", "em_i", "gmc_cpm", "gmc_usvh", "fo_v", "sp_st",
+                "rssi1", "rssi2")
 _SERIES_LOCK = threading.Lock()
 _SERIES = {n: collections.deque(maxlen=SERIES_MAX_POINTS) for n in SERIES_NAMES}
 _SERIES_LAST_ADS = [None]           # the shared ADS result last recorded (no duplicates)
@@ -5399,6 +5403,7 @@ def series_compact(now: float | None = None) -> list:
 def _series_flush_loop() -> None:
     last_compact = 0.0
     while not _STOPPING.wait(SERIES_FLUSH_S):
+        series_from_wifi()
         series_flush()
         power_flush()
         if time.monotonic() - last_compact >= SERIES_COMPACT_S:
@@ -5410,6 +5415,25 @@ def _series_flush_loop() -> None:
                 log.warning("series compaction failed: %s", exc)
     series_flush()
     power_flush()
+
+
+_SERIES_LAST_WIFI: dict = {}        # controller id -> "at" of the reading last recorded
+
+
+def series_from_wifi() -> None:
+    """Record each bridge's newest RSSI once (rssi<cid>). A failed read has no
+    rssi and records nothing -- a gap, never a made-up value."""
+    for cid, c in list(CONTROLLERS.items()):
+        name = f"rssi{cid}"
+        if name not in _SERIES:
+            continue
+        w = getattr(c, "wifi", None) or {}
+        at, v = w.get("at"), w.get("rssi")
+        if at is None or at == _SERIES_LAST_WIFI.get(cid):
+            continue
+        _SERIES_LAST_WIFI[cid] = at
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            series_add(name, float(v), float(at))
 
 
 def series_from_ads(r) -> None:
