@@ -163,6 +163,7 @@ class ControllerLink:
         self._wifi_at = 0.0
         self._rssi_logged: float | None = None
         self._rssi_logged_at = 0.0
+        self._stm_seen: dict = {}
         self._http_hist: deque = deque(maxlen=240)
         # monotonic time this link's bridge went down and stayed down (None =
         # up, or never connected). auto_connect replaces a host that has been
@@ -239,6 +240,7 @@ class ControllerLink:
         self._wifi_at = 0.0
         self._rssi_logged: float | None = None
         self._rssi_logged_at = 0.0
+        self._stm_seen: dict = {}
         self._http_hist.clear()
         self.stm = {}
         self.stm_good = None
@@ -364,6 +366,7 @@ class ControllerLink:
                 try:
                     stm = fetch_stm32_status(host)
                     self._note_stm_reset(stm)
+                    self._note_stm_changes(stm)
                     self.stm = stm
                     if isinstance(stm, dict) and not stm.get("error"):
                         self.stm_good, self.stm_good_at = stm, time.monotonic()
@@ -436,6 +439,7 @@ class ControllerLink:
         # "unknown" / None means the firmware did not report a cause. Logging a
         # bare 0 or an empty string there would read as "no cause", which is a
         # claim we were never given.
+        self._log_stm_wipers("after STM32 RESET #%d" % (self._stm_resets + 1))
         if not cause or cause == "unknown":
             log.warning("%s: STM32 RESET #%d — cause NOT REPORTED by this firmware "
                         "(uptime %s -> %s ms)", self.name, self._stm_resets, prev, up)
@@ -445,6 +449,48 @@ class ControllerLink:
             detail = f" fault={stm.get('fault_type')} pc=0x{int(stm['fault_pc']):08X}"
         log.warning("%s: STM32 RESET #%d — cause=%s%s (uptime %s -> %s ms)",
                     self.name, self._stm_resets, cause, detail, prev, up)
+
+    def _log_stm_wipers(self, why: str) -> None:
+        """The three DS3502 setpoints (ev emission V, ei emission current limit,
+        fv focus V) read back and logged. An STM32 reset returns them to the
+        chip default; 2026-11-30 ei sat at 0 after one and nobody knew."""
+        host = self.host
+        if not host:
+            return
+        got = {}
+        for ch in ("ev", "ei", "fv"):
+            try:
+                r = stm32_ds3502_get(host, ch)
+                got[ch] = r.get("wiper") if isinstance(r, dict) and r.get("ok") else f"unread ({(r or {}).get('error')})"
+            except Exception as exc:
+                got[ch] = f"unread ({exc})"
+        log.warning("%s: DS3502 wipers %s: ev=%s ei=%s fv=%s", self.name, why,
+                    got["ev"], got["ei"], got["fv"])
+
+    # STM32 status fields whose every change goes to backend.log (state, not
+    # measurements). hb_fails is logged when it grows.
+    STM_LOGGED_FIELDS = ("stm_state", "stm_flags", "hv_feedback_lost", "link_alive",
+                         "i2c_present_bits", "reset_flags", "fw_build")
+
+    def _note_stm_changes(self, stm: dict) -> None:
+        if not isinstance(stm, dict) or stm.get("error"):
+            return
+        seen = self._stm_seen
+        changes = []
+        for k in self.STM_LOGGED_FIELDS:
+            if k not in stm:
+                continue
+            v = stm.get(k)
+            if k in seen and seen[k] != v:
+                changes.append(f"{k} {seen[k]} -> {v}")
+            seen[k] = v
+        hb = stm.get("hb_fails")
+        if isinstance(hb, int) and isinstance(seen.get("hb_fails"), int) and hb > seen["hb_fails"]:
+            changes.append(f"hb_fails +{hb - seen['hb_fails']} (now {hb})")
+        if isinstance(hb, int):
+            seen["hb_fails"] = hb
+        if changes:
+            log.warning("%s: STM32 status changed: %s", self.name, "; ".join(changes))
 
     # backend.log gets a line when a bridge's RSSI moves this far from the last
     # logged value, and at least once an hour (the user, 2026-11-30: when P1's

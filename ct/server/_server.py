@@ -5136,8 +5136,10 @@ SERIES_MAX_POINTS = 200_000         # per series, whatever the rate
 # rssi1 / rssi2: each bridge ESP32's WiFi RSSI (dBm), one reading per
 # WIFI_DIAG_PERIOD_S. The user, 2026-11-30: "when did P1's signal get worse?"
 # could not be answered -- it was only ever held in memory.
+# http1 / http2: each bridge ESP32's HTTP answer time (ms); rtt1 / rtt2: the
+# RP2350's PING answer time through it (ms). A failed request records nothing.
 SERIES_NAMES = ("sp_kv", "sp_ma", "vac", "em_v", "em_i", "gmc_cpm", "gmc_usvh", "fo_v", "sp_st",
-                "rssi1", "rssi2")
+                "rssi1", "rssi2", "http1", "http2", "rtt1", "rtt2")
 _SERIES_LOCK = threading.Lock()
 _SERIES = {n: collections.deque(maxlen=SERIES_MAX_POINTS) for n in SERIES_NAMES}
 _SERIES_LAST_ADS = [None]           # the shared ADS result last recorded (no duplicates)
@@ -5417,23 +5419,38 @@ def _series_flush_loop() -> None:
     power_flush()
 
 
-_SERIES_LAST_WIFI: dict = {}        # controller id -> "at" of the reading last recorded
+_SERIES_LAST_LINK: dict = {}        # (name) -> marker of the reading last recorded
+
+
+def _num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
 def series_from_wifi() -> None:
-    """Record each bridge's newest RSSI once (rssi<cid>). A failed read has no
-    rssi and records nothing -- a gap, never a made-up value."""
+    """Record each bridge's newest link readings once: RSSI (rssi<cid>), ESP32
+    HTTP answer time (http<cid>), RP2350 PING answer time (rtt<cid>). A failed
+    read records nothing -- a gap, never a made-up value."""
+    now_wall, now_mono = time.time(), time.monotonic()
     for cid, c in list(CONTROLLERS.items()):
-        name = f"rssi{cid}"
-        if name not in _SERIES:
-            continue
         w = getattr(c, "wifi", None) or {}
         at, v = w.get("at"), w.get("rssi")
-        if at is None or at == _SERIES_LAST_WIFI.get(cid):
-            continue
-        _SERIES_LAST_WIFI[cid] = at
-        if isinstance(v, (int, float)) and not isinstance(v, bool):
-            series_add(name, float(v), float(at))
+        if f"rssi{cid}" in _SERIES and at is not None and at != _SERIES_LAST_LINK.get(f"rssi{cid}"):
+            _SERIES_LAST_LINK[f"rssi{cid}"] = at
+            if _num(v):
+                series_add(f"rssi{cid}", float(v), float(at))
+        hist = getattr(c, "_http_hist", None)
+        if f"http{cid}" in _SERIES and hist:
+            last = _SERIES_LAST_LINK.get(f"http{cid}", 0.0)
+            for tm, ms in list(hist):
+                if tm > last:
+                    _SERIES_LAST_LINK[f"http{cid}"] = tm
+                    if _num(ms):
+                        series_add(f"http{cid}", round(float(ms), 1), now_wall - (now_mono - tm))
+        rp_last, rtt = getattr(c, "rp_last", 0.0), getattr(c, "rp_rtt_ms", None)
+        if f"rtt{cid}" in _SERIES and rp_last and rp_last != _SERIES_LAST_LINK.get(f"rtt{cid}"):
+            _SERIES_LAST_LINK[f"rtt{cid}"] = rp_last
+            if _num(rtt):
+                series_add(f"rtt{cid}", round(float(rtt), 1), float(rp_last))
 
 
 def series_from_ads(r) -> None:
