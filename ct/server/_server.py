@@ -1590,6 +1590,15 @@ def _atomic_write(path, text: str, tries: int = 15, wait_s: float = 0.2) -> None
             time.sleep(wait_s)
 
 
+_DEAD_NO_REASON_PREFIX = "(no reason recorded"
+
+
+def _dead_reason_written(entry) -> bool:
+    """True when a dead-list entry says WHY (not a script's placeholder)."""
+    r = str((entry or {}).get("reason", "")).strip()
+    return bool(r) and not r.startswith(_DEAD_NO_REASON_PREFIX)
+
+
 def _dead_save() -> None:
     # atomic: a crash mid-write must not truncate the mask
     _atomic_write(DEAD_STATE_PATH,
@@ -9435,9 +9444,18 @@ class CtHandler(BaseHTTPRequestHandler):
                         # every entry -- 2026-10-06 every reason read "heat-short
                         # survey ..." and the original ones were gone.
                         kept = {f: DEAD_FIDS[f] for f in fids if f in DEAD_FIDS}
+                        # A "set" never drops an entry that carries a written
+                        # reason: those are taken off only by an explicit
+                        # op "remove". 2026-12-02 a script's set at start-up
+                        # dropped 18/19 (grid shorted to focus, marked with a
+                        # reason on 11-30) three times, and the run then fired
+                        # them -- every one an HV-guard trip.
+                        protected = {f: e for f, e in DEAD_FIDS.items()
+                                     if f not in set(fids) and _dead_reason_written(e)}
                         DEAD_FIDS.clear()
                         for f in fids:
                             DEAD_FIDS[f] = kept.get(f) or dict(entry)
+                        DEAD_FIDS.update(protected)
                     elif op == "add":
                         for f in fids:
                             DEAD_FIDS.setdefault(f, dict(entry))   # keep the ORIGINAL provenance
@@ -9447,11 +9465,22 @@ class CtHandler(BaseHTTPRequestHandler):
                     after = set(DEAD_FIDS)
                     _dead_save()
                 added, removed = sorted(after - before), sorted(before - after)
+                kept_out = sorted(protected) if op == "set" else []
                 if added or removed:
                     log.warning("dead filaments changed by %s: +%s -%s (reason=%r) -> now %s",
                                 self._client(), added, removed, reason, sorted(after))
-                return self._json({"ok": True, "space": "fid", "added": added,
-                                   "removed": removed, "dead": sorted(after)}, HTTPStatus.OK)
+                if kept_out:
+                    log.warning("dead filaments: %s's set left out %s, KEPT -- they carry a written "
+                                "reason and only op \"remove\" takes them off (%s)", self._client(),
+                                kept_out, "; ".join(f"{f}: {DEAD_FIDS[f].get('reason', '')[:80]}"
+                                                    for f in kept_out))
+                out = {"ok": True, "space": "fid", "added": added,
+                       "removed": removed, "dead": sorted(after)}
+                if kept_out:
+                    out["kept"] = kept_out
+                    out["warning"] = (f"{kept_out} not in this set but KEPT dead: they carry a written "
+                                      f"reason; only op 'remove' takes them off")
+                return self._json(out, HTTPStatus.OK)
 
             elif path == "/api/channel-mask":
                 # Set the channel enable mask. The HOST poll set (SCAN_MASK) is the

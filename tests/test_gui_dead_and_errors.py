@@ -263,9 +263,21 @@ check("set keeps an already-dead filament's original reason",
       and S.DEAD_FIDS[dead_f].get("by") == "gui", str(S.DEAD_FIDS.get(dead_f)))
 check("set gives a newly dead filament this call's reason",
       S.DEAD_FIDS[other_f].get("reason") == "script boilerplate", str(S.DEAD_FIDS.get(other_f)))
-_dead({"op": "set", "fids": [other_f], "reason": "again"})
-check("set still removes what is not in the list", dead_f not in S.DEAD_FIDS
-      and S.DEAD_FIDS[other_f].get("reason") == "script boilerplate", str(S.DEAD_FIDS))
+# A set must not drop an entry that carries a written reason (2026-12-02: a
+# script's set at start-up dropped 18/19, then the run fired them). Only an
+# explicit op "remove" takes it off. A placeholder-reason entry still goes.
+r = _dead({"op": "set", "fids": [other_f], "reason": "again"})
+check("set keeps a reasoned entry it leaves out, and says so",
+      dead_f in S.DEAD_FIDS and S.DEAD_FIDS[dead_f].get("reason") == "open circuit (2 mA capped)"
+      and r.get("kept") == [dead_f] and dead_f in r.get("dead", []), str(r))
+third_f = live_f
+S.DEAD_FIDS[third_f] = {"reason": "(no reason recorded \u2014 set by ct_simple_control)",
+                        "by": "ct_simple_control", "at": "2026-12-02"}
+r = _dead({"op": "set", "fids": [other_f], "reason": "again"})
+check("set still removes a placeholder-reason entry it leaves out",
+      third_f not in S.DEAD_FIDS and dead_f in S.DEAD_FIDS, str(r))
+r = _dead({"op": "remove", "fids": [dead_f]})
+check("op remove takes a reasoned entry off", dead_f not in S.DEAD_FIDS and not r.get("kept"), str(r))
 srv.shutdown()
 
 S.DEAD_FIDS.clear()
