@@ -387,6 +387,12 @@ body:not([data-view="debug"]) .dbg-only { display: none; }
 .hv-test.err { color: #d39e00; }
 .status-tile.active { box-shadow: 0 0 0 2px #ff9a3d; }
 .tile-title { font-family: var(--mono); font-size: 8px; color: var(--muted); align-self: flex-start; }
+.tile-head { display: flex; justify-content: space-between; align-items: baseline; width: 100%; gap: 2px; }
+.tile-fid { font-family: var(--mono); font-size: 9px; font-weight: 800; color: #2f3a45; }
+.status-tile.dead .tile-fid { color: #ffb4a8; }
+.legend-fid { font-size: 11px; margin-right: 2px; }
+.bm-dead-reason { flex: 1; }
+.bm-dead-reason input { width: 100%; min-width: 0; }
 .tile-dots { display: flex; gap: 1px; }
 .tile-dots .dot { width: 8px; height: 8px; border-radius: 3px; display: inline-flex; align-items: center; justify-content: center; font-size: 7px; font-weight: 800; color: #fff; }
 .tile-measure { font-family: var(--mono); font-size: 8px; color: var(--muted); display: flex; flex-direction: column; align-items: center; line-height: 1.15; width: 100%; max-width: 100%; overflow: hidden; }

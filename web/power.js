@@ -174,6 +174,7 @@ const BOARDS_HTML = `
     <span class="legend-item"><span class="dot absent">·</span> absent</span>
     <span class="legend-item"><span class="ps-chip ps-stop">STOP</span><span class="ps-chip ps-sleep">SLEEP</span><span class="ps-chip ps-standby">STBY</span><span class="ps-chip ps-idle">IDLE</span><span class="ps-chip ps-active">ACTIVE</span><span class="ps-chip ps-voltage">VOLT</span> power state</span>
     <span class="legend-item"><span class="ps-chip ps-dead">DEAD</span> marked dead (refused power)</span>
+    <span class="legend-item"><span class="tile-fid legend-fid">#83</span> FID (physical filament number, what the dead list uses)</span>
     <span class="legend-item"><span class="ps-chip ps-lost">LOST</span> board stopped answering (retrying)</span>
     <span class="legend-item"><span class="ps-chip ps-dark">DARK</span> whole channel not answering</span>
     <span class="hint">Shift-click = block · Ctrl/Cmd-click = toggle</span>
@@ -217,6 +218,14 @@ const BOARDS_HTML = `
     <div class="bm-set-row">
       <label class="numlabel" id="bmBatchStateArgRow"><span id="bmBatchArgUnit">Current (mA)</span> <input id="bmBatchStateArg" type="number" min="0" value="1000" /></label>
       <button id="bmBatchApplyState" class="xs quick">Apply state (sel)</button>
+    </div>
+    <div class="block-title" style="margin-top:6px">Dead list <span class="hint">by FID · applies to all selected · a dead filament is refused any power</span></div>
+    <div class="bm-set-row">
+      <label class="numlabel bm-dead-reason">Reason <input id="bmDeadReason" type="text" placeholder="why (required to mark dead)" /></label>
+    </div>
+    <div class="bm-btn-row">
+      <button id="bmDeadMark" class="xs" title="Mark every selected sub-board's filament DEAD (by FID), with the reason above">Mark dead (sel)</button>
+      <button id="bmDeadClear" class="xs" title="Take every selected sub-board's filament off the dead list -- scripts and this GUI may then power it again">Clear dead (sel)</button>
     </div>
   </div>
 
@@ -327,7 +336,11 @@ const boardTiles = new Map();
 // -- see the innerHTML comment above renderBoardGrid() for why this has to
 // go all the way down, not just at the outer tile level.
 function buildTileParts(tile) {
+  const head = document.createElement('span'); head.className = 'tile-head';
   const title = document.createElement('span'); title.className = 'tile-title';
+  // FID = the physical filament number the backend (and the dead list) uses.
+  const fid = document.createElement('span'); fid.className = 'tile-fid';
+  head.append(title, fid);
   const dots = document.createElement('span'); dots.className = 'tile-dots';
   const dotP = document.createElement('span'); dotP.className = 'dot';
   const dotI = document.createElement('span'); dotI.className = 'dot';
@@ -340,8 +353,8 @@ function buildTileParts(tile) {
   const iSpan = document.createElement('span');
   measure.append(dash, vSpan, iSpan);
   const ps = document.createElement('span'); ps.className = 'ps-chip';
-  tile.append(title, ps, dots, measure);
-  tile._parts = { title, ps, dotP, dotI, dotT, dotF, dash, vSpan, iSpan };
+  tile.append(head, ps, dots, measure);
+  tile._parts = { title, fid, ps, dotP, dotI, dotT, dotF, dash, vSpan, iSpan };
 }
 
 // Short power-state labels for the tile chip (full name in the tooltip).
@@ -403,7 +416,8 @@ function renderBoardGrid() {
       + (chEnabled(b.channel) ? '' : ' masked')
       + (b.channel === boardPrimary.channel && b.mux_port === boardPrimary.mux_port ? ' active' : '');
     const p = tile._parts;
-    p.title.textContent = b.label;   // the filament number is in the tooltip
+    p.title.textContent = b.label;
+    p.fid.textContent = b.fid == null ? '' : `#${b.fid}`;
     p.ps.textContent = b.gate_stuck ? 'GATE ON' : b.channel_dark ? 'DARK' : b.lost ? 'LOST' : b.unregulated ? 'UNREG' : b.dead ? 'DEAD'
       : !b.present ? '' : (PS_SHORT[psName] || '?');
     p.ps.hidden = !b.gate_stuck && !b.channel_dark && !b.lost && !b.unregulated && !b.dead && !b.present;
@@ -430,7 +444,7 @@ function renderBoardGrid() {
           + 'It is brought back to its commanded state when it answers.'
         : b.recovering ? `${b.label} recovering: back from a loss, returning to its commanded state (ACTIVE goes through IDLE first).`
         : b.dead ? `${b.label} (filament #${b.fid}) is marked DEAD${b.dead_reason ? `: ${b.dead_reason}` : ''}. `
-          + 'The backend refuses to power it (STOP/SLEEP still allowed). Clear it in the dead-filament list to use it again.'
+          + 'The backend refuses to power it (STOP/SLEEP still allowed). Select it and press "Clear dead" (or use the dead-filament list) to use it again.'
         : b.present ? `${b.label} (filament #${b.fid}) — ${psName || 'power state unknown'}`
           + (b.power_state_src === 'backend' ? ' (last commanded; firmware did not report)' : '')
         : `${b.label}: no board answers here.`;
@@ -681,6 +695,47 @@ function wireBoards() {
   $p('bmSelPresent').onclick = () => { boardSel.clear(); boardCache.forEach((b) => b.present && chEnabled(b.channel) && boardSel.add(bKey(b))); anchorFromSel(); renderBoardGrid(); };
   $p('bmSelAll').onclick = () => { boardSel.clear(); for (let c = 0; c < 8; c++) { if (!chEnabled(c)) continue; for (let m = 0; m < 8; m++) boardSel.add(`${c}.${m}`); } anchorFromSel(); renderBoardGrid(); };
   $p('bmSelClear').onclick = () => { boardSel.clear(); anchorFromSel(); renderBoardGrid(); };
+  // Dead list from the matrix: the selected cells' FIDs (cells with no FID,
+  // i.e. no filament mapped there, are left out and said so).
+  const selectedFids = () => {
+    const sel = boardCache.filter((b) => boardSel.has(bKey(b)));
+    return { rows: sel.filter((b) => b.fid != null), unmapped: sel.filter((b) => b.fid == null).map((b) => b.label) };
+  };
+  const afterDeadChange = async () => {
+    if (state.syncBackendDead) state.syncBackendDead();
+    await refreshBoards();
+  };
+  $p('bmDeadMark').onclick = async () => {
+    const { rows, unmapped } = selectedFids();
+    if (!rows.length) { bmMsg('Mark dead: select one or more sub-boards first' + (unmapped.length ? ` (${unmapped.join(', ')} have no filament)` : '') + '.'); return; }
+    const reason = $p('bmDeadReason').value.trim();
+    if (!reason) { bmMsg('Mark dead: give a reason -- nothing clears a dead entry on its own, so it has to say why.'); return; }
+    const fids = rows.map((b) => b.fid).sort((a, b) => a - b);
+    const list = rows.map((b) => `${b.label} = FID ${b.fid}${b.dead ? ' (already dead)' : ''}`).join('\n');
+    if (!confirm(`Mark ${fids.length} filament(s) on P${pwTarget} DEAD?\n\n${list}\n\nReason: ${reason}\n\n`
+      + 'The backend refuses any power to them until they are cleared.')) return;
+    const r = await postJ('/api/dead-fids', { op: 'add', fids, reason });
+    bmMsg(r && r.ok
+      ? `Marked dead: ${r.added && r.added.length ? 'FID ' + r.added.join(', ') : 'nothing new (already dead)'}. Dead list: ${(r.dead || []).join(', ')}`
+        + (unmapped.length ? ` · skipped (no filament): ${unmapped.join(', ')}` : '')
+      : `Not marked: ${(r && r.error) || 'no reply'}`);
+    if (r && r.ok) $p('bmDeadReason').value = '';
+    await afterDeadChange();
+  };
+  $p('bmDeadClear').onclick = async () => {
+    const { rows } = selectedFids();
+    const dead = rows.filter((b) => b.dead);
+    if (!dead.length) { bmMsg('Clear dead: none of the selected sub-boards is marked dead.'); return; }
+    const fids = dead.map((b) => b.fid).sort((a, b) => a - b);
+    const list = dead.map((b) => `${b.label} = FID ${b.fid}: ${b.dead_reason || '(no reason recorded)'}`).join('\n');
+    if (!confirm(`Clear ${fids.length} filament(s) on P${pwTarget} from the dead list?\n\n${list}\n\n`
+      + 'Every script and this GUI may then power them again.')) return;
+    const r = await postJ('/api/dead-fids', { op: 'remove', fids });
+    bmMsg(r && r.ok
+      ? `Cleared: ${r.removed && r.removed.length ? 'FID ' + r.removed.join(', ') : 'nothing (already clear)'}. Dead list: ${(r.dead || []).join(', ') || 'empty'}`
+      : `Not cleared: ${(r && r.error) || 'no reply'}`);
+    await afterDeadChange();
+  };
   // Channel-enable mask (mirror of the I²C-section control). Get = present scan
   // (its response reflects channel_mask back via app.js); Set = push the mask.
   renderBoardMaskBits();
