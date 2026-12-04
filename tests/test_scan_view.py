@@ -204,6 +204,8 @@ def make(rig: Rig):
         if getattr(rig, "pending", 0) > 0:          # edges arriving over time (30 ms apart)
             rig.pending -= 1
             rig.edges(1)
+        if Clock.t < getattr(rig, "stall_until", 0.0):
+            return {}                                # link stall: the firmware fires on, unseen
         return {"state": 4 if rig.fault else rig.state, "stopReason": 5 if rig.fault else 0,
                 "totalPulsesDone": rig.done, "entryIndex": rig.cur, "gated": True,
                 "unsafeSlots": 0, "off_mismatches": 0, "droppedEdges": rig.dropped,
@@ -268,6 +270,8 @@ def make(rig: Rig):
                                 body.get("max_voltage_drop_mv")))
                 return {"ok": True, "response": {"raw": [0, 0, 0, 0x60, 0xEA, 0xF4, 0x01]}}
             if cmd == "SHV_ROW":
+                if Clock.t < getattr(rig, "stall_until", 0.0):
+                    return {"ok": False, "error": "timeout"}   # link stall: no reply
                 return {"ok": True, "response": {"raw": [0, rig.row_cmd(body["controller"], body["row"],
                                                                         body["action"])]}}
             if cmd == "CH_GET_HOT":
@@ -713,6 +717,33 @@ hot_wait = lambda r: sum(x.get("waited_s") or 0 for x in r["rows"][4:])  # noqa:
 check("recent samples outweigh old ones: far less time hot-and-waiting, no stall",
       r_recent["ok"] and hot_wait(r_recent) < 0.6 * hot_wait(r_old) and stall(r_recent) < 0.3,
       (hot_wait(r_recent), hot_wait(r_old), stall(r_recent)))
+
+# --- a link stall is ridden through, not a stop (2026-12-04 17:59: both bridges
+# silent ~16 s, the run stopped on "no pulse for 14.8 s") --------------------
+def stall_run(stall_s):
+    FL = [20, 21, 22, 23, 24, 25]
+    rig = Rig(hot_after={f: 0.5 for f in FL})
+
+    def on_armed(f):
+        rig.pending = 20
+        if f == 22 and not getattr(rig, "stalled_once", False):
+            rig.stalled_once = True
+            rig.stall_until = Clock.t + stall_s
+    r = make(rig).scan_view(FL, trigger="ext", on_armed=on_armed, **{**ARGS, "num_pulses": 20})
+    return r, rig
+
+
+r, rig = stall_run(8.0)            # longer than no_pulse_timeout (3 + 0.5 + 2 = 5.5 s here)
+check("an 8 s link stall mid-run: the run goes on to the end, every filament fired 20/20",
+      not r.get("stopped") and r.get("completed") and all(x["fired"] == 20 for x in r["rows"])
+      and [x["filament"] for x in r["rows"]] == [20, 21, 22, 23, 24, 25], (r.get("stopped"),
+      [(x["filament"], x["fired"], x.get("skipped")) for x in r["rows"]]))
+check("...the stall is reported (link_stalls, the row it hit)",
+      len(r.get("link_stalls") or []) == 1 and r["link_stalls"][0]["for_s"] >= 8.0 - 1.5 - 0.1   # seen from LINK_STALL_S on
+      and r["rows"][2].get("link_stall"), (r.get("link_stalls"), r["rows"][2].get("link_stall")))
+r, rig = stall_run(45.0)
+check("a stall past LINK_STALL_MAX_S stops the run, and says why",
+      "not answering" in (r.get("stopped") or ""), r.get("stopped"))
 
 # --- a board at STOP is not armable: fake turn, not a refused arm (2026-11-01) ---
 rig = Rig()

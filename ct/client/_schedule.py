@@ -1364,6 +1364,12 @@ class _ScheduleMixin:
     HEAT_DEV_K = 2.0
     HEAT_FACTOR_MAX = 3.0      # the run factor is kept within 1/3 .. 3
     HEAT_DEFAULT_S = 3.0       # no history and nothing seen this run yet
+    # A controller whose SHV status the run has not read for this long is
+    # "stalled" (link stall): ride through it ...
+    LINK_STALL_S = 1.5
+    # ... for at most this long; past it the run stops (and so do row commands'
+    # retries for a reply).
+    LINK_STALL_MAX_S = 30.0
 
     class _ScanStop(Exception):
         """A DANGEROUS fault: stop now (the finally makes everything safe)."""
@@ -2010,9 +2016,46 @@ class _ScheduleMixin:
                         return
                     raise_(j, wait)
 
+            # ---- link stalls: ride through, do not stop ----------------------
+            # 2026-12-04 17:59 both bridges stopped answering for ~16 s (RSSI
+            # fine, ESP32 HTTP fine): no SHV status, so no pulse could be
+            # counted and no row released, and the run stopped on "no pulse for
+            # 14.8 s". The user: keep going rather than stop. A stall is the
+            # run's OWN status reads failing; during one, "no pulse" is not
+            # judged, a row's pulse wait is extended, and row commands are
+            # retried (LINK_STALL_MAX_S); once the link is back the row that was
+            # hit is finished or skipped and the run goes on. Only a stall
+            # longer than LINK_STALL_MAX_S stops it.
+            link_seen = {c: time.monotonic() for c in ctrls}
+            stall = {"since": None, "grace_until": 0.0}
+            out["link_stalls"] = []
+
+            def shv_st(c):
+                st = self.shv_status(c) or {}
+                if "state" in st:
+                    link_seen[c] = time.monotonic()
+                return st
+
+            def stalled():
+                now = time.monotonic()
+                return any(now - link_seen.get(c, now) > self.LINK_STALL_S for c in armed)
+
             def dangers(first_armed_at, last_pulse_at):
+                now = time.monotonic()
+                if stalled():
+                    if stall["since"] is None:
+                        stall["since"] = now
+                    elif now - stall["since"] > self.LINK_STALL_MAX_S:
+                        raise self._ScanStop(
+                            f"controller(s) {[c for c in armed if now - link_seen[c] > self.LINK_STALL_S]} "
+                            f"not answering for {now - stall['since']:.0f} s (LINK_STALL_MAX_S)")
+                elif stall["since"] is not None:
+                    out["link_stalls"].append({"at_s": round(stall["since"] - t0, 2),
+                                               "for_s": round(now - stall["since"], 2)})
+                    stall["since"] = None
+                    stall["grace_until"] = now + no_pulse_s   # the pulses it hid are not "none"
                 for c in armed:
-                    st = self.shv_status(c) or {}
+                    st = shv_st(c)
                     if st.get("state") == SHV_FAULT:
                         raise self._ScanStop(
                             f"SHV fault on controller {c}: reason "
@@ -2031,7 +2074,8 @@ class _ScheduleMixin:
                 why = self._vacuum_refusal(g.get("vacuum"))
                 if why:
                     raise self._ScanStop(why)
-                if first_armed_at is not None and time.monotonic() - last_pulse_at > no_pulse_s:
+                if (first_armed_at is not None and stall["since"] is None
+                        and now >= stall["grace_until"] and now - last_pulse_at > no_pulse_s):
                     raise self._ScanStop(f"no pulse at all for {no_pulse_s:g} s "
                                          f"(no_pulse_timeout_s) -- is the trigger source alive?")
 
@@ -2161,10 +2205,10 @@ class _ScheduleMixin:
                     to_idle(pending_idle)
                     pending_idle = None
                 if fw[i] is not None:
-                    res = self._shv_row(armed, fw[i], 1)
+                    res = self._shv_row(armed, fw[i], 1, until_s=self.LINK_STALL_MAX_S)
                     if any(v != 0 for v in res.values()):
                         raise self._ScanStop(f"row {fw[i]}: could not skip ({res})")
-                drops0 = {c: int((self.shv_status(c) or {}).get("droppedEdges") or 0) for c in ctrls}
+                drops0 = {c: int(shv_st(c).get("droppedEdges") or 0) for c in ctrls}
                 row["armed_s"] = since()
                 turn_started(i)
                 if first_armed_at is None:
@@ -2176,7 +2220,7 @@ class _ScheduleMixin:
                     end = time.monotonic() + float(shot_wait_timeout_s)
                     quiet_end = None
                     while True:
-                        st = self.shv_status(head) or {}
+                        st = shv_st(head)
                         got = int(st.get("droppedEdges") or 0) - drops0.get(head, 0)
                         if got >= n or time.monotonic() > end:
                             break
@@ -2196,7 +2240,7 @@ class _ScheduleMixin:
                         poll_hot()
                         drain_log_page()
                         time.sleep(0.05)
-                drops1 ={c: int((self.shv_status(c) or {}).get("droppedEdges") or 0) for c in ctrls}
+                drops1 = {c: int(shv_st(c).get("droppedEdges") or 0) for c in ctrls}
                 out["ignored_edges"] += sum(max(0, drops1[c] - drops0[c]) for c in ctrls)
                 row["ignored_edges"] = got
                 last_pulse_at = time.monotonic()
@@ -2265,8 +2309,8 @@ class _ScheduleMixin:
                     check_at = time.monotonic() + 0.5
                 # Count BEFORE the release: once released, an edge fires at once
                 # (ext), and a count read after it would not include that pulse.
-                done0 = (self.shv_status(own) or {}).get("totalPulsesDone") or 0
-                res = self._shv_row(armed, fw[i], 0)
+                done0 = shv_st(own).get("totalPulsesDone") or 0
+                res = self._shv_row(armed, fw[i], 0, until_s=self.LINK_STALL_MAX_S)
                 if any(v != 0 for v in res.values()):
                     dangers(first_armed_at, last_pulse_at)   # a guard trip says why
                     raise self._ScanStop(
@@ -2294,7 +2338,7 @@ class _ScheduleMixin:
                 fired = 0
                 counted_before = sum(r["counted"] for r in rows)
                 while True:
-                    st = self.shv_status(own) or {}
+                    st = shv_st(own)
                     fired_now = int(st.get("totalPulsesDone") or 0) - int(done0)
                     if fired_now > fired:
                         fired = fired_now
@@ -2305,9 +2349,17 @@ class _ScheduleMixin:
                         drain_events()
                     if (st.get("entryIndex") or 0) > fw[i] or st.get("state") == SHV_COMPLETE:
                         break
+                    if (trig_err or time.monotonic() > wait_end) and stalled():
+                        # Blind: whether it fired is unknown. Wait for the link
+                        # (dangers() stops the run past LINK_STALL_MAX_S), then
+                        # count what fired and finish or skip the rest.
+                        row["link_stall"] = True
+                        dangers(first_armed_at, last_pulse_at)
+                        time.sleep(0.1)
+                        continue
                     if trig_err or time.monotonic() > wait_end:
                         dangers(first_armed_at, last_pulse_at)   # a guard trip says why
-                        res = self._shv_row(armed, fw[i], 2, until_s=3.0)
+                        res = self._shv_row(armed, fw[i], 2, until_s=self.LINK_STALL_MAX_S)
                         if any(v != 0 for v in res.values()):
                             raise self._ScanStop(
                                 f"row {fw[i]} (filament {f}): {fired} of {n} pulses, and the "
