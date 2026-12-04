@@ -666,7 +666,10 @@ check("row after a dead one: its arrival seen while 50 fired / the fake turn ran
       and row52["waited_s"] > 0.5, row52)
 check("...its true heating time is learned (arrive = heat - settle)",
       recs.get(52, {}).get("arrive_s") is not None
-      and abs(recs[52]["arrive_s"] - (row52["heat_s"] - 0.5)) < 1e-6, recs.get(52))
+      # what the backend stores (filament_perf_record: arrive_raw_s = arrive_s -
+      # settle_ms) must be the heating time WITHOUT settle, settle taken off ONCE
+      and abs((recs[52]["arrive_s"] - recs[52]["settle_ms"] / 1000.0)
+              - (row52["heat_s"] - 0.5)) < 1e-6, recs.get(52))
 r, recs = arrival_run(poll_s=100.0)           # as before the fix: no poll outside the hot wait
 check("an arrival seen only at its own turn is NOT learned (an upper bound, not a sample)",
       r["rows"][2]["hot_uncertainty_s"] > 0.5 and recs.get(52, {}).get("arrive_s", 0) is None

@@ -1901,7 +1901,10 @@ class _ScheduleMixin:
             def learn(f, a):
                 sv = learned.get(f)
                 if sv is None:
-                    learned[f] = [a, a / 2.0]
+                    # v starts at 0: one sample says nothing about the spread,
+                    # and a guessed spread is lead for nothing (a / 2 gave
+                    # s + 2v = 2a: rows heated ~3 s early, rig 2026-12-04).
+                    learned[f] = [a, 0.0]
                     return
                 err = a - sv[0]
                 sv[0] += self.HEAT_GAIN * err
@@ -1939,6 +1942,35 @@ class _ScheduleMixin:
                 run_arrivals.append(arrive)
                 learn(f, arrive)
 
+            turn_at = {"last": None, "row": None}
+
+            def until_turn(i, j):
+                """Seconds from NOW until row j's turn starts. Counted from when the
+                turn in progress (row k) really started: it ends at last + one
+                turn (or now, if it is running over), then one turn per row. Until
+                2026-12-04 it was (j - i) turns from the current row, whatever
+                part of the turn had already gone: the estimate stood still for a
+                whole turn and jumped at the next, raising a row up to a turn late."""
+                te = turn_est()
+                k = turn_at["row"]
+                if k is None:
+                    return (j - i) * te
+                now = time.monotonic()
+                return max(now, turn_at["last"] + te) + (j - k - 1) * te - now
+
+            def turn_started(k):
+                """A turn (real or fake) starts: the time since the last one is
+                what a turn really takes -- pulses AND the release / on_armed /
+                bookkeeping between turns. Until 2026-12-04 a turn was armed ->
+                done only (~0.6 s of a real ~0.85 s): the wait before a row k
+                turns ahead came out 0.25 s * k short, so rows were heated up to
+                3 s before they were needed. A turn that had to wait for its
+                filament to get hot (stalled) is not a turn's length: left out."""
+                now = time.monotonic()
+                if turn_at["last"] is not None and not turn_at.get("stalled"):
+                    turn_times.append(now - turn_at["last"])
+                turn_at["last"], turn_at["row"] = now, k
+
             def turn_est():
                 if turn_times:
                     return sorted(turn_times)[len(turn_times) // 2]
@@ -1970,7 +2002,7 @@ class _ScheduleMixin:
                         return
                     if rows[j].get("skipped") or rows[j]["raise_s"] is not None:
                         continue
-                    wait = (j - i) * turn_est()      # until its turn starts
+                    wait = until_turn(i, j)          # until its turn starts
                     if preheat_ahead == "auto":
                         if wait > heat_est(fils[j]) + float(preheat_margin_s):
                             return
@@ -2134,6 +2166,7 @@ class _ScheduleMixin:
                         raise self._ScanStop(f"row {fw[i]}: could not skip ({res})")
                 drops0 = {c: int((self.shv_status(c) or {}).get("droppedEdges") or 0) for c in ctrls}
                 row["armed_s"] = since()
+                turn_started(i)
                 if first_armed_at is None:
                     first_armed_at = time.monotonic()
                 last_pulse_at = time.monotonic()
@@ -2174,6 +2207,7 @@ class _ScheduleMixin:
                 row = rows[i]
                 own = int(sites[f]["controller"])
                 ch, pos = int(sites[f]["channel"]), int(sites[f]["position"])
+                turn_at["stalled"] = False
                 preheat(i)
                 if row.get("skipped"):
                     fake_turn(i, f, row["skipped"])
@@ -2213,6 +2247,7 @@ class _ScheduleMixin:
                         dangers(first_armed_at, last_pulse_at)
                         links_ok()
                         check_at = time.monotonic() + 0.5
+                    turn_at["stalled"] = True          # its turn came, it was not hot
                     preheat(i)
                     drain_log_page()       # not hot yet: the wait reads the log
                     time.sleep(0.05)
@@ -2247,6 +2282,7 @@ class _ScheduleMixin:
                     except Exception:
                         pass
                 row["armed_s"] = since()
+                turn_started(i)
                 if last_done_at is not None:
                     row["gap_s"] = round(time.monotonic() - last_done_at, 3)
                 if first_armed_at is None:
@@ -2296,7 +2332,6 @@ class _ScheduleMixin:
                 row["counted"] = fired      # incl. pulses staged 0x00 (not hot)
                 row["done_s"] = since()
                 last_done_at = time.monotonic()
-                turn_times.append(row["done_s"] - row["armed_s"])
                 if row.get("skipped"):
                     (out["partial"] if fired else out["skipped"]).append(f)
                 elif fired < n:
@@ -2431,7 +2466,11 @@ class _ScheduleMixin:
                      # Only an arrival seen within HOT_SAMPLE_MAX_S is learned: one
                      # seen late is an upper bound, and learning it feeds the
                      # preheat lead back into heat_est() (see note_hot).
-                     "arrive_s": (round(r["heat_s"] - settle_s, 3)
+                     # arrive_s is raise -> HOT, settle included: the backend
+                     # takes settle_ms off itself (arrive_raw_s). Until
+                     # 2026-12-04 it was taken off here too -- every stored
+                     # sample 1 settle (0.8 s on the rig) short.
+                     "arrive_s": (round(r["heat_s"], 3)
                                   if r.get("heat_s") is not None
                                   and r.get("hot_uncertainty_s") is not None
                                   and r["hot_uncertainty_s"] <= self.HOT_SAMPLE_MAX_S
