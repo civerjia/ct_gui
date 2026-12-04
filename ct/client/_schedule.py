@@ -1358,6 +1358,12 @@ class _ScheduleMixin:
     HOT_POLL_S = 0.25
     # ... and only an arrival seen within this window (s) is learned by heat_est().
     HOT_SAMPLE_MAX_S = 0.5
+    # heat_est(): smoothed arrival s and deviation v per filament, each sample
+    # moving them by HEAT_GAIN; estimate (s + HEAT_DEV_K * v) * run factor.
+    HEAT_GAIN = 0.25
+    HEAT_DEV_K = 2.0
+    HEAT_FACTOR_MAX = 3.0      # the run factor is kept within 1/3 .. 3
+    HEAT_DEFAULT_S = 3.0       # no history and nothing seen this run yet
 
     class _ScanStop(Exception):
         """A DANGEROUS fault: stop now (the finally makes everything safe)."""
@@ -1875,16 +1881,63 @@ class _ScheduleMixin:
                     hist = {}
             turn_times: list = []      # seconds per finished turn, this run
 
+            # ---- learned heating time (raise -> arrival, settle not included) ----
+            # Until 2026-12-04 this was the 75th percentile of up to 30 stored
+            # samples, read once at the start: one slow sample held it up for
+            # 30 views, and nothing seen during the run changed it (17:02 that
+            # day everything heated in 5-6.9 s instead of 3-4 s; the estimate
+            # stayed put and #76 was not hot in time). Now, as TCP estimates a
+            # round trip (Jacobson/Karels): per filament a smoothed value s and
+            # mean deviation v, each new sample moving them by HEAT_GAIN, the
+            # estimate s + HEAT_DEV_K * v -- a filament that varies gets more
+            # lead, a steady one less. During the run every arrival seen
+            # (hot_uncertainty_s <= HOT_SAMPLE_MAX_S) updates its filament, and
+            # its ratio to what was expected moves a run-wide factor on every
+            # estimate still to come: a slow-heating day is followed at once.
+            learned: dict = {}         # f -> [s, v]
+            run_ratios: list = []      # this run: seen arrival / expected s
+            run_arrivals: list = []    # this run: every seen arrival (no history needed)
+
+            def learn(f, a):
+                sv = learned.get(f)
+                if sv is None:
+                    learned[f] = [a, a / 2.0]
+                    return
+                err = a - sv[0]
+                sv[0] += self.HEAT_GAIN * err
+                sv[1] += self.HEAT_GAIN * (abs(err) - sv[1])
+
+            # filament_perf() is already in YOUR numbering (int keys). Looked up
+            # by the FID until 2026-10-30: a renumbered filament got another
+            # filament's arrival history (0 read #16's). Samples are stored in
+            # time order; only those near this run's voltage count.
+            for f in fils:
+                for x in ((hist.get(int(f)) or {}).get("samples") or []):
+                    if (x.get("arrive_raw_s") is not None and x.get("mv") is not None
+                            and abs(int(x["mv"]) - mv[f]) <= 300):
+                        learn(f, float(x["arrive_raw_s"]))
+
+            def run_factor():
+                if not run_ratios:
+                    return 1.0
+                r = sorted(run_ratios)[len(run_ratios) // 2]
+                return min(self.HEAT_FACTOR_MAX, max(1.0 / self.HEAT_FACTOR_MAX, r))
+
             def heat_est(f):
-                # filament_perf() is already in YOUR numbering (int keys). Looked
-                # up by the FID until 2026-10-30: a renumbered filament got
-                # another filament's arrival history (0 read #16's).
-                h = hist.get(int(f)) or {}
-                near = sorted(x["arrive_raw_s"] for x in (h.get("samples") or [])
-                              if x.get("arrive_raw_s") is not None and x.get("mv") is not None
-                              and abs(int(x["mv"]) - mv[f]) <= 300)
-                arrive = near[min(len(near) - 1, int(0.75 * len(near)))] if len(near) >= 2 else 3.0
-                return arrive + settle_s
+                sv = learned.get(f)
+                if sv is not None:
+                    return (sv[0] + self.HEAT_DEV_K * sv[1]) * run_factor() + settle_s
+                if run_arrivals:                # no history: what this run has seen
+                    return sorted(run_arrivals)[(3 * len(run_arrivals)) // 4] + settle_s
+                return self.HEAT_DEFAULT_S + settle_s
+
+            def saw_arrival(f, arrive):
+                """An arrival seen in time: learn it now, for the rest of the run."""
+                sv = learned.get(f)
+                if sv is not None and sv[0] > 0.05:
+                    run_ratios.append(arrive / sv[0])
+                run_arrivals.append(arrive)
+                learn(f, arrive)
 
             def turn_est():
                 if turn_times:
@@ -1991,6 +2044,8 @@ class _ScheduleMixin:
                         rj["hot_s"] = now
                         seen_from = rj["raise_s"] if prev is None else max(prev, rj["raise_s"])
                         rj["hot_uncertainty_s"] = round(now - seen_from, 3)
+                        if rj["hot_uncertainty_s"] <= self.HOT_SAMPLE_MAX_S:
+                            saw_arrival(fj, max(0.0, now - rj["raise_s"] - settle_s))
                 return masks
 
             def poll_hot():

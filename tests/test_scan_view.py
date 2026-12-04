@@ -174,7 +174,9 @@ def make(rig: Rig):
             return {"ok": True, "filaments": {str(ORDER[u]): {
                 "current_mA": 2000, "cc_mode": 3 if u in rig.fault_cc else 0}}}
         if path.startswith("/api/filament-perf"):
-            return {"ok": True, "filaments": {}}
+            # The backend's table: FID keys, samples in time order.
+            return {"ok": True, "filaments": {str(ORDER[u]): {"filament": ORDER[u], "samples": s}
+                                              for u, s in getattr(rig, "perf", {}).items()}}
         if path == "/api/idle-voltage":
             # The backend's table: keyed by FID, like everything on the wire.
             return {"ok": True, "filaments": {
@@ -669,6 +671,45 @@ r, recs = arrival_run(poll_s=100.0)           # as before the fix: no poll outsi
 check("an arrival seen only at its own turn is NOT learned (an upper bound, not a sample)",
       r["rows"][2]["hot_uncertainty_s"] > 0.5 and recs.get(52, {}).get("arrive_s", 0) is None
       and recs[52].get("error") is None, (r["rows"][2], recs.get(52)))
+
+# --- heat_est learns DURING the run, and recent samples outweigh old ones -----
+# (2026-12-04 17:02: everything heated in 5-6.9 s instead of 3-4 s; the estimate,
+# read once at the start, stayed put -- #76 not hot in time, others fired late)
+def learning_run(fl, hot_after, perf, factor_max=None):
+    rig = Rig(hot_after={f: hot_after for f in fl})
+    rig.perf = perf
+    ct = make(rig)
+    if factor_max is not None:
+        ct.HEAT_FACTOR_MAX = factor_max
+    r = ct.scan_view(fl, trigger="ext", on_armed=lambda f: setattr(rig, "pending", 20),
+                     **{**ARGS, "num_pulses": 20, "heat_timeout_s": 6.0})
+    return r
+
+
+FL = list(range(60, 72))
+said_fast = {f: [{"mv": MV[f], "arrive_raw_s": 1.0}] * 10 for f in FL}   # history: 1.0 s
+slow = learning_run(FL, 3.0, said_fast)                  # today: 3.0 - 0.5 settle = 2.5 s
+frozen = learning_run(FL, 3.0, said_fast, factor_max=1.0)   # no in-run learning
+# stall: the run stood still waiting for a row to get hot (its turn had come)
+stall = lambda r, k=4: round(sum(max(0.0, r["rows"][i]["armed_s"] - r["rows"][i - 1]["done_s"])  # noqa: E731
+                                 for i in range(k, len(r["rows"]))), 2)
+check("slower heating today: learned during the run -- the later rows no longer stall the run",
+      slow["ok"] and stall(slow) < 0.3 and stall(frozen) > 2.0, (stall(slow), stall(frozen)))
+check("...so the run is shorter, not longer, than with the estimate frozen",
+      slow["elapsed_s"] < frozen["elapsed_s"] - 2.0, (slow["elapsed_s"], frozen["elapsed_s"]))
+
+# Recent samples win. The backend keeps 30: 10 old ones say 4.0 s, the last 20
+# say 1.0 s. The 75th percentile still said 4.0 s (until 23 of 30 had turned
+# over); the smoothed estimate follows within a few samples -> heated close to
+# its turn instead of ~4 s early (no time spent ACTIVE for nothing).
+recent = {f: ([{"mv": MV[f], "arrive_raw_s": 4.0}] * 10 + [{"mv": MV[f], "arrive_raw_s": 1.0}] * 20)
+          for f in FL}
+r_recent = learning_run(FL, 1.5, recent)
+r_old = learning_run(FL, 1.5, {f: [{"mv": MV[f], "arrive_raw_s": 4.0}] * 30 for f in FL})
+hot_wait = lambda r: sum(x.get("waited_s") or 0 for x in r["rows"][4:])  # noqa: E731
+check("recent samples outweigh old ones: far less time hot-and-waiting, no stall",
+      r_recent["ok"] and hot_wait(r_recent) < 0.6 * hot_wait(r_old) and stall(r_recent) < 0.3,
+      (hot_wait(r_recent), hot_wait(r_old), stall(r_recent)))
 
 # --- a board at STOP is not armable: fake turn, not a refused arm (2026-11-01) ---
 rig = Rig()
