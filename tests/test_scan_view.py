@@ -632,6 +632,44 @@ check("pulse log: every row still has exactly its own 20 records",
       all(len(x["records"]) == 20 and all(q["filament"] == x["filament"] for q in x["records"])
           for x in r["rows"]), [(x["filament"], len(x["records"])) for x in r["rows"]])
 
+# --- arrival seen in EVERY wait loop, and only a seen arrival is learned ------
+# (2026-12-04: hot was polled only while the CURRENT row waited, so the row after
+# a dead one became "hot" at its own turn and heat_est learned its preheat lead:
+# P2 CH2.1 3.9-4.1 s unseen vs 1.2-2.0 s seen)
+def arrival_run(poll_s=None):
+    rig = Rig(hot_after={50: 0.2, 52: 1.0, 53: 1.0}, dead={51})
+    ct = make(rig)
+    if poll_s is not None:
+        ct.HOT_POLL_S = poll_s
+    perf = []
+    inner = ct._post
+
+    def post(path, body, timeout=None):
+        if path == "/api/filament-perf":
+            perf.append(body)
+        return inner(path, body, timeout)
+    ct._post = post
+    r = ct.scan_view([50, 51, 52, 53], trigger="ext", preheat_ahead=3,
+                     on_armed=lambda f: setattr(rig, "pending", 20),
+                     **{**ARGS, "num_pulses": 20})
+    recs = {USER_OF[x["filament"]]: x for x in (perf[-1]["records"] if perf else [])}
+    return r, recs
+
+
+r, recs = arrival_run()
+row52 = r["rows"][2]
+check("row after a dead one: its arrival seen while 50 fired / the fake turn ran",
+      r["ok"] is False and r["skipped"] == [51] and row52["fired"] == 20
+      and abs(row52["heat_s"] - 1.0) <= 0.35 and row52["hot_uncertainty_s"] <= 0.35
+      and row52["waited_s"] > 0.5, row52)
+check("...its true heating time is learned (arrive = heat - settle)",
+      recs.get(52, {}).get("arrive_s") is not None
+      and abs(recs[52]["arrive_s"] - (row52["heat_s"] - 0.5)) < 1e-6, recs.get(52))
+r, recs = arrival_run(poll_s=100.0)           # as before the fix: no poll outside the hot wait
+check("an arrival seen only at its own turn is NOT learned (an upper bound, not a sample)",
+      r["rows"][2]["hot_uncertainty_s"] > 0.5 and recs.get(52, {}).get("arrive_s", 0) is None
+      and recs[52].get("error") is None, (r["rows"][2], recs.get(52)))
+
 # --- a board at STOP is not armable: fake turn, not a refused arm (2026-11-01) ---
 rig = Rig()
 rig.at_stop = {21}

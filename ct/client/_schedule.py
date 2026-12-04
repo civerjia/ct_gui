@@ -1354,6 +1354,10 @@ class _ScheduleMixin:
     # SHV_ROW 0x84, CH_GET_HOT 0x85) on every controller it uses.
     _ROW_RESULT = {0: "ok", 1: "not gated (firmware too old?)", 2: "not armed/running",
                    3: "not the next row", 4: "busy", 5: "bad action"}
+    # Arrival ("hot") is polled from EVERY wait loop at most this often (s) ...
+    HOT_POLL_S = 0.25
+    # ... and only an arrival seen within this window (s) is learned by heat_est().
+    HOT_SAMPLE_MAX_S = 0.5
 
     class _ScanStop(Exception):
         """A DANGEROUS fault: stop now (the finally makes everything safe)."""
@@ -1565,7 +1569,8 @@ class _ScheduleMixin:
         "ignored_edges" (the fake turns' edges, dropped on purpose),
         "suppressed_not_hot", "rows": [{"filament", "board",
         "mv", "fired", "wanted", "skipped"?, "fake_armed"?, "ignored_edges"?,
-        "heat_s" (raise -> hot), "waited_s"
+        "heat_s" (raise -> hot), "hot_uncertainty_s" (it got hot within this
+        long before hot_s; over HOT_SAMPLE_MAX_S it is not learned), "waited_s"
         (hot, waiting for its turn), "gap_s" (previous filament's last pulse ->
         this on_armed), "on_armed_s", "records", "measured"?, "mams"?,
         "on_mismatch"? (a MOSFET read back open and the current did not prove
@@ -1959,10 +1964,23 @@ class _ScheduleMixin:
                             raise self._ScanStop(f"controller {c} lost for more than "
                                                  f"{link_lost_timeout_s:g} s")
 
+            hot_poll = {"at": None}    # since() of the last CH_GET_HOT poll
+
             def note_hot():
                 """One CH_GET_HOT per controller: record when each raised row
-                FIRST became hot, so its time hot-and-waiting is known."""
+                FIRST became hot, so its time hot-and-waiting is known.
+                hot_uncertainty_s: it became hot somewhere in this window before
+                hot_s (since the previous poll, or since its raise). 2026-12-04
+                this ran only while the CURRENT row waited to get hot -- never
+                during a fake turn or while pulses fired -- so a row hot long
+                before its turn (always the one after a dead row) was "hot" at
+                its own turn: its learned heating time was the lead it had been
+                GIVEN (P2 CH2.1 7274 mV: 3.9-4.1 s unseen vs 1.2-2.0 s seen), and
+                heat_est() learned its own preheat lead back."""
                 masks = self._hot_masks(ctrls)
+                now = since()
+                prev = hot_poll["at"]
+                hot_poll["at"] = now
                 for j, rj in enumerate(rows):
                     fj = fils[j]
                     if rj["raise_s"] is None or rj["hot_s"] is not None or fj not in hot_now:
@@ -1970,8 +1988,17 @@ class _ScheduleMixin:
                     mj = masks.get(int(sites[fj]["controller"]))
                     if mj is not None and (mj[0][int(sites[fj]["channel"])]
                                            >> int(sites[fj]["position"])) & 1:
-                        rj["hot_s"] = since()
+                        rj["hot_s"] = now
+                        seen_from = rj["raise_s"] if prev is None else max(prev, rj["raise_s"])
+                        rj["hot_uncertainty_s"] = round(now - seen_from, 3)
                 return masks
+
+            def poll_hot():
+                """note_hot() at most every HOT_POLL_S, from every wait loop (fake
+                turns, firing), so no row's arrival goes unseen until its turn.
+                CH_GET_HOT is cached on the RP2350: no I2C."""
+                if hot_poll["at"] is None or since() - hot_poll["at"] >= self.HOT_POLL_S:
+                    note_hot()
 
             pending_idle = None        # the previous filament: to IDLE once the next goes
             first_armed_at = None
@@ -2078,9 +2105,10 @@ class _ScheduleMixin:
                             links_ok()
                             check_at = time.monotonic() + 0.5
                         preheat(i + 1)
+                        poll_hot()
                         drain_log_page()
                         time.sleep(0.05)
-                drops1 = {c: int((self.shv_status(c) or {}).get("droppedEdges") or 0) for c in ctrls}
+                drops1 ={c: int((self.shv_status(c) or {}).get("droppedEdges") or 0) for c in ctrls}
                 out["ignored_edges"] += sum(max(0, drops1[c] - drops0[c]) for c in ctrls)
                 row["ignored_edges"] = got
                 last_pulse_at = time.monotonic()
@@ -2204,6 +2232,9 @@ class _ScheduleMixin:
                         links_ok()
                         check_at = time.monotonic() + 0.5
                     preheat(i)
+                    if fired < n - 2:
+                        poll_hot()         # not on the last pulses: the row's end
+                                           # (and the next release) waits for no poll
                     if fired < n:
                         drain_log_page()   # still firing: earlier rows' records
                     time.sleep(0.05)
@@ -2342,7 +2373,13 @@ class _ScheduleMixin:
         try:
             recs = [{"filament": int(self._fid_of(r["filament"])), "mv": r["mv"],
                      "settle_ms": int(settle_ms),
-                     "arrive_s": (round(r["heat_s"] - settle_s, 3) if r.get("heat_s") is not None
+                     # Only an arrival seen within HOT_SAMPLE_MAX_S is learned: one
+                     # seen late is an upper bound, and learning it feeds the
+                     # preheat lead back into heat_est() (see note_hot).
+                     "arrive_s": (round(r["heat_s"] - settle_s, 3)
+                                  if r.get("heat_s") is not None
+                                  and r.get("hot_uncertainty_s") is not None
+                                  and r["hot_uncertainty_s"] <= self.HOT_SAMPLE_MAX_S
                                   else None),
                      "waited_s": r.get("waited_s"),
                      **({"error": r["skipped"]} if r.get("skipped") else {})}
