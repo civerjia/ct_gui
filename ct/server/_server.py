@@ -3991,7 +3991,17 @@ def hv_preflight_switches(reason: str, allow_gate_stuck: bool = False) -> dict:
             opened[str(cid)] = _masks_text(closed)
         else:
             problems.append(r.get("error") or f"Power {cid}: could not open {_masks_text(closed)}")
+    with _DEAD_LOCK:
+        dead = set(DEAD_FIDS)
     for g in gate_stuck_list():
+        # A DEAD filament's gate does not block HV (user, 2026-12-08): its
+        # sub-board is usually pulled, and an empty slot always reads Vg ON (no
+        # pull-down, on purpose). Its 595 is still checked above, and the HV
+        # guard still judges by current.
+        if g["filament"] in dead:
+            log.warning("HV preflight %s: Power %d %s (filament %s) gate reads ON, but it is on the "
+                        "dead list -- not blocking", reason, g["controller"], g["switch"], g["filament"])
+            continue
         if allow_gate_stuck:
             log.warning("HV preflight %s: Power %d %s (filament %s) gate is STUCK ON -- passed for a "
                         "low-voltage diagnostic", reason, g["controller"], g["switch"], g["filament"])

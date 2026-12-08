@@ -432,7 +432,9 @@ function renderBoardGrid() {
     p.dash.textContent = b.channel_dark ? 'dark' : b.lost ? `lost ${secs(b.lost_for_ms)}s` : '—';
     tile.title = b.gate_stuck
       ? `${b.label} (filament #${b.fid}): its MOSFET gate reads ON on BOTH feedback sources (165 Vg + TCA9554) `
-        + 'with nothing commanded, across a force-open. Emission/focus ON is refused until it reads off.'
+        + 'with nothing commanded, across a force-open. '
+        + (b.dead ? 'It is on the dead list, so it does not block HV (a pulled sub-board always reads ON).'
+          : 'Emission/focus ON is refused until it reads off. If the sub-board is pulled, mark it dead.')
       : b.unregulated
       ? `${b.label} (filament #${b.fid}): the firmware lists it ABSENT, but a direct read finds its output ON `
         + `(${b.bus_mV} mV, ${b.current_mA} mA; commanded ${psName || '?'}). It is not being regulated -- `

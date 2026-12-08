@@ -134,6 +134,34 @@ found = run({1: p})
 check("welded switch -> recorded, opened False, error", len(found) == 1 and not found[0]["opened"]
       and found[0].get("error"), found)
 
+# 6b. A gate marked STUCK ON blocks HV -- unless its filament is on the dead
+#     list (2026-12-08: P1 CH2.6 pulled, the empty slot reads Vg ON). A dead
+#     filament's 595 is still checked.
+def preflight(rig, dead):
+    keep_dead, keep_stuck = dict(S.DEAD_FIDS), dict(S._VG_STUCK)
+    fid = S.MAPPING.filament_for_board(0, 1, 5)
+    S.DEAD_FIDS.clear()
+    if dead:
+        S.DEAD_FIDS[fid] = {"reason": "gate on"}
+    S._VG_STUCK.clear()
+    S._VG_STUCK[(1, 1, 5)] = {"since": 0.0, "confirmed": True, "fid": fid, "since_iso": "x"}
+    S.CONTROLLERS.clear()
+    S.CONTROLLERS.update({1: rig})
+    try:
+        return S.hv_preflight_switches("test")
+    finally:
+        for d, k in ((S.DEAD_FIDS, keep_dead), (S._VG_STUCK, keep_stuck), (S.CONTROLLERS, saved)):
+            d.clear()
+            d.update(k)
+
+
+r = preflight(Rp(), dead=False)
+check("stuck gate, live filament -> HV refused", not r["ok"] and "CH2.6" in r.get("error", ""), r)
+r = preflight(Rp(), dead=True)
+check("stuck gate, DEAD filament -> HV allowed", r["ok"], r)
+r = preflight(Rp(stuck=[0, 0x20, 0, 0, 0, 0, 0, 0]), dead=True)
+check("DEAD filament whose 595 will not open -> still refused", not r["ok"], r)
+
 # 7. A restart (_STOPPING) ends the sweep and the other background loops. On
 #    Windows the old process stays alive behind the new one; 2026-10-27 its
 #    watchdog kept retrying a timed VOLTAGE against links it had handed over.
