@@ -9,6 +9,7 @@
  */
 
 import { state } from './state.js';
+import { reloadNumbers } from './numbering.js';
 
 const mapApi = async (path, opts) => (await fetch(path, opts)).json();
 const mapPost = (body) => mapApi('/api/mapping', {
@@ -84,6 +85,7 @@ export async function initMapping() {
     try { res = await mapPost({ assignment: mapAssign, group_size: mapGroupSize, upload: true }); }
     catch (e) { if (st) { delete st.dataset.busy; st.className = 'summary bad'; st.textContent = 'Apply failed: ' + e; } return; }
     if (res && res.mapping) ingestMapping(res.mapping);
+    reloadNumbers();
     const up = Object.entries((res && res.uploaded) || {}).map(([k, r]) => `P${k}: ${r.ok ? '✓' : (r.error || '✗')}`);
     if (st) {
       delete st.dataset.busy;

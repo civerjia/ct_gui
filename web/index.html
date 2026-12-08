@@ -106,6 +106,15 @@
             <span class="legend-item"><span class="legend-dot" style="background:none;border:1px solid #f2c14e"></span> collimator window</span>
           </div>
 
+          <div class="row compact" title="Which number is written around the ring. The filaments stay where they are; hover one to see all its numbers.">
+            <span class="hint">numbers on the ring</span>
+            <div class="seg sm" id="ringNumSeg">
+              <button class="seg-btn active" data-num="user" title="User number = ring position">User</button>
+              <button class="seg-btn" data-num="fid" title="Physical filament number">FID</button>
+              <button class="seg-btn" data-num="board" title="Channel.position; Power 2 in yellow">CH</button>
+            </div>
+          </div>
+
           <div class="row compact geo-dims">
             <label class="numlabel">Source Ø <input autocomplete="off" id="sourceDiaInput" type="number" min="80" max="600" step="1" value="436" /> mm</label>
             <label class="numlabel">Detector Ø <input autocomplete="off" id="detDiaInput" type="number" min="20" max="500" step="1" value="308" /> mm</label>
@@ -293,6 +302,15 @@
           </div>
           <div id="mapGrid" class="map-grid"></div>
           <div id="mapStatus" class="summary"></div>
+        </details>
+
+        <!-- Filament numbers: board <-> FID <-> user number, and all 96 side by side -->
+        <details class="card module num-card foldable" data-module="numbers" open>
+          <summary class="section-head foldable-summary">
+            <h2>Filament numbers <span class="hint">— board ↔ FID ↔ user</span></h2>
+            <span id="numCounts" class="summary"></span>
+          </summary>
+          <div id="numbersCard"></div>
         </details>
 
         <!-- Filaments: dead list + a note per filament, by physical number -->

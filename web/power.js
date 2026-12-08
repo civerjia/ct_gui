@@ -12,6 +12,7 @@ import { postJ, sleep } from './net.js';
 import { state } from './state.js';
 import { beat } from './liveness.js';
 import { filamentToBoard, ringOfFid } from './app.js';
+import { userOfFid, onNumbers } from './numbering.js';
 
 let pwTarget = 1;                       // selected controller (1 or 2) — boards/HV-grid
 // The STM32 (HV monitor/setpoints + ADC waveform/pulses) lives only on the MASTER
@@ -175,6 +176,7 @@ const BOARDS_HTML = `
     <span class="legend-item"><span class="ps-chip ps-stop">STOP</span><span class="ps-chip ps-sleep">SLEEP</span><span class="ps-chip ps-standby">STBY</span><span class="ps-chip ps-idle">IDLE</span><span class="ps-chip ps-active">ACTIVE</span><span class="ps-chip ps-voltage">VOLT</span> power state</span>
     <span class="legend-item"><span class="ps-chip ps-dead">DEAD</span> marked dead (refused power)</span>
     <span class="legend-item"><span class="tile-fid legend-fid">#83</span> FID (physical filament number, what the dead list uses)</span>
+    <span class="legend-item"><span class="tile-user legend-fid">U71</span> user number (scripts, ring position); <span class="tile-user moved legend-fid">yellow</span> = not the same as the FID</span>
     <span class="legend-item"><span class="ps-chip ps-lost">LOST</span> board stopped answering (retrying)</span>
     <span class="legend-item"><span class="ps-chip ps-dark">DARK</span> whole channel not answering</span>
     <span class="hint">Shift-click = block · Ctrl/Cmd-click = toggle</span>
@@ -340,6 +342,7 @@ function buildTileParts(tile) {
   const title = document.createElement('span'); title.className = 'tile-title';
   // FID = the physical filament number the backend (and the dead list) uses.
   const fid = document.createElement('span'); fid.className = 'tile-fid';
+  const user = document.createElement('span'); user.className = 'tile-user';
   head.append(title, fid);
   const dots = document.createElement('span'); dots.className = 'tile-dots';
   const dotP = document.createElement('span'); dotP.className = 'dot';
@@ -353,8 +356,8 @@ function buildTileParts(tile) {
   const iSpan = document.createElement('span');
   measure.append(dash, vSpan, iSpan);
   const ps = document.createElement('span'); ps.className = 'ps-chip';
-  tile.append(head, ps, dots, measure);
-  tile._parts = { title, fid, ps, dotP, dotI, dotT, dotF, dash, vSpan, iSpan };
+  tile.append(head, user, ps, dots, measure);
+  tile._parts = { title, fid, user, ps, dotP, dotI, dotT, dotF, dash, vSpan, iSpan };
 }
 
 // Short power-state labels for the tile chip (full name in the tooltip).
@@ -418,6 +421,9 @@ function renderBoardGrid() {
     const p = tile._parts;
     p.title.textContent = b.label;
     p.fid.textContent = b.fid == null ? '' : `#${b.fid}`;
+    const user = b.fid == null ? null : userOfFid(b.fid);
+    p.user.textContent = user == null ? '' : `U${user}`;
+    p.user.classList.toggle('moved', user != null && user !== b.fid);
     p.ps.textContent = b.gate_stuck ? 'GATE ON' : b.channel_dark ? 'DARK' : b.lost ? 'LOST' : b.unregulated ? 'UNREG' : b.dead ? 'DEAD'
       : !b.present ? '' : (PS_SHORT[psName] || '?');
     p.ps.hidden = !b.gate_stuck && !b.channel_dark && !b.lost && !b.unregulated && !b.dead && !b.present;
@@ -460,6 +466,8 @@ function renderBoardGrid() {
   }
   $p('bmSelSummary').textContent = `${boardSel.size} selected · ${present}P ${tps}T ${iso}I ${fault}F`;
 }
+
+onNumbers(renderBoardGrid);   // the user number on each tile
 
 function renderOneBoard() {
   const b = boardCache.find((x) => x.channel === boardPrimary.channel && x.mux_port === boardPrimary.mux_port);
@@ -2227,7 +2235,7 @@ let shotTimer = null;
 function shotSite() {
   const fid = +$p('shotFil').value, b = filamentToBoard && filamentToBoard(fid);
   $p('shotSite').textContent = b
-    ? `P${b.controller} CH${b.channel + 1}.${(b.mux ?? b.mux_port ?? 0) + 1} · ring ${ringOfFid(fid)}`
+    ? `P${b.controller} CH${b.channel + 1}.${(b.mux ?? b.mux_port ?? 0) + 1} · user ${ringOfFid(fid)}`
     : '(no board mapped)';
 }
 function renderShot(r) {

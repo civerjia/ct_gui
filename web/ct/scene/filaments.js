@@ -74,13 +74,6 @@ export function drawFilaments(r) {
       ctx.fillStyle = isActive ? 'rgba(242,140,50,1.0)' : 'rgba(210,140,60,0.75)';
       ctx.beginPath(); ctx.arc(sx, sy, rad, 0, 2 * Math.PI); ctx.fill();
       if (isHover) { ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1.4; r._annulusStroke((masBase + viTop) / 2, a - CT.STEP_DEG / 2, a + CT.STEP_DEG / 2); }
-      if ((i % LABEL_EVERY === 0) || (r.opts.indices && i % 4 === 0) || isActive) {
-        const lr = viTop + 9, ar = a * D2R;
-        ctx.fillStyle = isActive ? '#ff9a9a' : 'rgba(170,190,200,0.7)';
-        ctx.font = (i % LABEL_EVERY === 0 ? '700 ' : '') + '9px var(--mono, monospace)';
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(String(i), r._x(lr * Math.cos(ar)), r._y(lr * Math.sin(ar)));
-      }
       continue;
     }
 
@@ -93,13 +86,6 @@ export function drawFilaments(r) {
       ctx.strokeStyle = 'rgba(120,130,138,0.45)'; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.arc(sx, sy, 2.4, 0, 2 * Math.PI); ctx.stroke();
       if (isHover) { ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1.4; r._annulusStroke((masBase + viTop) / 2, a - CT.STEP_DEG / 2, a + CT.STEP_DEG / 2); }
-      if ((i % LABEL_EVERY === 0) || (r.opts.indices && i % 4 === 0)) {
-        const lr = viTop + 9, ar = a * D2R;
-        ctx.fillStyle = 'rgba(170,190,200,0.4)';
-        ctx.font = (i % LABEL_EVERY === 0 ? '700 ' : '') + '9px var(--mono, monospace)';
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(String(i), r._x(lr * Math.cos(ar)), r._y(lr * Math.sin(ar)));
-      }
       continue;
     }
 
@@ -150,15 +136,28 @@ export function drawFilaments(r) {
       ctx.beginPath(); ctx.arc(sx, sy, rad + 4, 0, 2 * Math.PI); ctx.stroke();
       ctx.setLineDash([]);
     }
+  }
+  drawLabels(r, viTop + 9);
+}
 
-    // index labels every 24 (bold), plus every-4 when the option is on
-    const label = (i % LABEL_EVERY === 0) || (r.opts.indices && i % 4 === 0) || isActive;
-    if (label) {
-      const lr = viTop + 9, ar = a * D2R;
-      ctx.fillStyle = isActive ? '#ff9a9a' : 'rgba(170,190,200,0.7)';
-      ctx.font = (i % LABEL_EVERY === 0 ? '700 ' : '') + '9px var(--mono, monospace)';
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(String(i), r._x(lr * Math.cos(ar)), r._y(lr * Math.sin(ar)));
-    }
+// Number labels, for every kind of filament (dead ones too). What is written is
+// opts.labelKind: 'user' (= ring position, the default), 'fid' or 'board'; the
+// filaments never move. User numbers run in order, so every 24th (every 4th
+// with "indices") is enough; FIDs do not, so all are written.
+function drawLabels(r, lr) {
+  const s = r.state, ctx = r.ctx, kind = r.opts.labelKind || 'user';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (let i = 0; i < CT.N_FILAMENTS; i++) {
+    const isActive = i === s.activeFilament, major = i % LABEL_EVERY === 0;
+    const every = kind === 'fid' ? 1 : kind === 'board' ? 2 : r.opts.indices ? 4 : LABEL_EVERY;
+    if (i % every && !isActive) continue;
+    const n = kind === 'user' ? null : s.numbersOf && s.numbersOf(i);
+    const text = kind === 'user' ? String(i) : !n ? '?' : kind === 'fid' ? String(n.fid) : n.board ? `${n.ch}.${n.pos}` : '—';
+    const ar = r._filamentAngle(i) * D2R;
+    const x = r._x(lr * Math.cos(ar)), y = r._y(lr * Math.sin(ar)), h = r._hudBox;
+    if (h && x > h.x - 8 && x < h.x + h.w + 8 && y > h.y - 6 && y < h.y + h.h + 6) continue;   // keep the readout legible; fold it to see these
+    ctx.fillStyle = isActive ? '#ff9a9a' : kind === 'board' && n && n.ctrl === 2 ? 'rgba(242,193,78,0.85)' : 'rgba(170,190,200,0.8)';
+    ctx.font = `${major ? '700 ' : ''}9px monospace`;
+    ctx.fillText(text, x, y);
   }
 }

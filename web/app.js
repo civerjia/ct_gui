@@ -28,6 +28,7 @@ import { initTrends } from './trends.js';
 import { initMapping } from './mapping.js';
 import { initTests } from './tests.js';
 import { initFilaments } from './filaments.js';
+import { initNumbering, numbers, onNumbers, reloadNumbers } from './numbering.js';
 import { initBake } from './bake.js';
 import { initLiveness, beat } from './liveness.js';
 import { initSticky } from './sticky.js';
@@ -632,6 +633,7 @@ function sync() {
     filaments, vMax: V_MAX, iMax: I_MAX, mAsMax: maxMAs(),
     stateColor: STATE_COLOR,
     hover: hoverFil,
+    numbersOf: (r) => { const t = numbers(); return t ? t.user[r] : null; },   // {fid, user, board}, null until read
     hwMap: (r) => filamentToBoard(fidOfRing(r)),   // ring position -> its board (active-list {controller, channel, mux}) for the HUD
   });
 
@@ -891,15 +893,17 @@ async function pollTelemetry() {
   // firing rows are already marked ACTIVE above; the live active pointer is
   // driven through geometry by gotoSeq()/pollRunStatus().
   ingestTelemetry(rows);   // calls sync()
-  const stuck = tele.filter((t) => t.gate_stuck).map((t) => t.index);
+  // A dead filament's stuck gate does not block HV (a pulled board always
+  // reads ON): its tile says GATE ON, this alarm is for the ones that do.
+  const stuck = tele.filter((t) => t.gate_stuck && !(filaments[ringOfFid(t.index)] || {}).hwDead).map((t) => t.index);
   if (stuck.length) {
-    setStatus(`⚠ GATE STUCK ON: filament ${stuck.join(', ')} -- its MOSFET gate reads ON on both feedback sources `
+    setStatus(`⚠ GATE STUCK ON: FID ${stuck.join(', ')} -- its MOSFET gate reads ON on both feedback sources `
       + '(165 Vg + TCA9554) with nothing commanded. Emission/focus ON is refused until it reads off.');
     return;
   }
   const unreg = tele.filter((t) => t.unregulated).map((t) => t.index);
   if (unreg.length) {
-    setStatus(`⚠ NOT REGULATED: filament ${unreg.join(', ')} -- listed absent by the firmware, but its output is ON `
+    setStatus(`⚠ NOT REGULATED: FID ${unreg.join(', ')} -- listed absent by the firmware, but its output is ON `
       + '(real V/I on the ring, magenta ring). The firmware rebuilds it to its commanded state; if it stays, STOP it.');
     return;
   }
@@ -2361,7 +2365,7 @@ function init() {
   // ring, drawn by sync() at the end of init) dead.
   for (const [name, fn] of [['controllers', initControllers], ['power', initPower],
                             ['trends', initTrends], ['mapping', initMapping], ['tests', initTests],
-                            ['filaments', initFilaments], ['bake', initBake],
+                            ['filament numbers', initNumbering], ['filaments', initFilaments], ['bake', initBake],
                             ['liveness', initLiveness]]) {
     try { fn(); } catch (e) { console.error(`init ${name} failed:`, e); setStatus(`⚠ the ${name} panel failed to start: ${e && e.message || e}`); }
   }
@@ -2468,6 +2472,7 @@ function init() {
     try { j = await postJSON('/api/filament-order', { order }); } catch (err) { j = { ok: false, error: String(err) }; }
     if (!j || !j.ok) { status.textContent = `✗ ${(j && j.error) || 'not accepted'}`; return; }
     await syncBackendOrder();
+    reloadNumbers();
     showOrder();
     status.textContent = order ? '✓ Backend order set (scripts use it too).' : '✓ Backend order back to natural.';
     rebuildSchedule();
@@ -2585,6 +2590,12 @@ function init() {
   $('covInput').addEventListener('change', (e) => setCoverage(parseInt(e.target.value, 10) || 35));
 
   $('showBeamChk').addEventListener('change', (e) => geo.setOptions({ beam: e.target.checked }));
+  $('ringNumSeg').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-num]'); if (!b) return;
+    $('ringNumSeg').querySelectorAll('.seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+    geo.setOptions({ labelKind: b.dataset.num });
+  });
+  onNumbers(() => geo.draw());
   $('showIndexChk').addEventListener('change', (e) => geo.setOptions({ indices: e.target.checked }));
   $('showWindowChk').addEventListener('change', (e) => geo.setOptions({ wedge: e.target.checked }));
   $('showDetGridChk').addEventListener('change', (e) => geo.setOptions({ detGrid: e.target.checked }));

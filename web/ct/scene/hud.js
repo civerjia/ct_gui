@@ -38,6 +38,7 @@ export function drawHud(r) {
     ctx.fillStyle = neutral; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
     ctx.fillText(label, x + 9, y + ch / 2);
     r._hudToggle = { x, y, w: cw, h: ch };
+    r._hudBox = { x, y, w: cw, h: ch };
     return;
   }
   ctx.fillStyle = 'rgba(8,13,18,0.74)';
@@ -75,10 +76,13 @@ export function drawHud(r) {
   kv(colL, 'R', na || R == null ? '—' : R.toFixed(1) + ' Ω', neutral);
   kv(colR, 'P', na ? '—' : P.toFixed(2) + ' W', neutral); yy += lh;
   kv(colL, 'mAs', f.mAs.toFixed(3), '#c48cff');
+  const num = s.numbersOf && s.numbersOf(idx);   // FIL is the user number; this is the physical one
+  kv(colR, 'FID', num ? String(num.fid) : '?', neutral);
 
   // fold button, top-right corner
   const bx = x + w - 18, by = y + 3;
   ctx.font = '11px var(--mono, monospace)'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillStyle = muted; ctx.fillText('▾', bx + 8, by + 8);
   r._hudToggle = { x: bx, y: by, w: 16, h: 16 };
+  r._hudBox = { x, y, w, h };   // ring labels stay out of it
 }

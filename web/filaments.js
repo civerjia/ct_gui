@@ -21,6 +21,7 @@ let maxChars = 2000;
 let readOnly = null;          // why notes cannot be written, or null
 let filter = 'all';
 let query = '';
+let sortBy = 'fid';           // 'fid' | 'user' | 'where'
 const rowMsg = {};            // fid -> {text, kind} shown under the note
 const marking = new Set();    // fids whose "mark dead" reason box is open
 
@@ -42,9 +43,9 @@ const CARD_HTML = `
   <div class="film-table-wrap">
     <table class="film-table">
       <thead><tr>
-        <th title="Physical filament number (FID) -- the hardware index scripts and the backend use">#</th>
-        <th title="Position on the ring (filament order)">ring</th>
-        <th title="Controller, channel and board position">where</th>
+        <th title="Physical filament number (FID): the dead list, the backend and the firmware use it. Click to sort."><button class="film-sort" data-s="fid">FID</button></th>
+        <th title="The number scripts use (after the filament order) = the position on the ring. Click to sort."><button class="film-sort" data-s="user">user</button></th>
+        <th title="Controller, channel and board position. Click to sort."><button class="film-sort" data-s="where">where</button></th>
         <th title="Dead = the backend refuses to power it, for every script and this GUI">dead</th>
         <th>note</th>
       </tr></thead>
@@ -81,7 +82,12 @@ function deadCell(f) {
 function render() {
   const body = $f('filmBody'); if (!body) return;
   const rows = [];
-  for (let f = 0; f < N; f++) {
+  // "P1 CH1.1": every field is one digit, so text order is board order
+  const fids = Array.from({ length: N }, (_, f) => f);
+  if (sortBy === 'user') fids.sort((a, b) => (ringOf[a] ?? N) - (ringOf[b] ?? N) || a - b);
+  if (sortBy === 'where') fids.sort((a, b) => (where[a] || '~').localeCompare(where[b] || '~') || a - b);
+  document.querySelectorAll('.film-sort').forEach((b) => b.classList.toggle('active', b.dataset.s === sortBy));
+  for (const f of fids) {
     if (!matches(f)) continue;
     const n = notes[f], m = rowMsg[f];
     rows.push(`<tr class="${dead[f] ? 'is-dead' : ''}" data-fid="${f}">`
@@ -168,6 +174,7 @@ export function initFilaments() {
     document.querySelectorAll('#filmFilter .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
     render();
   }));
+  host.querySelectorAll('.film-sort').forEach((b) => b.addEventListener('click', () => { sortBy = b.dataset.s; render(); }));
   $f('filmSearch').addEventListener('input', (e) => { query = e.target.value.trim().toLowerCase(); render(); });
   const body = $f('filmBody');
   body.addEventListener('click', (e) => {
