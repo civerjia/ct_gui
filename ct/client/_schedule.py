@@ -18,6 +18,8 @@ import logging
 import threading
 from typing import TYPE_CHECKING
 
+from ._pulse_match import match_rows
+
 if TYPE_CHECKING:   # editors only: at run time _client.py binds CTClient into this module
     from ._client import CTClient
 
@@ -2483,6 +2485,10 @@ class _ScheduleMixin:
             try:
                 rest, _ref_mv = self._collect_pulse_events(ev["cursor"], want - len(ev["pool"]))
                 take_events(rest)
+                # One more read: an extra event (a current with no pulse) takes
+                # a place in the count above, and the run's last real event
+                # would be left behind (14:11:55 2026-12-09).
+                drain_events()
             finally:
                 try:
                     self.ready_disarm()
@@ -2490,28 +2496,86 @@ class _ScheduleMixin:
                     pass
             events = ev["pool"]
             out["measured_events"] = len(events)
+            notes = []
             if ev["gap_at"] is not None:
                 out["measure_lost"] = ev["lost"]
-                out["measure_note"] = (f"{ev['lost']} measured event(s) lost (ESP32 ring overrun) "
-                                       f"after event {ev['gap_at']}: rows from there on have no "
-                                       f"measurement, rather than someone else's")
-            elif len(events) != want:
-                out["measure_note"] = (f"{len(events)} measured events for {want} pulses: "
-                                       f"matched in order, the tail may be misattributed")
-            k = 0
-            for row in rows:
-                if ev["gap_at"] is not None and k + row["counted"] > ev["gap_at"]:
-                    row["measured"] = None          # absent, not another row's events
-                    row["mams"] = None
-                    row["measure_lost"] = True
+                notes.append(f"{ev['lost']} measured event(s) lost (ESP32 ring overrun) after event "
+                             f"{ev['gap_at']}")
+            # By TIME (see _pulse_match): an event with no pulse behind it is
+            # reported, not handed to the next pulse. Order only when the time
+            # pairing cannot be trusted -- and then it says so.
+            m = {"ok": False, "why": "pulse-log records short"}
+            if not any(r.get("records_short") for r in rows):
+                try:
+                    m = match_rows([[rc.get("tOnUs") for rc in r["records"]] for r in rows],
+                                   [e.get("t_us") for e in events])
+                except Exception as exc:          # never let the pairing break a run's result
+                    m = {"ok": False, "why": f"time pairing failed: {exc}"}
+            if m.get("ok"):
+                out["measure_pairing"] = "time"
+                for ri, row in enumerate(rows):
+                    mine = []
+                    for k in range(len(row["records"])):
+                        j = m["pairs"].get((ri, k))
+                        if j is not None:
+                            mine.append(dict(events[j], pulse_index=k))
+                    row["measured"] = mine
+                    if m["missing"].get(ri):
+                        row["measure_missing"] = m["missing"][ri]      # pulse indexes, no event
+                        if ev["gap_at"] is not None:
+                            row["measure_lost"] = True                 # (some of) its events were lost
+                    self._scan_row_readback_verdict(row)
+                    vals = [e.get("integral_mams") for e in mine if e.get("integral_mams") is not None]
+                    row["mams"] = round(sum(vals), 4) if vals else None
+                extra = []
+                for j in m["unmatched_events"]:
+                    e = events[j]
+                    w = (m.get("where") or {}).get(j) or {}
+                    near = rows[w["row"]] if "row" in w else None
+                    if near is None:
+                        at = "no row near it"
+                    elif "before_first_us" in w:
+                        at = (f"{w['before_first_us'] / 1000:.0f} ms before the first pulse of filament "
+                              f"{near['filament']} ({near.get('board')})")
+                    elif "after_last_us" in w:
+                        at = (f"{w['after_last_us'] / 1000:.0f} ms after the last pulse of filament "
+                              f"{near['filament']} ({near.get('board')})")
+                    else:
+                        at = (f"between the pulses of filament {near['filament']} ({near.get('board')}), "
+                              f"{w['inside_from_first_us'] / 1000:.0f} ms after its first")
+                    extra.append({"id": e.get("id"), "on_us": e.get("on_us"), "peak_ma": e.get("peak_ma"),
+                                  "plateau_net_ma": e.get("plateau_net_ma"),
+                                  "duration_saturated": e.get("duration_saturated"), "at": at})
+                if extra:
+                    out["unmatched_events"] = extra
+                    notes.append(f"{len(extra)} measured event(s) with no pulse of this run behind them "
+                                 f"(left out, not given to a pulse): "
+                                 + "; ".join(f"id {x['id']} {x['at']}" for x in extra[:5])
+                                 + (" ..." if len(extra) > 5 else ""))
+                n_miss = sum(len(v) for v in m["missing"].values())
+                if n_miss:
+                    notes.append(f"{n_miss} pulse(s) have no measured event (rows' measure_missing)")
+            else:
+                out["measure_pairing"] = "order"
+                if len(events) != want or ev["gap_at"] is not None:
+                    notes.append(f"{len(events)} measured events for {want} pulses, paired in ORDER "
+                                 f"({m.get('why')}): the tail may be misattributed")
+                k = 0
+                for row in rows:
+                    if ev["gap_at"] is not None and k + row["counted"] > ev["gap_at"]:
+                        row["measured"] = None          # absent, not another row's events
+                        row["mams"] = None
+                        row["measure_lost"] = True
+                        k += row["counted"]
+                        continue
+                    mine = events[k:k + row["counted"]]
                     k += row["counted"]
-                    continue
-                mine = events[k:k + row["counted"]]
-                k += row["counted"]
-                row["measured"] = mine
-                self._scan_row_readback_verdict(row)
-                vals = [e.get("integral_mams") for e in mine if e.get("integral_mams") is not None]
-                row["mams"] = round(sum(vals), 4) if vals else None
+                    row["measured"] = mine
+                    self._scan_row_readback_verdict(row)
+                    vals = [e.get("integral_mams") for e in mine if e.get("integral_mams") is not None]
+                    row["mams"] = round(sum(vals), 4) if vals else None
+            if notes:
+                out["measure_note"] = "; ".join(notes)
         out["fired"] = sum(1 for r in rows if r["fired"] == n and not r.get("skipped"))
         out["rows"] = rows
         out["ok"] = (not out.get("stopped") and out.get("completed", False)
@@ -2604,10 +2668,16 @@ class _ScheduleMixin:
         if not row.get("on_mismatch"):
             return
         recs, meas = row.get("records") or [], row.get("measured") or []
-        if not meas or len(recs) != len(meas):
+        if not meas:
+            return
+        if all("pulse_index" in e for e in meas):          # paired by time
+            by_k = {e["pulse_index"]: e for e in meas}
+        elif len(recs) == len(meas):                       # paired by order, 1:1
+            by_k = dict(enumerate(meas))
+        else:
             return
         bad = [i for i, r in enumerate(recs) if r.get("on_mismatch")]
-        if bad and all(meas[i].get("emission_ma") is not None for i in bad):
+        if bad and all(i in by_k and by_k[i].get("emission_ma") is not None for i in bad):
             row.pop("on_mismatch")
             row["readback_unreliable"] = bad          # index into records / measured
 

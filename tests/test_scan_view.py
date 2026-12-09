@@ -59,7 +59,25 @@ class Rig:
         self.ev_ring, self.ev_next, self.ev_cap = [], 1, 128   # the ESP32's pulse-event ring
 
     # firmware model ----------------------------------------------------------
+    # Time, as the hardware gives it (2026-12-09): the trigger every 25.98 ms;
+    # the STM32 event at the edge (its clock 1200 ppm off); the RP2350 log
+    # record at its loop's accounting time (up to ~8 ms after the edge).
+    PERIOD_US, ROW_GAP_US = 25980, 1_500_000
+
+    def _edge_time(self):
+        self.t_us = getattr(self, "t_us", 0) + self.PERIOD_US
+        return self.t_us
+
     def edges(self, k):
+        self.t_us = getattr(self, "t_us", 0) + self.ROW_GAP_US
+        if getattr(self, "stray_before", False) and not getattr(self, "_stray_done", False):
+            # A current with no pulse behind it, 82 ms before the first one
+            # (14:11:55): its envelope timed out.
+            self._stray_done = True
+            t = self.t_us + self.PERIOD_US - 82000
+            self.ev_ring = (self.ev_ring + [{"id": self.ev_next, "filament": None, "on_us": 65535,
+                                             "integral_mams": 0.4, "t_us": round(5e8 + t * 0.9988)}])[-self.ev_cap:]
+            self.ev_next += 1
         for _ in range(k):
             if self.state not in (1, 2) or self.cur >= max(self.released.values() or [0]):
                 self.dropped += 1
@@ -69,7 +87,10 @@ class Rig:
             self.done += 1
             self.in_row += 1
             self.counted[f] = self.counted.get(f, 0) + 1
-            e = {"id": self.ev_next, "filament": f, "integral_mams": 1.0}
+            te = self._edge_time()
+            self.pulse_t = getattr(self, "pulse_t", {})
+            self.pulse_t.setdefault(f, []).append(te + (self.done * 7919) % 8000)   # loop-time record
+            e = {"id": self.ev_next, "filament": f, "integral_mams": 1.0, "t_us": round(5e8 + te * 0.9988)}
             if f not in getattr(self, "no_current", ()):
                 e["emission_ma"] = 0.4              # the path conducted
             self.ev_ring = (self.ev_ring + [e])[-self.ev_cap:]
@@ -220,8 +241,8 @@ def make(rig: Rig):
         """The firmware's log: FIDs, on the controller that owns the FID."""
         recs = [{"filament": ORDER[u], "suppressed_not_hot": False,
                  "on_mismatch": u in getattr(rig, "mismatch", ()), "hv_stuck_on": False,
-                 "heat_meas_mA": 2000}
-                for u, k in rig.counted.items() for _ in range(k)
+                 "heat_meas_mA": 2000, "tOnUs": getattr(rig, "pulse_t", {}).get(u, [None] * k)[i]}
+                for u, k in rig.counted.items() for i in range(k)
                 if site(ORDER[u])["controller"] == c]
         if getattr(rig, "log_unreadable", False):
             recs = []
@@ -528,6 +549,26 @@ wrong = [x["filament"] for x in r["rows"] if x["measured"] is not None
 check("ring overrun: lost rows have NO measurement, never another row's",
       not wrong and r.get("measure_lost") and any(x.get("measure_lost") for x in r["rows"]),
       (wrong, r.get("measure_note")))
+
+# --- a stray event before the first pulse (14:11:55): paired by TIME, not order ---
+rig = Rig()
+rig.stray_before = True
+r = make(rig).scan_view(FILS, trigger="ext", on_armed=lambda f: rig.edges(20), measure=True,
+                        **{**ARGS, "num_pulses": 20})
+own = all(x["measured"] is not None and len(x["measured"]) == 20
+          and all(e["filament"] == x["filament"] for e in x["measured"]) for x in r["rows"])
+check("stray event before the first pulse: every row keeps its OWN 20 events",
+      own and r.get("measure_pairing") == "time",
+      (r.get("measure_pairing"), r.get("measure_note"),
+       [(x["filament"], [e["filament"] for e in (x["measured"] or [])][:3]) for x in r["rows"][:2]]))
+check("...the stray is reported, said to be before the first row",
+      len(r.get("unmatched_events") or []) == 1 and r["unmatched_events"][0]["on_us"] == 65535
+      and "before the first pulse of filament 20" in r["unmatched_events"][0]["at"]
+      and "no pulse of this run" in (r.get("measure_note") or ""), r.get("unmatched_events"))
+check("...and the run's last real event was collected too", r["measured_events"] == 201,
+      r["measured_events"])
+check("...measured events carry their pulse index", [e["pulse_index"] for e in r["rows"][0]["measured"]]
+      == list(range(20)))
 
 # --- scan_views: every view runs every filament (2026-10-30: none left out) ----
 rig = Rig(hot_after={72: None})                 # 72 never gets hot
