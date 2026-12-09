@@ -11180,6 +11180,55 @@ def _auto_update_restart(latest: str) -> None:
     _restart_self(keep)
 
 
+# ── HTTP self-check ──────────────────────────────────────────────────────────
+# 2026-12-09 07:52 control2's disk was full (a 173 GB Windows Search index),
+# Windows ran short of virtual memory, and one request thread never started:
+# the main thread waited in Thread.start() forever, so the port took no more
+# connections, while every other thread (HV guard, monitors, logs) went on.
+# The rig had no API -- and no way to turn HV off from the GUI -- for two
+# hours. Nothing inside the process noticed. This thread asks the server for
+# /api/version like any client; when it has had no answer for HTTP_STALL_S it
+# writes every thread's stack to backend.log and restarts in place, exactly as
+# /api/restart would (the controllers are reconnected by the new process).
+HTTP_CHECK_S = 15.0       # between self-checks
+HTTP_CHECK_TIMEOUT_S = 5.0
+HTTP_STALL_S = 60.0       # no answer this long -> restart
+
+
+def _thread_stacks() -> str:
+    import traceback
+    names = {t.ident: t.name for t in threading.enumerate()}
+    return "\n".join(f"--- thread {names.get(ident, '?')} ({ident})\n"
+                     + "".join(traceback.format_stack(frame))
+                     for ident, frame in sys._current_frames().items())
+
+
+def _http_self_check_loop(port: int) -> None:
+    url = f"http://127.0.0.1:{port}/api/version"
+    last_ok = time.monotonic()
+    while not _STOPPING.wait(HTTP_CHECK_S):
+        try:
+            with urllib.request.urlopen(url, timeout=HTTP_CHECK_TIMEOUT_S) as r:
+                r.read()
+            last_ok = time.monotonic()
+            continue
+        except Exception as exc:
+            silent = time.monotonic() - last_ok
+            log.warning("HTTP self-check: no answer from this backend's own port (%s); "
+                        "%.0f s without one", exc, silent)
+        if silent < HTTP_STALL_S or _STOPPING.is_set():
+            continue
+        server = _HTTP_SERVER.get("server")
+        keep = {cid: link.host for cid, link in CONTROLLERS.items()
+                if link.client.connected and getattr(link, "host", None)}
+        log.error("HTTP self-check: the server has taken no request for %.0f s -- restarting "
+                  "in place (reconnecting %s). Every thread's stack:\n%s",
+                  silent, keep or "nothing", _thread_stacks())
+        print(f"[ct] backend HTTP stopped answering for {silent:.0f} s -- restarting", flush=True)
+        _do_restart(keep, server)          # does not return
+        return
+
+
 def _update_watch_loop() -> None:
     _UPDATE_WAKE.wait(UPDATE_FIRST_CHECK_S)
     announced = None
@@ -11345,6 +11394,8 @@ def main() -> None:
              power_state_name(SAFETY_ACTIVE_FALLBACK), SAFETY_ACTIVE_TIMEOUT_S,
              SAFETY_HV_TIMEOUT_S)
     _HTTP_SERVER["server"] = server
+    threading.Thread(target=_http_self_check_loop, args=(port,), name="http_self_check",
+                     daemon=True).start()
     if os.environ.pop("CT_RESTARTED_FROM", None):
         print(f"[ct] backend RESTARTED -- now pid {os.getpid()}, running in this window", flush=True)
     threading.Thread(target=_reconnect_from_env, name="reconnect", daemon=True).start()
