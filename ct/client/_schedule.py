@@ -1430,8 +1430,8 @@ class _ScheduleMixin:
     def scan_view(self,
                   filaments,                       # filament numbers, fired in THIS order
                   active_mv: dict,                 # {filament: mV} -- every filament its own
-                  idle_ma,                         # UNUSED since 2026-11-02 (pass None): each
-                                                   # filament goes back to its own IDLE VOLTAGE
+                  idle_ma,                         # mA each filament's voltage IDLE is held at
+                                                   # (None = what its IDLE voltage was learned at)
                   settle_ms: int,                  # hot = this long after its FIRST arrival
                   *,
                   preheat_ahead="auto",            # "auto" or a number of filaments ahead
@@ -1463,8 +1463,10 @@ class _ScheduleMixin:
         IDLE is VOLTAGE-mode IDLE (2026-11-02): after its pulses each filament
         goes back to its own IDLE voltage (idle_voltages(); learn them once with
         learn_idle_voltages() while everything holds its CC IDLE), not to a CC
-        current. A filament with no IDLE voltage refuses the run. idle_ma is
-        no longer used.
+        current. A filament with no IDLE voltage refuses the run. idle_ma (mA)
+        is the current that voltage is held at: the backend starts from the
+        learned voltage scaled to it and trims it until the current is on
+        target (2026-12-09); None keeps the current it was learned at.
 
             def on_armed(filament):        # the SYSTEM calls this, once per filament,
                 my_trigger.send(20)        # in list order: that filament is hot and
@@ -1474,7 +1476,7 @@ class _ScheduleMixin:
             r = ct.scan_view(
                 [23, 24, 25],              # fired in this order
                 active_mv={23: 7688, 24: 7698, 25: 8228},  # each one's voltage, mV
-                idle_ma=None,              # unused: back to each one's IDLE voltage
+                idle_ma=1200,              # voltage IDLE held at this current, mA
                 settle_ms=1000,            # hot = this long after its FIRST arrival, ms
                 preheat_ahead="auto",      # heat ahead: "auto" (learnt) or N filaments
                 preheat_margin_s=0.3,      # "auto": start heating this much earlier, s
@@ -1716,9 +1718,12 @@ class _ScheduleMixin:
         # Back to a VOLTAGE IDLE after the pulses, each filament its own: the
         # backend returns it there (then_idle_voltage) and refuses one it has
         # no IDLE voltage for -- so ask before anything is touched.
-        if idle_ma is not None:
-            out["note_idle_ma"] = (f"idle_ma={idle_ma} is not used: every filament goes back "
-                                   f"to its own IDLE voltage (idle_voltages())")
+        # idle_ma = the CURRENT each voltage IDLE is held at: the backend starts
+        # from the table voltage scaled to it and trims until it is on target.
+        # None = the current its table entry was learned at.
+        idle_target = {}
+        if idle_ma is not None and not isinstance(idle_ma, str):
+            idle_target = {"idle_target_ma": float(idle_ma)}
         known = (self.idle_voltages() or {}).get("filaments") or {}
         no_idle_v = [f for f in fils if f not in excluded and int(f) not in known]
         if no_idle_v:
@@ -1807,7 +1812,8 @@ class _ScheduleMixin:
             # tries (2026-10-30 test7: three IDLEs failed once on it and the
             # filaments stayed hot until the end of the run).
             r = self._scan_retry(lambda: self._state_one(f, IDLE, 0, "scan_view",
-                                                         extra={"in_run": True, "voltage": True}),
+                                                         extra={"in_run": True, "voltage": True,
+                                                                **idle_target}),
                                  transient_until_s=1.0)
             if r.get("ok"):
                 hot_now.discard(f)
@@ -1989,7 +1995,8 @@ class _ScheduleMixin:
                 hold = min(3600.0, wait_s + float(heat_timeout_s) + settle_s + turn_max_s)
                 r = self._scan_retry(lambda: self._state_one(
                     f, VOLTAGE, mv[f], "scan_view",
-                    extra={"active_s": hold, "then_idle_voltage": True, "in_run": True}))
+                    extra={"active_s": hold, "then_idle_voltage": True, "in_run": True,
+                           **idle_target}))
                 if r.get("ok"):
                     hot_now.add(f)
                     rows[j]["raise_s"] = since()

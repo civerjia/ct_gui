@@ -2091,9 +2091,13 @@ def _parse_timed_active(body: dict, state: int, filaments,
                           f"{IDLE_V_CEILING_MV} mV (the voltage IDLE ceiling)")
         return {"active_s": active_s, "idle_ma": {f: IdleMv(mv) for f in fids}}, None
     if raw_v:
-        back, err = idle_mv_for(fids)
+        target, err = idle_target_from(body)
         if err:
             return None, err
+        back, err = idle_mv_for(fids, target)
+        if err:
+            return None, err
+        idle_target_set(fids, target)
         return {"active_s": active_s, "idle_ma": back}, None
     with _SAFETY_LOCK:
         known = {f: LAST_IDLE.get(f) or LAST_IDLE_MA.get(f) for f in fids}
@@ -2105,11 +2109,61 @@ def _parse_timed_active(body: dict, state: int, filaments,
     return {"active_s": active_s, "idle_ma": known}, None
 
 
-def idle_mv_for(fids) -> tuple[dict | None, str | None]:
-    """({fid: IdleMv}, None) from the IDLE voltage table, or (None, why) naming
-    every filament that has none -- never a guessed voltage."""
+# ── Voltage IDLE held at a CURRENT ───────────────────────────────────────────
+# A voltage IDLE is a fixed voltage per filament, learned once at a CC IDLE.
+# The filament's resistance moves, and a request for another current (scan_view
+# idle_ma=1200 against a table learned at 1000 mA) got the old voltage: on
+# 2026-12-09 27 filaments sat at 913-949 mA after a scan asked for 1200. Now a
+# voltage IDLE has a target current -- the one asked for, else the one its
+# table entry was learned at -- and the voltage starts from the table scaled
+# to it (V*I_target/I_learned: low, as a hotter filament has a higher R) and
+# is then trimmed until the current is on target; the result goes back into
+# the table. Trimmed only while nothing is heating or armed, one filament step
+# at a time, at most IDLE_V_TRIM_MAX_STEP_MV per step.
+IDLE_V_TARGET_MA: dict[int, int] = {}      # fid -> mA asked for (cleared when it leaves voltage IDLE)
+IDLE_V_TRIM_SETTLE_S = 8.0                 # after any change, wait this long before the next
+IDLE_V_TRIM_TOL_FRAC = 0.015               # on target within 1.5 % ...
+IDLE_V_TRIM_TOL_MA = 15                    # ... or 15 mA, the larger
+IDLE_V_TRIM_MAX_STEP_MV = 120
+IDLE_V_TRIM_MIN_MA = 200                   # a reading below this is not an IDLE current
+_IDLE_V_TRIM: dict[int, dict] = {}         # fid -> {"at", "steps", "from_mv", "from_ma"}
+
+
+def idle_target_from(body: dict) -> tuple[int | None, str | None]:
+    """The voltage IDLE target current from a request (idle_target_ma), if any."""
+    raw = body.get("idle_target_ma")
+    if raw is None:
+        return None, None
+    try:
+        ma = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return None, f"idle_target_ma must be a number of mA, got {raw!r}"
+    if not (IDLE_V_TRIM_MIN_MA <= ma <= IDLE_CEILING_MA):
+        return None, f"idle_target_ma {ma} out of range {IDLE_V_TRIM_MIN_MA}..{IDLE_CEILING_MA} mA"
+    return ma, None
+
+
+def idle_target_set(fids, target: int | None) -> None:
+    if target is None:
+        return
     with _SAFETY_LOCK:
-        got = {int(f): (IDLE_MV_TABLE.get(int(f)) or {}).get("mV") for f in fids}
+        for f in fids:
+            IDLE_V_TARGET_MA[int(f)] = int(target)
+
+
+def _idle_mv_guess(ent: dict, target: int | None) -> int | None:
+    mv, ma, at = ent.get("mV"), ent.get("mA"), ent.get("at_mA")
+    if not mv or target is None or at == target or not ma:
+        return mv
+    return max(TPS_MIN_OUTPUT_MV, min(IDLE_V_CEILING_MV, round(mv * target / float(ma))))
+
+
+def idle_mv_for(fids, target_ma: int | None = None) -> tuple[dict | None, str | None]:
+    """({fid: IdleMv}, None) from the IDLE voltage table, or (None, why) naming
+    every filament that has none -- never a guessed voltage. With target_ma, the
+    table voltage scaled to that current (see IDLE_V_TARGET_MA)."""
+    with _SAFETY_LOCK:
+        got = {int(f): _idle_mv_guess(IDLE_MV_TABLE.get(int(f)) or {}, target_ma) for f in fids}
     missing = sorted(f for f, v in got.items() if not v)
     if missing:
         return None, (f"no IDLE voltage known for filament(s) {missing} -- learn it at "
@@ -2305,6 +2359,96 @@ def _idle_v_watch_tick(now: float) -> None:
                     "re-sent (%s)", f, mv, ma, target, "ok" if ok else err)
 
 
+def _idle_v_busy() -> str | None:
+    """Why voltage IDLEs must not be trimmed now (a run or any heating), or None."""
+    for cid in list(CONTROLLERS):
+        if (board_monitor_snapshot(cid) or {}).get("run_owns"):
+            return f"P{cid} run armed"
+    with _SAFETY_LOCK:
+        if ACTIVE_DEADLINES:
+            return "timed heating in progress"
+        for f, (st, _arg) in LAST_POWER_STATE.items():
+            if st == POWER_STATE_ACTIVE or (st == POWER_STATE_VOLTAGE and f not in IDLE_VOLT_NOW):
+                return f"filament {f} heating"
+    return None
+
+
+def _idle_v_trim_tick(now: float) -> None:
+    with _SAFETY_LOCK:
+        held = dict(IDLE_VOLT_NOW)
+        for f in list(IDLE_V_TARGET_MA):
+            if f not in held and f not in ACTIVE_DEADLINES:
+                IDLE_V_TARGET_MA.pop(f, None)      # left voltage IDLE
+        targets = {f: IDLE_V_TARGET_MA.get(f) or (IDLE_MV_TABLE.get(f) or {}).get("at_mA")
+                   for f in held}
+    for f in list(_IDLE_V_TRIM):
+        if f not in held:
+            _IDLE_V_TRIM.pop(f, None)
+    if not held or _idle_v_busy():
+        for t in _IDLE_V_TRIM.values():
+            t["at"] = now                           # a fresh settle after the activity
+        return
+    reads = _idle_v_readings()
+    changed = False
+    for f, cmd in sorted(held.items()):
+        tr = _IDLE_V_TRIM.setdefault(f, {"at": now, "steps": 0, "from_mv": cmd, "from_ma": None})
+        if tr.get("cmd") != cmd:                    # set by someone else (or first seen)
+            tr.update(at=now, cmd=cmd)
+        target = targets.get(f)
+        rd = reads.get(f)
+        if (not target or rd is None or now - tr["at"] < IDLE_V_TRIM_SETTLE_S
+                or f in _IDLE_V_OVER or f in _IDLE_V_GAVE_UP):
+            continue
+        _mv, ma, c0 = rd
+        if ma is None or ma < IDLE_V_TRIM_MIN_MA:
+            continue
+        if tr["from_ma"] is None:
+            tr["from_ma"] = ma
+        tol = max(IDLE_V_TRIM_TOL_MA, IDLE_V_TRIM_TOL_FRAC * target)
+        if abs(ma - target) <= tol:
+            with _SAFETY_LOCK:
+                ent = IDLE_MV_TABLE.get(f) or {}
+                if ent.get("mV") != cmd or ent.get("at_mA") != target:
+                    IDLE_MV_TABLE[f] = {"mV": cmd, "mA": int(ma), "at_mA": int(target),
+                                        "learned": datetime.datetime.now().astimezone()
+                                        .isoformat(timespec="seconds"), "trimmed": True}
+                    changed = True
+            if tr["steps"]:
+                log.info("voltage IDLE filament %d on target: %d -> %d mV, %s -> %d mA "
+                         "(target %d) in %d step(s); IDLE voltage table updated", f,
+                         tr["from_mv"], cmd, tr["from_ma"], ma, target, tr["steps"])
+                tr.update(steps=0, from_mv=cmd, from_ma=ma)
+            continue
+        step = round(cmd * (target / float(ma) - 1.0))
+        step = max(-IDLE_V_TRIM_MAX_STEP_MV, min(IDLE_V_TRIM_MAX_STEP_MV, step))
+        new = max(TPS_MIN_OUTPUT_MV, min(IDLE_V_CEILING_MV, cmd + step))
+        if new == cmd:
+            continue
+        link = CONTROLLERS.get(c0 + 1)
+        err = None
+        if not (link and link.client.connected):
+            err = "controller not connected"
+        else:
+            try:
+                r = prep_filaments(link, c0, POWER_STATE_IDLE, [f], currents={f: new}, idle_v=True)
+                if f not in (r.get("landed") or []):
+                    err = r.get("error") or f"not applied (failed {r.get('failed')})"
+            except Exception as exc:
+                err = str(exc)
+        tr["at"] = now
+        if err:
+            log.warning("voltage IDLE trim filament %d: %d -> %d mV (at %d mA, target %d) "
+                        "NOT applied: %s", f, cmd, new, ma, target, err)
+            continue
+        tr.update(cmd=new, steps=tr["steps"] + 1)
+        log.info("voltage IDLE trim filament %d: %d mA, target %d -> %d -> %d mV",
+                 f, ma, target, cmd, new)
+    if changed:
+        err = _idle_mv_save()
+        if err:
+            log.warning("voltage IDLE table not saved after trimming: %s", err)
+
+
 def idle_v_watch_snapshot() -> dict:
     now = time.monotonic()
     return {str(f): {"target_mv": o.get("target"), "measured_mv": o.get("mv"),
@@ -2319,6 +2463,10 @@ def _idle_v_watch_loop() -> None:
             _idle_v_watch_tick(time.monotonic())
         except Exception as exc:          # never let it die
             log.exception("voltage IDLE watch tick failed: %s", exc)
+        try:
+            _idle_v_trim_tick(time.monotonic())
+        except Exception as exc:
+            log.exception("voltage IDLE trim tick failed: %s", exc)
 
 
 def _annotate_board_rows(cid: int, rows: list) -> None:
@@ -8815,12 +8963,17 @@ class CtHandler(BaseHTTPRequestHandler):
                 # firmware's VOLTAGE(6), recorded as an IDLE (see IDLE_VOLT_NOW).
                 idle_v = state == POWER_STATE_IDLE and bool(body.get("voltage"))
                 if idle_v:
+                    target, err = idle_target_from(body)
+                    if err:
+                        return self._json({"ok": False, "filament": filament, "error": err},
+                                          HTTPStatus.OK)
                     if arg <= 0:
-                        got, err = idle_mv_for([filament])
+                        got, err = idle_mv_for([filament], target)
                         if err:
                             return self._json({"ok": False, "filament": filament, "error": err},
                                               HTTPStatus.OK)
                         arg = int(got[filament])
+                    idle_target_set([filament], target)
                     if not (TPS_MIN_OUTPUT_MV <= arg <= IDLE_V_CEILING_MV):
                         return self._json({"ok": False, "filament": filament, "error":
                                            f"voltage IDLE {arg} mV out of range "

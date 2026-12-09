@@ -252,6 +252,7 @@ def make(rig: Rig):
         rig.idle_how = getattr(rig, "idle_how", []) + [(u, state, bool(body.get("voltage")),
                                                          body.get("then_idle_voltage"),
                                                          body.get("then_idle_ma"))]
+        rig.idle_target = getattr(rig, "idle_target", []) + [(u, state, body.get("idle_target_ma"))]
         if state == VOLTAGE:
             rig.raised[u] = Clock.t
         else:
@@ -352,7 +353,8 @@ check("every IDLE is a voltage IDLE (arg 0 = its own), no CC current anywhere",
 check("every raise returns to the voltage IDLE (then_idle_voltage, no then_idle_ma)",
       all(tv is True and ma is None for u, st, v, tv, ma in rig.idle_how if st == VOLTAGE)
       and len([1 for x in rig.idle_how if x[1] == VOLTAGE]) == 3, rig.idle_how)
-check("idle_ma given -> said it is not used", "not used" in (r.get("note_idle_ma") or ""), r)
+check("idle_ma=1100 is the target current of every voltage IDLE (raise and return)",
+      [t for _u, _st, t in rig.idle_target] == [1100.0] * 6, rig.idle_target)
 check("settle and max drop set, settle back to 0 at the end",
       ("settle", 1, 500, 500) in rig.log and ("settle", 1, 0, None) in rig.log)
 check("disarmed at the end",
