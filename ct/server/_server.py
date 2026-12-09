@@ -4545,25 +4545,32 @@ HV_GUARD_ARM_UNREAD_S = 30.0    # an arm counts as a run this long at most witho
 def _run_firing_check() -> dict:
     """Ask every connected RP2350 NOW whether its schedule is armed/running
     (fresh ShvGetStatus, not the monitor's snapshot). {"firing": [cid...],
-    "states": {cid: state | "unreadable: ..."}}. Both controllers in parallel."""
-    states, lock = {}, threading.Lock()
+    "states": {cid: state | "unreadable: ..."}, "filament": {cid: the global
+    filament that run is on}}. Both controllers in parallel."""
+    states, fils, lock = {}, {}, threading.Lock()
 
     def _one(cid, link):
+        fil = None
         try:
             st = decode_shv_status(request_retry(link, SHV_GET_STATUS, b"",
                                                  timeouts=HV_GUARD_RUN_CHECK_TIMEOUTS_S))
             v = st.get("state")
+            fi = st.get("filamentIndex")
+            fil = int(fi) if isinstance(fi, int) and fi != 0xFF else None
         except Exception as exc:
             v = f"unreadable: {exc}"
         with lock:
             states[cid] = v
+            if v in (1, 2) and fil is not None:
+                fils[cid] = fil
     threads = [threading.Thread(target=_one, args=(cid, link), daemon=True)
                for cid, link in sorted(CONTROLLERS.items()) if link and link.client.connected]
     for th in threads:
         th.start()
     for th in threads:
         th.join(timeout=sum(HV_GUARD_RUN_CHECK_TIMEOUTS_S) + 1.0)
-    return {"firing": sorted(c for c, v in states.items() if v in (1, 2)), "states": states}
+    return {"firing": sorted(c for c, v in states.items() if v in (1, 2)), "states": states,
+            "filament": fils}
 
 
 HV_GUARD_RUN_CHECK_TIMEOUTS_S = (1.0, 1.5)   # the run check before a Spellman over-current trip
@@ -4785,6 +4792,14 @@ def _hv_guard_after_stm32_trip_(now: float) -> dict:
     base_x16 = int(g.get("trip_base_x16") or 0)
     rise_ma = ((int(g.get("trip_mean_x16") or 0) - base_x16) / 16.0 * STM32_MA_PER_COUNT
                if g.get("ok") and base_x16 else None)
+    # Which filament a run was on at the trip, asked before the force-open
+    # (which disarms it). 12-09 13:52/13:54/14:14: every one came in the
+    # middle of P2 CH2.4's train -- the current between ITS pulses -- and
+    # was reported as "a 595 that flipped by itself".
+    try:
+        run = _run_firing_check()
+    except Exception as exc:
+        run = {"firing": [], "states": {}, "filament": {}, "error": str(exc)}
     _HVG_STRAY_SOURCES.clear()
     strays = _hv_guard_strays()                     # logged only (the 165 is not trusted)
     opened = _hv_guard_force_open_all()
@@ -4793,7 +4808,7 @@ def _hv_guard_after_stm32_trip_(now: float) -> dict:
     rec = {"source": "stm32", "stm32_guard": g,
            "rise_ma_approx": None if rise_ma is None else round(rise_ma, 2),
            "suspects": suspects, "forced_open": opened, "read_back_165": stray_txt or "all open",
-           "rails_before": rails_before}
+           "rails_before": rails_before, "run_at_trip": run}
 
     arc_from = now - HV_GUARD_TICK_S - STM32_TRIP_ARC_WINDOW_S
     arc = _SPELL_WATCH.arc_near(arc_from, now) or _HVG_SPELL_ARC[0]
@@ -4885,6 +4900,28 @@ def _hv_guard_after_stm32_trip_(now: float) -> dict:
                               f"forced open and {back}. Recovered by itself; not counted as a switch "
                               f"fault (165 read-back at the trip: {rec['read_back_165']}). Heating that "
                               f"was hot went to IDLE for the check.")
+        elif run.get("filament"):
+            fired = sorted(run["filament"].items())
+            _HVG_IN_RUN_TRIPS[:] = [(t, f) for t, f in _HVG_IN_RUN_TRIPS
+                                    if now - t <= HV_GUARD_IN_RUN_WINDOW_S]
+            for _c, f in fired:
+                _HVG_IN_RUN_TRIPS.append((now, f))
+            names = []
+            for c, f in fired:
+                b = filament_to_board(f)
+                where = (f"P{b[0] + 1} CH{b[1] + 1}.{b[2] + 1}" if b[0] is not None else "?")
+                n_f = sum(1 for _t, g in _HVG_IN_RUN_TRIPS if g == f)
+                names.append(f"FID {f} ({where}, {n_f} such trip(s) in "
+                             f"{HV_GUARD_IN_RUN_WINDOW_S / 3600:.0f} h)")
+            rec["in_run_filaments"] = [f for _c, f in fired]
+            rup = "" if rise_ma is None else f" ~{rise_ma:.1f} mA"
+            rec["message"] = (f"HV guard: during the run, while it was firing {', '.join(names)}, the "
+                              f"current between pulses rose{rup} over its baseline; every switch was "
+                              f"forced open and {back}. So nothing stays on by itself: the current was "
+                              f"there only while that board was being pulsed -- its switch not fully "
+                              f"off between pulses, or its emission (check that sub-board's gate "
+                              f"drive). 165 read-back at the trip: {rec['read_back_165']}. Filaments "
+                              f"that were hot went to IDLE for the check.")
         else:
             _HVG_RECOVERIES.append(now)
             n = len(_HVG_RECOVERIES)
@@ -4931,6 +4968,10 @@ def _hv_guard_after_stm32_trip_(now: float) -> dict:
     log.error("HV guard TRIPPED (STM32): %s", rec["message"])
     _safety_record("hv_guard_tripped", rec)
     return {"action": "tripped", **rec}
+
+
+_HVG_IN_RUN_TRIPS: list = []        # (t, filament) of STM32 trips that came while a run was on it
+HV_GUARD_IN_RUN_WINDOW_S = 3600.0
 
 
 def _hv_guard_suspects(now: float) -> list[int]:
