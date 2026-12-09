@@ -1430,8 +1430,8 @@ class _ScheduleMixin:
     def scan_view(self,
                   filaments,                       # filament numbers, fired in THIS order
                   active_mv: dict,                 # {filament: mV} -- every filament its own
-                  idle_ma,                         # mA each filament's voltage IDLE is held at
-                                                   # (None = what its IDLE voltage was learned at)
+                  idle_ma,                         # mA: CC IDLE at it, then voltage IDLE at
+                                                   # the voltage read there (None = table voltage)
                   settle_ms: int,                  # hot = this long after its FIRST arrival
                   *,
                   preheat_ahead="auto",            # "auto" or a number of filaments ahead
@@ -1464,9 +1464,9 @@ class _ScheduleMixin:
         goes back to its own IDLE voltage (idle_voltages(); learn them once with
         learn_idle_voltages() while everything holds its CC IDLE), not to a CC
         current. A filament with no IDLE voltage refuses the run. idle_ma (mA)
-        is the current that voltage is held at: the backend starts from the
-        learned voltage scaled to it and trims it until the current is on
-        target (2026-12-09); None keeps the current it was learned at.
+        is the current that voltage is taken at: each filament goes to CC IDLE
+        at idle_ma, and once the current holds, its voltage is taken and it is
+        switched to voltage IDLE there (2026-12-09); None uses the table voltage.
 
             def on_armed(filament):        # the SYSTEM calls this, once per filament,
                 my_trigger.send(20)        # in list order: that filament is hot and
@@ -1718,9 +1718,9 @@ class _ScheduleMixin:
         # Back to a VOLTAGE IDLE after the pulses, each filament its own: the
         # backend returns it there (then_idle_voltage) and refuses one it has
         # no IDLE voltage for -- so ask before anything is touched.
-        # idle_ma = the CURRENT each voltage IDLE is held at: the backend starts
-        # from the table voltage scaled to it and trims until it is on target.
-        # None = the current its table entry was learned at.
+        # idle_ma = the CURRENT each voltage IDLE is taken at: the backend puts
+        # the filament to CC IDLE at it, takes its voltage once the current
+        # holds, then switches it to voltage IDLE there. None = the table voltage.
         idle_target = {}
         if idle_ma is not None and not isinstance(idle_ma, str):
             idle_target = {"idle_target_ma": float(idle_ma)}
