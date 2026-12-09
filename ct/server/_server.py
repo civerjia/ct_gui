@@ -9849,7 +9849,11 @@ class CtHandler(BaseHTTPRequestHandler):
                 host, err = self._master_stm32_host()
                 if err:
                     return self._json({"ok": False, "error": err}, HTTPStatus.OK)
-                self._json(stm32_ds3502_set(host, str(body.get("ch", "ev")), int(body.get("wiper", 0))))
+                _ch, _w = str(body.get("ch", "ev")), int(body.get("wiper", 0))
+                r = stm32_ds3502_set(host, _ch, _w)
+                if r.get("ok") and _ch in ("ei", "1"):
+                    ei_limit_remember(host, _w, self._client(body))
+                self._json(r)
             elif path == "/api/hv/set-v":
                 # LUT-based voltage set: chan=emission|focus, volts=magnitude.
                 # Loads the calibrated wiper→V LUT, interpolates, writes DS3502.
@@ -9896,6 +9900,8 @@ class CtHandler(BaseHTTPRequestHandler):
                 wiper = max(0, min(127, round(ma / _EM_I_FULL_MA * 127)))
                 r = stm32_ds3502_set(host, "ei", wiper)
                 ok = r.get("ok", False)
+                if ok:
+                    ei_limit_remember(host, wiper, self._client(body))
                 out2: dict = {"ok": ok, "wiper": wiper,
                               "expect_ma": round(wiper / 127 * _EM_I_FULL_MA, 2)}
                 # Out of range: clamped to full scale, written anyway, and
@@ -11178,6 +11184,76 @@ def _auto_update_restart(latest: str) -> None:
     log.warning("auto-update: rig quiet, restarting to apply %s (running %s) -- reconnecting %s",
                 latest, _BACKEND_VERSION.get("commit"), keep or "nothing")
     _restart_self(keep)
+
+
+# ── Emission current limit kept across STM32 restarts ────────────────────────
+# An STM32 restart returns the three DS3502 wipers to 0. ev (emission V) and fv
+# (focus V) at 0 are safe and stay there. ei (the emission CURRENT LIMIT) at 0
+# is not "safe", it is a trap: the next emission ON is clamped to a few volts
+# and every grid switch looks dead. 2026-12-09 12:15 P1's STM32 restarted, ei
+# went 44 -> 0, emission came on stuck at 43.7 V and a repaired board looked
+# broken until ei was set by hand. So the last ei anybody set is remembered
+# (on disk) and written back after a restart, then read back. Only ei: this
+# never raises a voltage.
+EI_LIMIT_PATH = STATE_DIR / "ei_limit.json"
+_EI_LOCK = threading.Lock()
+EI_RESTORE_TRY_S = 30.0       # the STM32 is still booting at the first poll
+EI_RESTORE_POLL_S = 2.0
+
+
+def _ei_load() -> dict:
+    try:
+        d = json.loads(EI_LIMIT_PATH.read_text())
+        return d if isinstance(d, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except Exception as exc:
+        log.warning("emission current limit: %s unreadable (%s) -- not restored after "
+                    "an STM32 restart until it is set again", EI_LIMIT_PATH.name, exc)
+        return {}
+
+
+def ei_limit_remember(host: str, wiper: int, by: str | None) -> None:
+    """The ei wiper just written to the STM32 at `host`: kept for a restart."""
+    with _EI_LOCK:
+        d = _ei_load()
+        d[str(host)] = {"wiper": int(wiper), "by": by,
+                        "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
+        try:
+            _atomic_write(EI_LIMIT_PATH, json.dumps(d, indent=2))
+        except Exception as exc:
+            log.warning("emission current limit ei=%d not saved (%s): an STM32 restart "
+                        "will leave it at 0", wiper, exc)
+
+
+def _ei_restore_after_reset(link) -> None:
+    host = link.host
+    with _EI_LOCK:
+        want = _ei_load().get(str(host))
+    if not host or not isinstance(want, dict) or not isinstance(want.get("wiper"), int):
+        return
+    w = want["wiper"]
+    deadline = time.monotonic() + EI_RESTORE_TRY_S
+    last = None
+    while time.monotonic() < deadline and not _STOPPING.is_set():
+        try:
+            got = stm32_ds3502_get(host, "ei")
+            if got.get("ok") and got.get("wiper") == w:
+                log.warning("%s: emission current limit put back after the STM32 restart: "
+                            "ei=%d (%.1f mA, last set by %s at %s), read back", link.name, w,
+                            w / 127 * _EM_I_FULL_MA, want.get("by") or "?", want.get("at") or "?")
+                return
+            r = stm32_ds3502_set(host, "ei", w)
+            last = r.get("error") if not r.get("ok") else f"read back {got.get('wiper')!r}"
+        except Exception as exc:
+            last = str(exc)
+        time.sleep(EI_RESTORE_POLL_S)
+    log.error("%s: emission current limit NOT put back after the STM32 restart (wanted "
+              "ei=%d: %s) -- emission will be clamped; set the current limit by hand",
+              link.name, w, last)
+
+
+ControllerLink.stm_reset_hooks.append(_ei_restore_after_reset)
 
 
 # ── HTTP self-check ──────────────────────────────────────────────────────────

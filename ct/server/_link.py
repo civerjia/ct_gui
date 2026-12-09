@@ -421,6 +421,10 @@ class ControllerLink:
         span = f"{silent / 3600:.1f} h" if silent >= 3600 else f"{silent:.0f} s"
         return f"{self.name}'s STM32 has been silent for {span}"
 
+    #: Called as hook(link) in a thread of its own after every STM32 restart
+    #: this link sees (the backend restores the emission current limit).
+    stm_reset_hooks: list = []
+
     def _note_stm_reset(self, stm: dict) -> None:
         """Log every STM32 restart WITH ITS CAUSE, at the moment it happens.
 
@@ -442,6 +446,8 @@ class ControllerLink:
         # bare 0 or an empty string there would read as "no cause", which is a
         # claim we were never given.
         self._log_stm_wipers("after STM32 RESET #%d" % self._stm_resets)
+        for hook in list(self.stm_reset_hooks):
+            threading.Thread(target=hook, args=(self,), name="stm_reset_hook", daemon=True).start()
         if not cause or cause == "unknown":
             log.warning("%s: STM32 RESET #%d — cause NOT REPORTED by this firmware "
                         "(uptime %s -> %s ms)", self.name, self._stm_resets, prev, up)
