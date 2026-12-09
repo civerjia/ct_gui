@@ -209,6 +209,13 @@ class SpellmanWatch:
                 self._arc["status"] = ["arc"]
             return out
 
+    def over_dismiss(self) -> None:
+        """The host judged an over-current not a fault (a run was firing):
+        start the count again, so a current that stays over is judged anew
+        HOLD_S later instead of never again."""
+        with self._lock:
+            self._over_since, self._over_fired = None, False
+
     def poll(self, now: float) -> list[dict]:
         """Close what time alone closes (a big arc with the readings stopped)."""
         with self._lock:

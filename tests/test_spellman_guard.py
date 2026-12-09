@@ -236,8 +236,16 @@ class _Link:
     host = "esp"
 
 
+_REAL_QUIET = S._hv_guard_quiet
+_REAL_RUN_CHECK = S._run_firing_check
+RUN_STATES = {1: 0, 2: 0}           # what the fake RP2350s answer to ShvGetStatus
+
+
 def setup():
     rig = {"forced": 0, "rails": [], "fallback": [], "records": []}
+    RUN_STATES.update({1: 0, 2: 0})
+    S._run_firing_check = lambda: {"firing": [c for c, v in RUN_STATES.items() if v in (1, 2)],
+                                   "states": dict(RUN_STATES)}
     S._HV_GUARD.update(enabled=True, tripped=None)
     S._SPELL_WATCH = SW.SpellmanWatch()
     S._SPELL_ACTIONS.clear()
@@ -304,7 +312,96 @@ t = msgs(t, [60.2] * 8, [0.6] * 8)
 r = S._spellman_tick(t)
 check("server: 0.6 mA held > 1 s with no pulse -> tripped", r and r["action"] == "tripped"
       and S._HV_GUARD["tripped"]["source"] == "spellman_over_current", r and r.get("message"))
-check("...recently hot filament to STOP", rig["fallback"] == [([33], int(S.POWER_STATE_STOP))], rig["fallback"])
+check("...nothing set to STOP (the user, 12-09: IDLE)", all(st != int(S.POWER_STATE_STOP)
+      for _f, st in rig["fallback"]), rig["fallback"])
+check("...the message names the run check", "no run firing" in r["message"], r["message"])
+
+# Over-current with a hot filament: back to its IDLE, not STOP.
+rig = setup()
+S.LAST_POWER_STATE[20] = (int(S.POWER_STATE_VOLTAGE), 0.0)
+S.ACTIVE_DEADLINES[20] = (1e12, 1200)
+t = msgs(0.0, [60.2] * 50, [0.02] * 50)
+t = msgs(t, [60.2] * 8, [0.6] * 8)
+r = S._spellman_tick(t)
+check("server: over-current, hot filament -> tripped, filament to its IDLE", r and r["action"] == "tripped"
+      and r["to_idle"] == [20] and S.ACTIVE_DEADLINES[20][0] < 1e11 and rig["fallback"] == [],
+      (r and r.get("to_idle"), rig["fallback"]))
+
+# Over-current while a run is firing (12-09 13:46 / 13:48 / 14:37: the first
+# rows' pulses ran together for 1.16 s): judged -> not a fault, no trip.
+rig = setup()
+RUN_STATES[1] = 2
+t = msgs(0.0, [60.2] * 50, [0.02] * 50)
+t = msgs(t, [60.2] * 8, [2.1] * 8)
+r = S._spellman_tick(t)
+check("server: over-current while Power 1 runs -> no trip", r is None and S._HV_GUARD["tripped"] is None
+      and rig["forced"] == 0 and rig["rails"] == [], r)
+check("...recorded as the run's", [k for k, _ in rig["records"]] == ["spellman_over_current_in_run"]
+      and rig["records"][0][1]["firing"] == [1], rig["records"])
+t = msgs(t, [60.2] * 2, [2.1] * 2)
+check("...not judged again before another HOLD_S", S._spellman_tick(t) is None
+      and len(rig["records"]) == 1, rig["records"])
+RUN_STATES[1] = 0                   # the run is over, the current is not: a fault
+t = msgs(t, [60.2] * 6, [2.1] * 6)
+r = S._spellman_tick(t)
+check("...still over HOLD_S later with no run -> tripped", r and r["action"] == "tripped"
+      and S._HV_GUARD["tripped"]["source"] == "spellman_over_current", r)
+
+# A controller that cannot answer does not count as firing (fail closed).
+rig = setup()
+RUN_STATES[1] = "unreadable: timeout"
+t = msgs(0.0, [60.2] * 50, [0.02] * 50)
+t = msgs(t, [60.2] * 8, [0.6] * 8)
+r = S._spellman_tick(t)
+check("server: status unreadable -> tripped (fail closed)", r and r["action"] == "tripped", r)
+
+# The real run check: fresh ShvGetStatus from every connected controller.
+S._run_firing_check = _REAL_RUN_CHECK
+
+
+def _status_raw(state):
+    return {"raw": [0, state] + [0] * 20}
+
+
+class _StLink:
+    def __init__(self, state, fail=False):
+        self.client, self.host, self.state, self.fail, self.arm_hint_at = _Cl(), "esp", state, fail, 0.0
+
+    def request(self, ft, payload=b"", flags=0, timeout=2.0):
+        if self.fail:
+            raise TimeoutError("no reply")
+        return _status_raw(self.state)
+
+
+S.CONTROLLERS.clear()
+S.CONTROLLERS.update({1: _StLink(0), 2: _StLink(1)})
+c = S._run_firing_check()
+check("run check: P2 armed -> firing [2]", c["firing"] == [2] and c["states"] == {1: 0, 2: 1}, c)
+S.CONTROLLERS[2] = _StLink(0, fail=True)
+c = S._run_firing_check()
+check("run check: P2 unreadable -> not firing, said so", c["firing"] == [] and "unreadable" in str(c["states"][2]), c)
+
+# Quiet: an arm the monitor has not read the status of yet is a run.
+S._hv_guard_quiet = _REAL_QUIET
+S.CONTROLLERS.clear()
+S.CONTROLLERS.update({1: _StLink(0), 2: _StLink(0)})
+now = S.time.monotonic()
+with S._BOARD_MON_LOCK:
+    S._BOARD_MON.clear()
+    S._BOARD_MON.update({1: {"run_owns": False, "status_at": now - 5.0},
+                         2: {"run_owns": False, "status_at": now - 5.0}})
+check("quiet: no run, statuses read -> quiet", S._hv_guard_quiet(now) is True)
+S.CONTROLLERS[1].arm_hint_at = now - 1.0
+check("quiet: armed after the last status read -> not quiet", S._hv_guard_quiet(now) is False)
+with S._BOARD_MON_LOCK:
+    S._BOARD_MON[1]["status_at"] = now - 0.5
+check("quiet: the monitor read the status since (run over) -> quiet", S._hv_guard_quiet(now) is True)
+with S._BOARD_MON_LOCK:
+    S._BOARD_MON[1]["status_at"] = now - 60.0
+S.CONTROLLERS[1].arm_hint_at = now - 40.0
+check("quiet: an unread arm counts only HV_GUARD_ARM_UNREAD_S", S._hv_guard_quiet(now) is True)
+with S._BOARD_MON_LOCK:
+    S._BOARD_MON.clear()
 
 # System fault: tripped at once, latched, hot filaments to IDLE.
 rig = setup()

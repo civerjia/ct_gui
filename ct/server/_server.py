@@ -2169,9 +2169,17 @@ def _idle_v_settle_tick(now: float) -> None:
                      and LAST_IDLE_MA.get(f) == target)
         if now > p["expires"]:
             rd = reads.get(f)
-            log.warning("filament %d stays at CC IDLE %d mA: the current never held there "
-                        "long enough to take its voltage (last read %s)", f, target,
-                        f"{rd[0]} mV / {rd[1]} mA" if rd else "none")
+            if at_cc:
+                log.warning("filament %d stays at CC IDLE %d mA: the current never held there "
+                            "long enough to take its voltage (last read %s)", f, target,
+                            f"{rd[0]} mV / {rd[1]} mA" if rd else "none")
+            else:
+                # Not at CC IDLE at all (12-09: 79/80 were at STOP from an HV
+                # guard trip and this said "stays at CC IDLE").
+                log.warning("filament %d: voltage IDLE at %d mA given up -- it is not at CC IDLE %d mA "
+                            "but in state %s (last read %s)", f, target, target,
+                            POWER_STATE_NAMES.get(st, st) if isinstance(st, int) else st,
+                            f"{rd[0]} mV / {rd[1]} mA" if rd else "none")
             with _SAFETY_LOCK:
                 IDLE_V_PENDING.pop(f, None)
             continue
@@ -4514,8 +4522,51 @@ def _hv_guard_quiet(now: float) -> bool:
             return False
     if sim_driven:
         return True
-    return not any((board_monitor_snapshot(cid) or {}).get("run_owns")
-                   for cid, link in CONTROLLERS.items() if link and link.client.connected)
+    now_m = time.monotonic()
+    for cid, link in CONTROLLERS.items():
+        if not link or not link.client.connected:
+            continue
+        snap = board_monitor_snapshot(cid) or {}
+        if snap.get("run_owns"):
+            return False
+        # An arm whose status the monitor has not read yet is a run: right
+        # after the arm the monitor is held, then its status read queues
+        # behind the run's own commands, and run_owns stayed False through
+        # the first rows' pulses (12-09 13:46 / 13:48 / 14:37 trips).
+        hint = getattr(link, "arm_hint_at", 0.0)
+        if hint > float(snap.get("status_at") or 0.0) and now_m - hint < HV_GUARD_ARM_UNREAD_S:
+            return False
+    return True
+
+
+HV_GUARD_ARM_UNREAD_S = 30.0    # an arm counts as a run this long at most without a status read
+
+
+def _run_firing_check() -> dict:
+    """Ask every connected RP2350 NOW whether its schedule is armed/running
+    (fresh ShvGetStatus, not the monitor's snapshot). {"firing": [cid...],
+    "states": {cid: state | "unreadable: ..."}}. Both controllers in parallel."""
+    states, lock = {}, threading.Lock()
+
+    def _one(cid, link):
+        try:
+            st = decode_shv_status(request_retry(link, SHV_GET_STATUS, b"",
+                                                 timeouts=HV_GUARD_RUN_CHECK_TIMEOUTS_S))
+            v = st.get("state")
+        except Exception as exc:
+            v = f"unreadable: {exc}"
+        with lock:
+            states[cid] = v
+    threads = [threading.Thread(target=_one, args=(cid, link), daemon=True)
+               for cid, link in sorted(CONTROLLERS.items()) if link and link.client.connected]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(timeout=sum(HV_GUARD_RUN_CHECK_TIMEOUTS_S) + 1.0)
+    return {"firing": sorted(c for c, v in states.items() if v in (1, 2)), "states": states}
+
+
+HV_GUARD_RUN_CHECK_TIMEOUTS_S = (1.0, 1.5)   # the run check before a Spellman over-current trip
 
 
 def _hv_guard_read() -> dict | None:
@@ -5148,6 +5199,21 @@ def _spellman_tick(now: float) -> dict | None:
                                                       "why_not": "already tripped" if _HV_GUARD["tripped"]
                                                       else "HV guard disabled"})
             continue
+        if ev["kind"] == "over_current":
+            # Judge before acting (the user, 2026-12-09): a run that is firing
+            # explains the current -- its rows' pulses run together into more
+            # than HOLD_S of readings over the threshold. Ask the RP2350s now.
+            chk = _run_firing_check()
+            ev["run_check"] = chk["states"]
+            if chk["firing"]:
+                _SPELL_WATCH.over_dismiss()
+                rec = {**ev, "acted": False, "firing": chk["firing"]}
+                log.info("Spellman %.3f mA over %.3f mA for %s s: Power %s is firing a run (states %s) "
+                         "-- the run's pulses, not a fault; no trip",
+                         ev["ma"], ev["threshold_ma"], ev["over_s"],
+                         ", ".join(str(c) for c in chk["firing"]), chk["states"])
+                _safety_record("spellman_over_current_in_run", rec)
+                continue
         out = _spellman_trip(ev, now)
     return out
 
@@ -5186,19 +5252,25 @@ def _spellman_trip(ev: dict, now: float) -> dict:
                           f"switch opened, emission and focus off, heating back to IDLE for "
                           f"{to_idle or 'none'}{f', SLEEP for {no_idle}' if no_idle else ''}. {back}")
     else:
+        # IDLE, not STOP (the user, 2026-12-09): the HV is off and latched, so
+        # an IDLE filament has nothing to emit into, and IDLE keeps the vacuum.
+        # STOP also raced the run's own "back to IDLE" requests -- whichever
+        # came last won, and 79/80/82 were left at STOP while 82/84/85 came
+        # back (12-09 13:48:46, 14:37:53).
         try:
-            stop = _hv_guard_stop_hot(now)
+            to_idle, no_idle = drop_hot_to_idle(now)
         except Exception as exc:
-            stop, rec["stop_error"] = [], str(exc)
-        rec["heating_stopped"] = stop
+            to_idle, no_idle, rec["idle_error"] = [], [], str(exc)
+        rec.update(to_idle=to_idle, to_sleep_no_idle_known=no_idle)
         rec["message"] = (f"HV OFF: Spellman current {ev['ma']:.3f} mA stayed over its "
                           f"{ev['baseline_ma']:.3f} mA baseline past {ev['threshold_ma']:.3f} mA (+{ev['k']:g} sigma, "
                           f"sigma {ev['sigma_ma']:.3f} mA) for "
-                          f"{ev['over_s']} s with no pulse -- something is emitting (a grid switch on, "
-                          f"recently hot filaments, most recent first: {rec['suspects']}). Every grid "
-                          f"switch opened, emission and focus off, heating set to STOP for "
-                          f"{stop or 'none (no filament was hot)'}; HV ON is refused until the latch is "
-                          f"cleared (POST /api/hv-guard {{\"clear\": true}}).")
+                          f"{ev['over_s']} s with no pulse and no run firing ({ev.get('run_check')}) -- "
+                          f"something is emitting (a grid switch on, recently hot filaments, most recent "
+                          f"first: {rec['suspects']}). Every grid switch opened, emission and focus off, "
+                          f"heating back to IDLE for {to_idle or 'none'}"
+                          f"{f', SLEEP for {no_idle} (no IDLE current known)' if no_idle else ''}; "
+                          f"HV ON is refused until the latch is cleared (POST /api/hv-guard {{\"clear\": true}}).")
     _hv_guard_latch(rec)
     (log.warning if rec["auto_recover"] else log.error)("HV guard TRIPPED (Spellman %s): %s",
                                                        ev["kind"], rec["message"])
