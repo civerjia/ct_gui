@@ -46,9 +46,9 @@ check(not sent, "nothing while it is still heating")
 
 # at CC IDLE 1200 but the current still falling: not taken
 S.LAST_POWER_STATE[F] = (S.POWER_STATE_IDLE, 0.0); S.LAST_IDLE_MA[F] = 1200
-for ma in (1500, 1400, 1300, 1250):
+for ma in (1500, 1400, 1300, 1240, 1215, 1195):
     read["ma"] = ma; S._idle_v_settle_tick(t); t += 1
-check(not sent, "not taken while the current is off target")
+check(not sent, "not taken while the current still moves")
 
 # on target, voltage still moving > 50 mV: not taken
 read["ma"] = 1199

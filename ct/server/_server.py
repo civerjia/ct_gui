@@ -2121,10 +2121,13 @@ def _parse_timed_active(body: dict, state: int, filaments,
 # exactly that voltage -- also written to the IDLE voltage table. 2026-12-09:
 # the table (learned once, at 1000 mA) was used as is and 27 filaments sat at
 # 913-949 mA after a scan asked for 1200.
-IDLE_V_SETTLE_S = 3.0            # current on target this long ...
-IDLE_V_SETTLE_TOL_FRAC = 0.015   # ... within 1.5 % ...
-IDLE_V_SETTLE_TOL_MA = 15        # ... or 15 mA, the larger ...
-IDLE_V_SETTLE_SPREAD_MV = 20     # ... and the last reads' voltages this close
+# "Holds" = the CC loop has settled, not "equals the target": the firmware CC
+# IDLE sits 1-2.5 % under it (1168-1191 mA at 1200, 2026-12-09), and a 1.5 %
+# window left 26 of 27 filaments waiting at CC IDLE.
+IDLE_V_SETTLE_S = 3.0            # settled this long ...
+IDLE_V_SETTLE_TOL_FRAC = 0.05    # ... within 5 % of the target ...
+IDLE_V_SETTLE_SPREAD_MA = 10     # ... the last three currents this close ...
+IDLE_V_SETTLE_SPREAD_MV = 20     # ... and the last three voltages this close
 IDLE_V_PENDING_MAX_S = 120.0     # not settled by then: it stays at its CC IDLE
 IDLE_V_PENDING: dict[int, dict] = {}   # fid -> {"target", "expires", "ok_since", "mvs"}
 
@@ -2176,8 +2179,7 @@ def _idle_v_settle_tick(now: float) -> None:
         if not at_cc or rd is None:
             continue                         # still heating, or no fresh read yet
         mv, ma, c0 = rd
-        tol = max(IDLE_V_SETTLE_TOL_MA, IDLE_V_SETTLE_TOL_FRAC * target)
-        if ma is None or abs(ma - target) > tol:
+        if ma is None or abs(ma - target) > IDLE_V_SETTLE_TOL_FRAC * target:
             with _SAFETY_LOCK:
                 if f in IDLE_V_PENDING:
                     IDLE_V_PENDING[f].update(ok_since=None, mvs=[])
@@ -2187,10 +2189,12 @@ def _idle_v_settle_tick(now: float) -> None:
             if q is None:
                 continue
             if q["ok_since"] is None:
-                q.update(ok_since=now, mvs=[])
+                q.update(ok_since=now, mvs=[], mas=[])
             q["mvs"] = (q["mvs"] + [int(mv)])[-3:]
+            q["mas"] = (q.get("mas", []) + [int(ma)])[-3:]
             ready = (now - q["ok_since"] >= IDLE_V_SETTLE_S and len(q["mvs"]) >= 3
-                     and max(q["mvs"]) - min(q["mvs"]) <= IDLE_V_SETTLE_SPREAD_MV)
+                     and max(q["mvs"]) - min(q["mvs"]) <= IDLE_V_SETTLE_SPREAD_MV
+                     and max(q["mas"]) - min(q["mas"]) <= IDLE_V_SETTLE_SPREAD_MA)
             take = sorted(q["mvs"])[1] if ready else None
         if not ready:
             continue
