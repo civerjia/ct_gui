@@ -88,8 +88,8 @@ control2's `spellman_backend` broadcasts kV, mA and GetStatus about 4 times a se
 
 | event | what it looks like | action |
 |---|---|---|
-| ordinary arc | the GetStatus Arc bit rises (fallback: a kV drop of more than 10 % and 3 kV between two readings) and the kV is back to 95 % within 2 s. Every ordinary arc on 2026-10-29 was back in 0.2–0.65 s. A single mA spike alone is not an arc, since a normal pulse makes one too. | Recorded in `logs/arcs.jsonl` and in the backend log. Nothing is switched. |
-| big arc (auto-recovers) | the kV is **not back within 2 s**: low, climbing, or no readings at all (`spellman_backend` pauses its monitor while its conditioning handles an arc, about 7.8 s), or System Fault. HV Ray On stays 1 through these, so GetStatus cannot tell one. 12:24:24: 61.5 → 0.3 kV, 7.8 s without readings, ramp back by 12:24:41; a shot fired at 38 kV during the ramp. | Trip: switches open, HV off, hot filaments to IDLE. Back on by itself as soon as the arc is over (Spellman stable 1 s). Heating stays at IDLE. If the STM32 tripped on the arc, its check waits until the arc is decided. |
+| ordinary arc | the GetStatus Arc bit rises (fallback: a kV drop of more than 10 % and 3 kV between two readings) and the kV comes back to 95 % (within 5 s, or later while it keeps climbing). Every ordinary arc on 2026-10-29 was back in 0.2–0.65 s; 2026-12-09 17:23:51 (60.2 → 0.44 kV) in 0.52 s. A single mA spike alone is not an arc, since a normal pulse makes one too. | Recorded in `logs/arcs.jsonl` and in the backend log. Nothing is switched. If the STM32 guard cut the HV on it (an STM32 trip within 3 s of the arc ending), the STM32 latch is cleared and the rails go back on at once, with no force-open, heating untouched and the trip count unchanged, so a running scan goes on (`hv_guard_arc_ride_through`; pulses while the HV was down carry no current). Since 2026-12-09, by the user's rule. |
+| big arc (auto-recovers) | the kV is **not back within 5 s and not climbing** (no rise of 0.5 kV over the last 1.5 s of readings, or no readings at all: `spellman_backend` pauses its monitor while its conditioning handles an arc, about 7.8 s), or still not back after 60 s, or System Fault. Until 2026-12-09 this was 2 s, climbing or not. HV Ray On stays 1 through these, so GetStatus cannot tell one. 12:24:24: 61.5 → 0.3 kV, 7.8 s without readings, ramp back by 12:24:41; a shot fired at 38 kV during the ramp. | Trip: switches open, HV off, hot filaments to IDLE. Back on by itself as soon as the arc is over (Spellman stable 1 s). Heating stays at IDLE. If the STM32 tripped on the arc, its check waits until the arc is decided. |
 | over-current | between pulses, the mA is over mean + 5σ of its quiet readings for more than 1 s. "Between pulses" means no run is armed: the board monitor's status, and an arm whose status the monitor has not read yet (up to 30 s) also counts as a run. | First a check: every connected RP2350 is asked for its schedule status right then. If one is armed or running, the current is the run's own pulses: no trip, recorded as `spellman_over_current_in_run`, and judged again if it is still over 1 s later. An unreadable controller does not count as running. Otherwise trip, latched: switches open, HV off, hot filaments back to their IDLE (IDLE keeps the vacuum; nothing is set to STOP, since 2026-12-09). |
 
 ### GetStatus
@@ -110,7 +110,7 @@ Its 17 bits, in the order of control2's `spellman.html`:
 
 - **System Fault** rising: trip at once, whatever the kV reads. Switches are opened, HV goes off, hot filaments go to IDLE. Once the supply is stable again for 1 s, the rails that were on come back by themselves. Heating stays at IDLE. If the STM32 tripped on the same arc, its own current check restores the rails instead.
 - **Arc** rising: an arc. Only the edge counts; the bit can stay set across several reads.
-- **HV Ray On**: the kV not back within 2 s, with this bit 0 (read within 3 s) and neither Arc nor System Fault, means somebody switched the supply off. That is recorded as `hv_off`, with no trip. During an arc, even a big one, the bit stays 1.
+- **HV Ray On**: the kV not back within 5 s (and not climbing), with this bit 0 (read within 3 s) and neither Arc nor System Fault, means somebody switched the supply off. That is recorded as `hv_off`, with no trip. During an arc, even a big one, the bit stays 1.
 - Every change of an alarm bit or of HV Ray On is written to `logs/arcs.jsonl` as `kind: status`. The alarm bits are Arc, Over Current/Power/Voltage, System Fault, Regulation Error, Over Temperature, AC/LVPS Fault and HV Inhibit.
 
 A ramp-down (about 1 kV per reading) is never an arc. The GetStatus arc bit counts on its rising edge only.
@@ -187,7 +187,7 @@ While the guard has the HV down, it **refuses to heat any filament to ACTIVE or 
 | situation | what happens |
 |---|---|
 | guard tripped: a big arc (HV comes back by itself) or a latch that needs a person | refuses at once (`hv_off: True`), not waited out: the ~15 s outlasts the heating (2026-10-30). `scan_view` stops on it the same way |
-| small arc (kV back within 2 s) | never trips the guard: ignored, logged in `arcs.jsonl` |
+| small arc (the kV comes back) | never stops anything: logged in `arcs.jsonl`; an STM32 trip on it is ridden through |
 | guard acted during the shot (counted by `trips` in `GET /api/hv-guard`) | returns `ok=False`, `hv_off: True` |
 
 The emission and focus rails themselves are the operator's: neither `fire_single_pulse` nor `scan_view` checks or switches them (2026-10-30). With them off a measured pulse reads ~0 mA.

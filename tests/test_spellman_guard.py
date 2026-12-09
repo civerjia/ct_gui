@@ -83,8 +83,10 @@ ev, t = feed(w, 0.0, [61.5] * 50 + [0.3])
 ev += w.poll(t + 1.0)
 check("dip, no readings for 1 s -> not decided yet", ev == [], ev)
 ev += w.poll(t + 2.1)
-check("...still no reading at 2 s -> big_arc (no reading since the drop)", [e["kind"] for e in ev] == ["big_arc"]
-      and "unknown" in ev[0], ev)
+check("...no reading at 2 s -> still not decided (5 s since 12-09)", ev == [], ev)
+ev += w.poll(t + 5.1)
+check("...still no reading at 5 s -> big_arc (no reading since the drop: cannot be climbing)",
+      [e["kind"] for e in ev] == ["big_arc"] and "unknown" in ev[0], ev)
 ev, t = feed(w, t + 7.8, [13.0, 11.0, 9.0, 7.9] + [7.9 + 2.5 * k for k in range(22)] + [61.5] * 3)
 check("...the ramp back -> no further arc", [e["kind"] for e in ev] == [], ev)
 
@@ -149,8 +151,22 @@ for k in range(40):
     ev += feed(w, t + 0.05, [13.8 + k])[0]
     t += DT
 kinds = [e["kind"] for e in ev if e["kind"] != "status"]
-check("11:55: arc, HV Ray On kept at 1, kV low then climbing -> big arc (the status cannot tell)",
-      kinds == ["big_arc"], kinds)
+check("11:55: arc, kV low then climbing for 9 s -> no big arc while it climbs (12-09 rule)",
+      kinds == [], kinds)
+for k in range(20):
+    ev += w.feed_status(t, OK)
+    ev += feed(w, t + 0.05, [min(53.8 + k, 65.5)])[0]
+    t += DT
+kinds = [e["kind"] for e in ev if e["kind"] != "status"]
+check("...back at the set kV -> an ordinary arc", kinds == ["arc"], kinds)
+
+# Down and flat past 5 s -> big arc.
+w = SW.SpellmanWatch()
+ev, t = feed(w, 0.0, [65.5] * 20)
+ev, t = feed(w, t, [12.0] * 20)
+check("arc, kV flat at 12 kV for 4.6 s -> not yet", [e["kind"] for e in ev] == [], ev)
+ev, t = feed(w, t, [12.0] * 3)
+check("...flat past 5 s -> big arc", [e["kind"] for e in ev] == ["big_arc"], ev)
 
 # HV Ray On drops to 0 on an arc -> big arc.
 w = SW.SpellmanWatch()
@@ -475,7 +491,7 @@ check("...stable 1 s -> recovered; only the rail that was on comes back", r and 
 # The 12:24:24 ramp: still climbing -> waits; on the plateau -> back within ~1 s.
 rig = recover_setup()
 t = stable_feed(0.0, 3.0)
-t = msgs(t, [0.3] + [13.0 + 2.5 * k for k in range(19)], [0.0] * 20)   # drop, ramp (big arc at 2 s)
+t = msgs(t, [0.3] * 24 + [13.0 + 2.5 * k for k in range(19)], [0.0] * 43)   # drop, flat 5.5 s (big arc), ramp
 S._spellman_tick(t)
 r = S.hv_guard_tick(t)
 check("big arc during the ramp -> still waiting while it climbs", S._HV_GUARD["tripped"] and r is None,
@@ -534,7 +550,7 @@ S._HV_GUARD["tripped"] = None
 check("...not tripped -> allowed", S.heat_refusal("heating filament 86 to VOLTAGE(6)") is None)
 n0 = S._HV_GUARD["trips"]
 t = stable_feed(0.0, 3.0)
-t = msgs(t, [0.3] * 12, [0.0] * 12)
+t = msgs(t, [0.3] * 24, [0.0] * 24)
 S._spellman_tick(t)
 check("a trip bumps the trips counter (fire_single_pulse compares it)", S._HV_GUARD["trips"] == n0 + 1
       and S.hv_guard_snapshot()["trips"] == n0 + 1, (n0, S._HV_GUARD["trips"]))

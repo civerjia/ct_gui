@@ -4974,6 +4974,81 @@ _HVG_IN_RUN_TRIPS: list = []        # (t, filament) of STM32 trips that came whi
 HV_GUARD_IN_RUN_WINDOW_S = 3600.0
 
 
+HV_GUARD_ARC_RIDE_WINDOW_S = 3.0   # an STM32 trip this soon after a small arc ENDED is that arc's
+
+
+def _hv_guard_arc_ride_through(now: float) -> dict | None:
+    """The STM32 cut the HV on a SMALL Spellman arc -- one the kV came back
+    from (the user, 2026-12-09: "ignore it; stop only when the kV is not back
+    after 5 s and not climbing"). 17:23:51 60.2 -> 0.44 kV, back in 0.52 s,
+    stopped a scan_view because the full check forces every switch open.
+
+    So: the STM32 latch cleared and the rails that were on put back at once
+    (preflight skips a controller whose run is armed); switches, heating and
+    the run are left alone, and the guard's trip count does not move (a run
+    stops on that). The pulses fired while the HV was down carry no current.
+    A switch left on would still be seen: the STM32 guard relearns from the
+    rail coming back, and between runs the load-model watch compares the
+    current with what the loads draw. None = not a small arc (or the latch
+    would not clear): the full check runs."""
+    arc = _SPELL_WATCH.arc_ended_within(now, HV_GUARD_ARC_RIDE_WINDOW_S + HV_GUARD_TICK_S)
+    if arc is None:
+        return None
+    link = CONTROLLERS.get(MASTER)
+    host = link.host if link else None
+    if not host:
+        return None
+    rails_before = dict(_HVG_RAILS)
+    try:
+        clr = stm32_hv_guard(host, "clear")
+    except Exception as exc:
+        clr = {"ok": False, "error": str(exc)}
+    if not clr.get("ok"):
+        return None
+    _hvg_count_arc()
+    restored = {}
+    for ch in ("emission", "focus"):
+        if not rails_before.get(ch):
+            continue
+        pre = hv_preflight_switches(f"before {ch} ON (after a small Spellman arc)")
+        if not pre.get("ok"):
+            restored[ch] = f"not restored: {pre.get('error')}"
+            continue
+        try:
+            restored[ch] = bool(stm32_hv_enable_set(host, ch, True).get("ok"))
+        except Exception as exc:
+            restored[ch] = f"not restored: {exc}"
+    what = (f"{arc.get('kv_before')} -> {arc.get('min_kv')} kV, back in {arc.get('recovered_s')} s, "
+            f"peak {arc.get('peak_ma')} mA")
+    rec = {"source": "stm32", "arc": arc, "rails_before": rails_before, "stm32_clear": clr,
+           "restored": restored}
+    bad = {ch: v for ch, v in restored.items() if v is not True}
+    if bad:
+        rec["message"] = (f"HV guard: the STM32 cut the HV on a small Spellman arc ({what}); its latch "
+                          f"was cleared but the rails could not be put back: {bad}. HV ON is refused "
+                          f"until the latch is cleared (POST /api/hv-guard {{\"clear\": true}}).")
+        _hv_guard_latch(rec)
+        log.error("HV guard TRIPPED: %s", rec["message"])
+        _safety_record("hv_guard_tripped", rec)
+        return {"action": "tripped", **rec}
+    rec["message"] = (f"HV guard: small Spellman arc ({what}) -- the STM32 cut the HV for it; latch "
+                      f"cleared and {', '.join(restored) or 'no rail'} put back at once. Switches, "
+                      f"heating and any run left alone (pulses while the HV was down carry no "
+                      f"current). Only an arc the kV does not come back from within "
+                      f"{SW.BIG_ARC_S:g} s, and is not climbing, stops things.")
+    log.warning("%s", rec["message"])
+    _safety_record("hv_guard_arc_ride_through", rec)
+    return {"action": "rode_through", **rec}
+
+
+_HVG_ARC_RIDES: list = []
+
+
+def _hvg_count_arc() -> None:
+    _HVG_ARC_RIDES.append(time.monotonic())
+    del _HVG_ARC_RIDES[:-200]
+
+
 def _hv_guard_suspects(now: float) -> list[int]:
     """Filaments hot right now first, then the recently hot, most recent first."""
     with _SAFETY_LOCK:
@@ -5010,6 +5085,9 @@ def hv_guard_tick(now: float | None = None) -> dict | None:
             # 12:24:22 2026-10-29 the HV was put back 1 s after an arc, and a
             # big arc followed 1 s later. Big -> the Spellman trip takes it.
             return None
+        rt = _hv_guard_arc_ride_through(now)
+        if rt:
+            return rt
         return _hv_guard_after_stm32_trip(now)
     if not _HV_GUARD["enabled"]:
         return None

@@ -11,8 +11,8 @@ What it looks like (2026-10-29 11:01-11:12, 60-65 kV, 22 arcs in 11 min):
                  0.5-2.4 mA, the next reading back at the set voltage. The
                  supply recovers by itself, so does this: it is recorded,
                  nothing is switched.
-  big arc        the kV NOT back within BIG_ARC_S (low, climbing, or no
-                 readings at all), or System Fault. HV Ray On stays 1 through
+  big arc        the kV NOT back within BIG_ARC_S (5 s) and not climbing
+                 (low and flat, or no readings at all), or System Fault. HV Ray On stays 1 through
                  those, so the status cannot tell one. HV guard trip; our HV
                  comes back once the Spellman is stable.
   over-current   the mA over mean + k sigma of its quiet readings for more than HOLD_S
@@ -36,12 +36,18 @@ ARC_KV_MIN_DROP = 3.0    # ... and at least this many kV under it (a ramp near 0
                          # falls 10 % per step; the 10-29 arcs fell 20-63 kV)
 ARC_BACK_FRAC = 0.95     # back to this fraction of the kV before it = recovered
 BIG_ARC_KV_FRAC = 0.50   # still under this fraction after BIG_ARC_S = big arc
-BIG_ARC_S = 2.0          # kV not back to ARC_BACK_FRAC this long after the drop = a big arc.
-                         # Every ordinary arc on 2026-10-29 was back in 0.2-0.65 s. The
-                         # 12:24:24 big one: 61.5 -> 0.3 kV, NO reading for 7.8 s (the
-                         # monitor pauses while conditioning handles an arc), 13 kV
-                         # decaying to 7.9, ramp back, 61.5 at 12:24:41 -- HV Ray On 1
-                         # throughout, so the status cannot tell it; a shot fired at 38 kV.
+BIG_ARC_S = 5.0          # kV not back to ARC_BACK_FRAC this long after the drop, and not
+                         # rising = a big arc (the user, 2026-12-09: "an arc the kV comes back
+                         # from is a small arc, ignore it; stop only when it is not back after
+                         # 5 s and not climbing either"). Was 2.0 s.
+BIG_ARC_MAX_S = 60.0     # still climbing but not back after this long = a big arc all the same
+RISE_WINDOW_S = 1.5      # "rising": the kV readings of the last RISE_WINDOW_S ...
+RISE_MIN_KV = 0.5        # ... climbed by at least this much, the newest one fresh (GAP_S)
+# Every ordinary arc on 2026-10-29 was back in 0.2-0.65 s; 2026-12-09 17:23:51
+# 60.2 -> 0.44 kV was back in 0.52 s. The 2026-10-29 12:24:24 big one: 61.5 ->
+# 0.3 kV, NO reading for 7.8 s (the monitor pauses while conditioning handles an
+# arc), 13 kV decaying to 7.9, ramp back, 61.5 at 12:24:41 -- HV Ray On 1
+# throughout, so the status cannot tell it; a shot fired at 38 kV.
 ARC_SAME_S = 3.0         # conditioning's arc flag this soon after an arc is that arc
 KV_ON = 5.0              # under this the supply is off: no arcs to see
 HOLD_S = 1.0             # over-current: over the threshold this long
@@ -262,7 +268,28 @@ class SpellmanWatch:
                 and "arc" not in a["status"] and "system_fault" not in a["status"]):
             return [self._close(t, "hv_off")]
         stale = self._kv is None or self._kv[0] <= a["t0"]
+        if not stale and t - a["t0"] < BIG_ARC_MAX_S and self._rising(t):
+            return []                     # coming back: wait for it
         return [self._close(t, "big_arc", unknown="no kV reading since the drop" if stale else None)]
+
+    def _rising(self, t):
+        """The kV is climbing: readings over the last RISE_WINDOW_S went up by
+        RISE_MIN_KV or more, and the newest is fresh."""
+        kvs = [(tt, kv) for tt, kv in self._kv_hist if t - tt <= RISE_WINDOW_S]
+        if len(kvs) < 2 or t - kvs[-1][0] > GAP_S:
+            return False
+        return kvs[-1][1] - min(kv for _, kv in kvs[:-1]) >= RISE_MIN_KV
+
+    def arc_ended_within(self, now: float, window_s: float):
+        """The last ordinary (closed, kV back) arc that ENDED within window_s
+        before now, or None."""
+        with self._lock:
+            for ev in reversed(self._arcs):
+                if ev.get("kind") != "arc":
+                    continue
+                end = ev["t"] + float(ev.get("recovered_s") or 0.0)
+                return dict(ev) if now - end <= window_s else None
+        return None
 
     def _stats(self, t):
         """(baseline mean, sigma) of the quiet readings, both bounded."""

@@ -346,10 +346,29 @@ S._SPELL_WATCH.feed_kv(97.0, 60.2)
 S._SPELL_WATCH.feed_kv(98.5, 4.3)
 S._SPELL_WATCH.feed_kv(98.7, 60.2)
 rig.stm32 = {"ok": True, "flags": 24 | 32, "reason": 8}
+trips0 = S._HV_GUARD.get("trips")
 r = S.hv_guard_tick(100.0)
-check("trip right after an arc -> recovered despite 3 recoveries, said to be the arc", r
-      and r["action"] == "recovered" and "arc" in r["message"] and r["arc"]["min_kv"] == 4.3, r and r.get("message"))
-check("...and not counted", len(S._HVG_RECOVERIES) == 3, S._HVG_RECOVERIES)
+check("trip right after a small arc (kV back) -> ridden through, said to be the arc", r
+      and r["action"] == "rode_through" and "small Spellman arc" in r["message"]
+      and r["arc"]["min_kv"] == 4.3, r and r.get("message"))
+check("...no switch forced open, rails put back, latch cleared", rig.forced == 0
+      and rig.rails == [("emission", True), ("focus", True)] and "clear" in rig.guard_ops
+      and S._HV_GUARD["tripped"] is None, (rig.forced, rig.rails, rig.guard_ops))
+check("...not counted: neither as a flip nor in the trips a run stops on",
+      len(S._HVG_RECOVERIES) == 3 and S._HV_GUARD.get("trips") == trips0, (S._HVG_RECOVERIES, trips0))
+check("...heating untouched", rig.stopped == [], rig.stopped)
+
+# 12e'. An STM32 trip with no arc ended in the last few s -> the full check.
+rig = Rig()
+setup(rig)
+rig.after = [11.60] * 3
+S._SPELL_WATCH.feed_kv(80.0, 60.2)
+S._SPELL_WATCH.feed_kv(80.2, 4.3)
+S._SPELL_WATCH.feed_kv(80.4, 60.2)            # an arc, but 20 s ago
+rig.stm32 = {"ok": True, "flags": 24 | 32, "reason": 8}
+r = S.hv_guard_tick(100.0)
+check("trip 20 s after an arc -> the full check (switches forced open)", r and r["action"] == "recovered"
+      and rig.forced == 2, (r and r.get("action"), rig.forced))
 
 # 12f. STM32 latch with the emission rail already off (left from before a
 #      restart, 12:54:06): cleared, HV stays off, no latch here.
