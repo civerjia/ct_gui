@@ -1,0 +1,289 @@
+# Geometry of the timing figures that scripts/make_doc_figures.py draws (docs/img/*.svg).
+# Edit the numbers here, then rerun the script; never edit the SVGs. One table per figure.
+# Units: px unless the key ends in _s (seconds) or _ms (milliseconds); those are on the
+# figure's time axis. Keep a value's type: 3 and 3.0 print differently in the SVG.
+# Offsets named *_dy / *_dx are relative to the row or marker they belong to.
+
+# The IDLE -> VOLTAGE trace shared by scan_view_turn.svg and settle_ms.svg.
+[heating_trace]
+band_dy = 30          # unit: px; top of the panel -> centre of the arrival band
+band_half = 9         # unit: px; half height of the +-150 mV arrival band
+band_note_dy = 13     # unit: px; band centre -> baseline of the band's note
+label_gap = 6         # unit: px; gap between the plot margin and the band note / IDLE label
+rise_ctrl = 80        # unit: px; bezier: how far the rise stays flat after the raise
+arrive_ctrl = 60      # unit: px; bezier: how far before the arrival the rise bends
+arrive_ctrl_dy = 30   # unit: px; bezier: height of that bend below the band centre
+settle1_dx = 14       # unit: px; first settling control point after the arrival
+settle1_dy = 5        # unit: px
+settle2_dx = 26       # unit: px; second settling control point after the arrival
+flat_dx = 44          # unit: px; where the trace is flat in the band
+wobble_ramp = 20      # unit: px; half width of a wobble's edge
+wobble_depth = 26     # unit: px; how far a wobble drops below the band centre
+fall_ctrl = 40        # unit: px; bezier: the fall back to IDLE, after the end
+idle_ctrl = 30        # unit: px; bezier: the fall back to IDLE, before the IDLE point
+
+# scan_view_turn.svg: one filament's turn and its timeouts.
+[turn]
+width = 940           # unit: px
+height = 410          # unit: px
+top = 44              # unit: px
+depth = 92            # unit: px; top of the panel -> IDLE level
+x_raise = 110         # unit: px
+x_arrive = 280        # unit: px
+x_hot = 400           # unit: px
+x_release = 520       # unit: px
+x_return = 690        # unit: px
+x_done = 840          # unit: px
+event_bottom = 356    # unit: px
+wait_dy = 8           # unit: px; the grey "waits for its turn" box
+wait_h = 250          # unit: px
+wait_text_dy = 120    # unit: px
+wait_text_dy2 = 136   # unit: px
+end_dx = 20           # unit: px; trace leaves the band this far after "all pulses counted"
+idle_dx = 70          # unit: px; and is back at IDLE this far after it
+note_right = 30       # unit: px; right edge of the "IDLE once the next one is released" note
+note_dy = 108         # unit: px
+note_dy2 = 123        # unit: px
+pulse_dy = 128        # unit: px
+pulse_count = 9       # unit: pulses
+pulse_dx = 6          # unit: px; first pulse, after on_armed returns
+pulse_pitch = 17      # unit: px
+pulse_w = 7           # unit: px
+pulse_h = 16          # unit: px
+pulse_label_col = 4.5 # unit: pulse pitches; label centre, in pulse pitches from the first pulse
+pulse_label_dy = 32   # unit: px
+y_heat = 226          # unit: px; heat_timeout_s and settle_ms spans
+y_armed = 272         # unit: px; on_armed_timeout_s span
+y_shot = 332          # unit: px; shot_wait_timeout_s span
+span_note_dy = 18     # unit: px
+y_legend = 392        # unit: px
+
+# scan_view_edges.svg: the edges of one filament.
+[edges]
+width = 940           # unit: px
+height = 400          # unit: px
+x_release = 90        # unit: px
+x_arm = 170           # unit: px
+edges = [300, 460, 620, 780]# unit: px
+pulse_w = 42          # unit: px
+pulse_h = 34          # unit: px
+y_pulse = 70          # unit: px
+event_top = 30        # unit: px
+event_bottom = 350    # unit: px
+y_release = 150       # unit: px
+y_release_note = 172  # unit: px
+y_width = 214         # unit: px
+y_gap = 262           # unit: px
+y_gap_note = 284      # unit: px
+deadline_len = 230    # unit: px; trigger_timeout_ms span after edge 2
+y_deadline = 330      # unit: px
+y_restart_note = 346  # unit: px
+y_legend = 384        # unit: px
+
+# settle_ms.svg: fire_single_pulse vs scan_view.
+[settle]
+width = 940           # unit: px
+height = 420          # unit: px
+top = 40              # unit: px
+depth = 150           # unit: px; top of the panel -> IDLE level
+x_raise = 100         # unit: px
+x_arrive = 250        # unit: px
+wobble = [400, 470]   # unit: px; where the trace leaves and re-enters the band
+settle_len = 230      # unit: px
+wobble_note_dx = 34   # unit: px
+wobble_note_dy = 30   # unit: px
+drop_dy = 70          # unit: px; band centre -> max_voltage_drop_mv line
+drop_note_dy = 16     # unit: px
+event_lift = 6        # unit: px; events start this far above the panel top
+event_bottom = 390    # unit: px
+y_hold = 270          # unit: px; fire_single_pulse row
+y_hot = 370           # unit: px; scan_view row
+heading_dy = 34       # unit: px; row -> its heading
+clock_overrun = 10    # unit: px; the clock bar runs past the wobble's start
+restart_dx = 22       # unit: px
+
+# fire_single_pulse_triggers.svg: ARM, triggers and their limits.
+[single]
+width = 940           # unit: px
+height = 280          # unit: px
+x_arm = 90            # unit: px
+triggers = [330, 470, 610, 750]# unit: px
+pulse_w = 30          # unit: px
+pulse_h = 30          # unit: px
+y_pulse = 60          # unit: px
+event_top = 30        # unit: px
+event_bottom = 236    # unit: px
+y_spans = 136         # unit: px
+y_wait_note = 156     # unit: px
+y_gap_note = 174      # unit: px
+y_total = 222         # unit: px
+y_legend = 264        # unit: px
+
+# timing_normal.svg: three filaments, normal run.
+[timing_normal]
+width = 1020          # unit: px
+height = 470          # unit: px
+left = 150            # unit: px
+px_per_s = 62
+top = 34              # unit: px
+axis_end_s = 14       # range end: ticks 0 .. 13 s
+grid_dy = 4           # unit: px
+grid_bottom = 430     # unit: px
+y_host = 64           # unit: px
+host_text_dy = 8      # unit: px
+host_text_dy2 = 25    # unit: px
+releases_s = [3.0, 4.5, 6.8]
+release_h = 22        # unit: px
+tag_dx = 6            # unit: px
+tag_dy = 16           # unit: px
+y_edges = 104         # unit: px
+edges_text_dy = 15    # unit: px
+train_starts_s = [3.2, 4.7, 7.0]
+edge_count = 20       # unit: edges
+edge_gap_s = 0.03
+edge_bottom_dy = 19   # unit: px
+edge_width = 1.2      # unit: px
+y_lanes = 172         # unit: px
+lane_text_dy = 16     # unit: px
+lane_end_s = 13.2
+lane_pitch = 70       # unit: px
+blank_dy = 18         # unit: px; an empty text node the figure has always carried
+key_dy = 6            # unit: px; colour key, above the end of the last lane
+key_w = 26            # unit: px
+key_h = 14            # unit: px
+key_text_dx = 34      # unit: px
+key_text_dy = 12      # unit: px
+key2_x = 360          # unit: px
+key3_x = 610          # unit: px
+foot_dy = 40          # unit: px
+foot_dy2 = 60         # unit: px
+lanes = [
+    { name = "A", raise_s = 0.0, arrive_s = 2.0, hot_s = 3.0, release_s = 3.0, fire0_s = 3.2, fire1_s = 3.8, window_end_s = 8.0 },
+    { name = "B", raise_s = 1.5, arrive_s = 3.5, hot_s = 4.5, release_s = 4.5, fire0_s = 4.7, fire1_s = 5.3, window_end_s = 9.5 },
+    { name = "C", raise_s = 3.8, arrive_s = 5.8, hot_s = 6.8, release_s = 6.8, fire0_s = 7.0, fire1_s = 7.6, window_end_s = 11.8 },
+]
+
+# timing_failures.svg: what ends each failure.
+[timing_failures]
+width = 1060          # unit: px
+height_pad = 120      # unit: px; height = height_pad + row_pitch * rows
+left = 300            # unit: px
+px_per_s = 52
+window_end_s = 8.0
+hot_s = 3
+no_edge_s = 3.6
+gap_end_s = 4.6
+fire_start_s = 3.2
+gap_pulses = 8        # unit: pulses
+gap_pulse_s = 0.15
+slow_pulses = 25      # unit: pulses
+slow_pulse_s = 0.2
+onarmed_text_s = 5.5
+top = 30              # unit: px
+axis_end_s = 10
+grid_dy = 6           # unit: px
+grid_bottom_pad = 70  # unit: px
+first_row_y = 64      # unit: px
+row_pitch = 72        # unit: px
+row_name_dy = 10      # unit: px
+row_was_dy = 28       # unit: px
+lane_end_s = 9.2
+row_text_dy = 16      # unit: px
+end_text_dx = 8       # unit: px
+end_mark_top = 10     # unit: px
+end_mark_bottom = 32  # unit: px
+outcome_dx = 22       # unit: px
+foot_dy = 6           # unit: px
+foot_dy2 = 24         # unit: px
+
+# timing_sim.svg: trigger="sim", panel 1 (normal) and panel 2 (the leftover train).
+[timing_sim]
+width = 1080          # unit: px
+height = 760          # unit: px
+left = 230            # unit: px
+px_per_ms = 0.46
+top = 40              # unit: px
+heading_dy = 14       # unit: px
+axis_end_ms = 1800
+axis_step_ms = 200
+grid_dy = 4           # unit: px
+grid_bottom = 352     # unit: px
+rows = { host = 70, flag = 130, esp = 190, c1 = 246, c2 = 302 }# unit: px
+row_sub_dy = 20       # unit: px
+baseline_dy = 12      # unit: px
+panel_end_ms = 1700
+release_b_ms = 840
+mark_bottom_dy = 26   # unit: px
+mark_text_dx = 5      # unit: px
+mark_text_dy = 6      # unit: px
+request_ms = 30
+train_a_ms = 280
+retry_ms = 870
+request_b_ms = 940
+train_b_ms = 1190
+bar_h = 16            # unit: px
+bar_text_dy = 16      # unit: px
+host_note_dy = 40     # unit: px
+flag_clear_ms = 930
+flag_text_ms = 40
+polls_ms = [330, 630, 930, 1240, 1540]
+poll_h = 24           # unit: px
+poll_width = 1.5      # unit: px
+flag_note_dy = 36     # unit: px
+pulse_count = 20      # unit: pulses
+interval_ms = 26
+edge_bottom_dy = 21   # unit: px
+edge_width = 1.4      # unit: px
+train_end_dy = 28     # unit: px
+train_text_dy = 6     # unit: px
+width_ms = 12
+pulse_h = 20          # unit: px
+counted_top_dy = 6    # unit: px
+counted_bottom_dy = 18# unit: px
+counted_width = 1.2   # unit: px
+lane_note_dy = 38     # unit: px
+y_foot = 372          # unit: px
+y_foot2 = 390         # unit: px
+
+[timing_sim.leftover]
+px_per_ms = 0.42
+top = 438             # unit: px
+axis_end_ms = 1751
+axis_step_ms = 250
+grid_bottom = 710     # unit: px
+edge_gap_ms = 200
+edge_count = 10       # unit: edges
+window_end_ms = 700
+edges_dy = 34         # unit: px
+edges_text_dy = 8     # unit: px
+edges_text_dy2 = 24   # unit: px
+edge_bottom_dy = 22   # unit: px
+edge_width = 1.6      # unit: px
+window_line_dy = 10   # unit: px
+window_width = 2.5    # unit: px
+window_text_dx = 5    # unit: px
+window_text_dy = 20   # unit: px
+bad_dy = 100          # unit: px
+good_dy = 210         # unit: px
+case_sub_dy = 22      # unit: px
+lane_a_dy = 10        # unit: px
+lane_b_dy = 30        # unit: px
+pulse_up_dy = 22      # unit: px
+pulse_down_dy = 18    # unit: px
+pulse_w = 9           # unit: px
+pulse_h = 18          # unit: px
+leftover_text_ms = 1000
+result_dy = 54        # unit: px
+stop_after_ms = 250
+confirm_after_ms = 330
+dropped_bottom_dy = 12# unit: px
+stop_bar_h = 12       # unit: px
+stop_text_dy = 26     # unit: px
+confirm_top_dy = 8    # unit: px
+confirm_bottom_dy = 16# unit: px
+confirm_text_dy = 10  # unit: px
+release_after_ms = 20
+release_top_dy = 14   # unit: px
+release_bottom_dy = 40# unit: px
+release_text_dx = 5   # unit: px
+release_text_dy = 38  # unit: px
