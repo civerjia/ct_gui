@@ -162,15 +162,15 @@ def main():
             try:
                 ser_cmd(ser, "ready disarm", wait=0.3)
                 ser.close()
-            except Exception:
-                pass
+            except Exception as e:   # teardown: try every step, report the failures
+                print(f"teardown step failed: {e!r}")
         for fn in (lambda: ct.enable_focus(False),
                   lambda: ct.hv_grid_clear_all(),
                   lambda: ct.stop_all()):
             try:
                 fn()
-            except Exception:
-                pass
+            except Exception as e:   # teardown: try every step, report the failures
+                print(f"teardown step failed: {e!r}")
 
 
 if __name__ == "__main__":

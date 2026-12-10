@@ -52,7 +52,7 @@ raws = sorted(p.name for p in S.SERIES_DIR.glob("raw_*.csv"))
 sums = sorted(S.SERIES_DIR.glob("summary_*.csv"))
 check("8 days old raw hour compacted and deleted, recent kept", len(done) >= 1
       and all(n not in raws for n in done) and raws, (done, raws))
-lines = sums[0].read_text().splitlines() if sums else []
+lines = sums[0].read_text(encoding="utf-8").splitlines() if sums else []
 row = [ln for ln in lines if ",sp_kv," in ln]
 check("...summary: one row per minute, n/min/max/mean", lines and lines[0] == "minute,name,n,min,max,mean"
       and len(row) in (2, 3) and sum(int(r.split(",")[2]) for r in row) == 120

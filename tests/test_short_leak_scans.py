@@ -36,25 +36,25 @@ class Rig:
         self.v = 30.0
 
     def install(self, ct):
-        rig, C = self, self.calls
+        rig, recorded = self, self.calls
         ct._mosfet_targets = lambda fs: ([0, 1, 2, 3, 4, 5] if fs is None else list(fs), [])
         ct.filament_to_board = lambda f: {"controller": 1, "channel": 0 if f < 3 else 1, "position": f % 3}
-        ct.stop_all = lambda *a, **k: (C.append("stop"), {"ok": True})[1]
-        ct.sleep_all = lambda *a, **k: (C.append("sleep"), {"ok": True})[1]
-        ct.enable_focus = lambda on: (C.append(("focus", on)), {"ok": True})[1]
+        ct.stop_all = lambda *a, **k: (recorded.append("stop"), {"ok": True})[1]
+        ct.sleep_all = lambda *a, **k: (recorded.append("sleep"), {"ok": True})[1]
+        ct.enable_focus = lambda on: (recorded.append(("focus", on)), {"ok": True})[1]
         ct.set_emission_i = lambda ma: {"ok": True}
         ct.set_emission_v = lambda v: {"ok": True}
-        ct.enable_emission = lambda on: (C.append(("emission", on)), {"ok": True})[1]
+        ct.enable_emission = lambda on: (recorded.append(("emission", on)), {"ok": True})[1]
         ct._mosfet_rail = lambda v, timeout_s=3.0: ((-abs(v), None) if rig.rail_ok
                                                      else (-3.0, "rail did not come up"))
-        ct._hv_off_problem = lambda: (C.append(("emission", False)), None)[1]
-        ct._post = lambda path, body=None, timeout=None: (C.append(("all-off", path)), {"ok": True})[1]
+        ct._hv_off_problem = lambda: (recorded.append(("emission", False)), None)[1]
+        ct._post = lambda path, body=None, timeout=None: (recorded.append(("all-off", path)), {"ok": True})[1]
 
         def grid_all(fils, on=False, force=True):
             if rig.raise_on and on and rig.raise_on in fils:
                 raise RuntimeError("link died")
             (rig.closed.update if on else rig.closed.difference_update)(fils)
-            C.append(("grid", tuple(fils), on))
+            recorded.append(("grid", tuple(fils), on))
             return {"ok": True}
         ct.hv_grid_set_all = grid_all
         ct.hv_grid_off_all = lambda fils, force=True: grid_all(fils, on=False)

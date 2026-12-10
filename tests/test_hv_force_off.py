@@ -83,14 +83,14 @@ class FakeRp:
 
 
 SF.FORCE_OFF_DEADLINE_S = 1.5
-body_off = {"command": "HV_SET_BIT", "channel": 0, "bit": 2, "value": 0, "force": True}
-body_on = dict(body_off, value=1)
+BODY_OFF = {"command": "HV_SET_BIT", "channel": 0, "bit": 2, "value": 0, "force": True}
+body_on = dict(BODY_OFF, value=1)
 
 # 1. The 12:58 case: switch closed, its OFF frame lost.
 rp = FakeRp()
 S.hv_raw_write(rp, 2, "HV_SET_BIT", body_on, S.build_payload, 2.0)
 rp.drop[0x10] = 1
-r = S.hv_raw_write(rp, 2, "HV_SET_BIT", body_off, S.build_payload, 2.0)
+r = S.hv_raw_write(rp, 2, "HV_SET_BIT", BODY_OFF, S.build_payload, 2.0)
 check("lost OFF -> not ok (the caller is told)", r["ok"] is False, r)
 check("lost OFF -> forced open and confirmed", r["forced_off"]["ok"] and rp.hw[0] == 0 and rp.desired[0] == 0, r)
 check("lost OFF -> error names the switch", "CH1.3" in r["error"], r.get("error"))
@@ -105,7 +105,7 @@ check("timed-out ON -> switch forced open", r["forced_off"]["ok"] and rp.hw == [
 rp = FakeRp()
 S.hv_raw_write(rp, 2, "HV_SET_BIT", body_on, S.build_payload, 2.0)
 rp.drop[0x10] = 3
-r = S.hv_raw_write(rp, 2, "HV_SET_BIT", body_off, S.build_payload, 2.0)
+r = S.hv_raw_write(rp, 2, "HV_SET_BIT", BODY_OFF, S.build_payload, 2.0)
 check("repeated losses -> still confirmed open", r["forced_off"]["ok"] and rp.hw[0] == 0, r)
 check("repeated losses -> SHV_DISARM used", r["forced_off"]["disarmed"] and 0x78 in rp.sent, r)
 
@@ -137,18 +137,18 @@ check("welded switch -> reported still on", r.get("still_on") == {"3": 0x40}, r)
 rp = FakeRp()
 S.hv_raw_write(rp, 2, "HV_SET_BIT", body_on, S.build_payload, 2.0)
 rp.sent.clear()
-r = S.hv_raw_write(rp, 2, "HV_SET_BIT", body_off, S.build_payload, 2.0)
+r = S.hv_raw_write(rp, 2, "HV_SET_BIT", BODY_OFF, S.build_payload, 2.0)
 check("clean OFF -> ok, one frame", r["ok"] and rp.sent == [0x10], (r, rp.sent))
 
 # 8. OFF answered OK but its own read-back still shows it closed -> forced.
 rp = FakeRp()
 S.hv_raw_write(rp, 2, "HV_SET_BIT", body_on, S.build_payload, 2.0)
 rp.stuck[0] = 0x04
-r = S.hv_raw_write(rp, 2, "HV_SET_BIT", body_off, S.build_payload, 2.0)
+r = S.hv_raw_write(rp, 2, "HV_SET_BIT", BODY_OFF, S.build_payload, 2.0)
 check("OK reply but read-back closed -> not ok", r["ok"] is False and "forced_off" in r, r)
 
 # 9. Masks of raw writes.
-check("masks: HV_SET_BIT", S.hv_write_off_masks("HV_SET_BIT", body_off) == {0: 0x04})
+check("masks: HV_SET_BIT", S.hv_write_off_masks("HV_SET_BIT", BODY_OFF) == {0: 0x04})
 check("masks: MULTI", S.hv_write_off_masks("HV_SET_MULTI_CHANNEL", {"channel_mask": 0b101}) == {0: 0xFF, 2: 0xFF})
 check("masks: not an HV write", S.hv_write_off_masks("CH_SET_POWER_STATE", {}) is None)
 
@@ -160,11 +160,11 @@ fid = S.MAPPING.filament_for_board(2 - 1, 0, 2)   # Power 2 = mapping controller
 key = int(fid) if fid is not None else -(1 + 2 * 64 + 0 * 8 + 2)
 S.hv_raw_write(rp, 2, "HV_SET_BIT", body_on, S.build_payload, 2.0)
 check("raw ON -> watchdog tracks the switch", key in SF._GRID_CLOSED, (key, SF._GRID_CLOSED))
-S.hv_raw_write(rp, 2, "HV_SET_BIT", body_off, S.build_payload, 2.0)
+S.hv_raw_write(rp, 2, "HV_SET_BIT", BODY_OFF, S.build_payload, 2.0)
 check("raw OFF -> watchdog drops it", key not in SF._GRID_CLOSED, SF._GRID_CLOSED)
 S.hv_raw_write(rp, 2, "HV_SET_BIT", body_on, S.build_payload, 2.0)
 rp.drop[0x10] = 1
-S.hv_raw_write(rp, 2, "HV_SET_BIT", body_off, S.build_payload, 2.0)
+S.hv_raw_write(rp, 2, "HV_SET_BIT", BODY_OFF, S.build_payload, 2.0)
 check("lost OFF, forced open -> watchdog drops it", key not in SF._GRID_CLOSED, SF._GRID_CLOSED)
 
 # ... and when it fires, it opens them with the confirmed force-off, which

@@ -49,18 +49,18 @@ check("the real mapping uses CH1-6 on both controllers",
 S.CONTROLLERS.clear()
 S.CONTROLLERS[2] = Link()
 S.shv_status_retry = lambda link: {"state": 0}
-reads = {"v": ([0] * 8, [0] * 7 + [255])}
-S._hv_bytes = SF._hv_bytes = lambda link: reads["v"]
+READS = {"v": ([0] * 8, [0] * 7 + [255])}
+S._hv_bytes = SF._hv_bytes = lambda link: READS["v"]
 SF.FORCE_OFF_DEADLINE_S = 0.3
 
 r = S.hv_preflight_switches("test")
 check("CH8 floating at 0xFF -> HV allowed", r.get("ok"), r)
 
-reads["v"] = ([0] * 8, [0, 4, 0, 0, 0, 0, 0, 255])
+READS["v"] = ([0] * 8, [0, 4, 0, 0, 0, 0, 0, 255])
 r = S.hv_preflight_switches("test")
 check("a closed switch on CH2 still refuses HV", not r.get("ok") and "CH2.3" in r.get("error", ""), r)
 
-reads["v"] = ([0] * 8, [0] * 7 + [255])
+READS["v"] = ([0] * 8, [0] * 7 + [255])
 f = SF.force_grid_off(Link(), 2, None, reason="test")
 check("whole-controller force-off is judged on used channels only", f.get("ok"), f)
 

@@ -42,15 +42,24 @@ import argparse
 import time
 
 import _path  # noqa: F401  -- makes ct_simple_control importable from examples/
+from _bench import (BG_GAP_US, IDLE_REACH_TIMEOUT_S, IDLE_SETTLE_S, LEASE_TTL_S, MAX_ON_MS, PULSE_INTERVAL_MS,
+                    SHOT_TOTAL_MS, SHOT_WAIT_S, SHOT_WIDTH_US, add_heating_args)
 from ct_simple_control import CTClient
+
+IDLE_MA = 1300
+"""IDLE heating current between shots. unit: mA."""
+ACTIVE_MA = 2700
+"""ACTIVE heating current at the pulse. unit: mA."""
+HEAT_AFTER_ARM_MS = 6000
+"""Extra firmware time on top of SHOT_TOTAL_MS: the ACTIVE step happens after arming. unit: ms."""
+ACTIVE_REACH_TIMEOUT_S = 5.0
+"""Longest wait for ACTIVE with verify=True. unit: s."""
 
 ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
 ap.add_argument("--host", default="192.168.8.218")
 ap.add_argument("-f", "--filaments", type=int, nargs="+", required=True)
-ap.add_argument("--idle-ma", type=float, default=1300)
-ap.add_argument("--active-ma", type=float, default=2700)
-ap.add_argument("--width-us", type=int, default=7000)
-ap.add_argument("--settle-s", type=float, default=15.0, help="IDLE settle before the first ACTIVE")
+add_heating_args(ap, idle_ma=IDLE_MA, active_ma=ACTIVE_MA, width_us=SHOT_WIDTH_US)
+ap.add_argument("--settle-s", type=float, default=IDLE_SETTLE_S, help="IDLE settle before the first ACTIVE")
 ap.add_argument("--trigger", choices=("sim", "ext"), default="sim")
 ap.add_argument("--no-measure", action="store_true", help="skip the STM32 detector")
 args = ap.parse_args()
@@ -65,11 +74,11 @@ def fire_one(f: int) -> dict:
         # --- at IDLE: everything that does not need firing current ----------
         t0 = time.monotonic()
         shot = ct.shot_prepare(f, num_pulses=1, width_us=args.width_us,
-                               pulse_interval_ms=100, max_on_ms=165,
-                               total_ms=6000 + 6000,   # +6 s: heating happens after arm
+                               pulse_interval_ms=PULSE_INTERVAL_MS, max_on_ms=MAX_ON_MS,
+                               total_ms=SHOT_TOTAL_MS + HEAT_AFTER_ARM_MS,
                                trigger=args.trigger, reuse=True)
         if not args.no_measure:
-            shot = ct.shot_measure_arm(shot, rate_hz=1000000, bg_gap_us=100, bg_window_us=50)
+            shot = ct.shot_measure_arm(shot, bg_gap_us=BG_GAP_US)   # 1 MSPS, 50 us window: the defaults
         shot = ct.shot_arm(shot)
         t["setup_s"] = time.monotonic() - t0
         if not shot["ok"]:
@@ -77,13 +86,13 @@ def fire_one(f: int) -> dict:
 
         # --- ACTIVE: heat, fire, wait ----------------------------------------
         t1 = time.monotonic()
-        act = ct.active_one(f, args.active_ma, verify=True, timeout_s=5.0)
+        act = ct.active_one(f, args.active_ma, verify=True, timeout_s=ACTIVE_REACH_TIMEOUT_S)
         if not act.get("ok"):
             return {**shot, "ok": False, "error": f"ACTIVE refused: {act.get('error')}"}
         if args.trigger == "ext":
             print(f"[{time.strftime('%H:%M:%S')}] filament {f} READY -- send the external trigger")
         shot = ct.shot_trigger(shot)
-        shot = ct.shot_wait(shot, timeout_s=6.0)
+        shot = ct.shot_wait(shot, timeout_s=SHOT_WAIT_S)
         ct.idle_one(f, args.idle_ma)               # back to IDLE before any read-back
         t["active_s"] = time.monotonic() - t1
 
@@ -99,13 +108,13 @@ def fire_one(f: int) -> dict:
             ct.idle_one(f, args.idle_ma)
 
 
-with ct.lease(ttl=120, note="fire_steps example"):
+with ct.lease(ttl=LEASE_TTL_S, note="fire_steps example"):
     try:
         ct.stop_all(verify=True)
         ct.sleep_all(verify=True)
         ct.standby_all(verify=True)
         for f in args.filaments:
-            ct.idle_one(f, args.idle_ma, verify=True, timeout_s=30)
+            ct.idle_one(f, args.idle_ma, verify=True, timeout_s=IDLE_REACH_TIMEOUT_S)
         print(f"IDLE, settling {args.settle_s:.0f} s ...")
         time.sleep(args.settle_s)
 

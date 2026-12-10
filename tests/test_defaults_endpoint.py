@@ -34,7 +34,7 @@ def defaults_from_backend(port, extra_env):
         for _ in range(60):
             try:
                 return requests.get(f"http://127.0.0.1:{port}/api/defaults", timeout=1).json()
-            except Exception:
+            except (OSError, ValueError):   # not listening yet / not JSON yet
                 time.sleep(0.25)
         return None
     finally:

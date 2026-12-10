@@ -59,7 +59,7 @@ def main():
     ap.add_argument('--idle', type=int, default=1000)
     ap.add_argument('--active', type=int, default=1500)
     a = ap.parse_args()
-    NP = a.pulses
+    n_pulses = a.pulses
 
     for cid in (1, 2):
         connect(cid)
@@ -100,11 +100,11 @@ def main():
     if not gfils:
         print('nothing fireable — aborting'); return
 
-    emission = [{'filament': f, 'numPulses': NP, 'widthUs': 1000} for f in gfils]
+    emission = [{'filament': f, 'numPulses': n_pulses, 'widthUs': 1000} for f in gfils]
     heating = []
     for k, f in enumerate(gfils):
-        heating.append({'filament': f, 'triggerIndex': NP * k,      'state': 5, 'milliamps': a.active})
-        heating.append({'filament': f, 'triggerIndex': NP * k + NP, 'state': 4, 'milliamps': a.idle})
+        heating.append({'filament': f, 'triggerIndex': n_pulses * k,      'state': 5, 'milliamps': a.active})
+        heating.append({'filament': f, 'triggerIndex': n_pulses * k + n_pulses, 'state': 4, 'milliamps': a.idle})
     currents = {str(f): {'idle_mA': a.idle, 'active_mA': a.active} for f in gfils}
     plan = {'emission': emission, 'heating': heating, 'currents': currents,
             'config': {'interPulseMs': 60000, 'maxOnMs': 40, 'totalMs': 600000, 'triggerEdge': 0},
@@ -150,7 +150,7 @@ def main():
           % (d1_before, d1_after, d2_before, d2_after, 'SHARED (one SyncOut clocks both)' if shared else 'PER-POWER (fire both)'))
 
     # 6) fire the rest of the train
-    target = want_e * NP
+    target = want_e * n_pulses
     fired_by_probe = 1
     def clock():
         rq(1, '/api/sync/fire', {'controller': 1})

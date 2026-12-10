@@ -15,5 +15,6 @@ import os
 import sys
 
 _PARENT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+"""tools/ct_gui, where ct_simple_control and the ct package live."""
 if _PARENT not in sys.path:
     sys.path.insert(0, _PARENT)

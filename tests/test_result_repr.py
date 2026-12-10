@@ -80,8 +80,8 @@ SYNTHETIC = {
                    "ceiling — the RP2350 would clamp it to 2000 and report "
                    "success, so a verify would wait for a current that never "
                    "arrives."},
-    "path": {"ok": True, "json": "/Users/someone/Documents/PlatformIO/Projects/"
-             "ESP32CtPowerController/tools/ct_gui/calibration/x_20260922.json"},
+    "path": {"ok": True, "json": "tools/ct_gui/calibration/2026-09/"
+             "emission_sweep_controller1_filaments_0_to_95_x_20260922.json"},
     "fire-with-faults": {
         "ok": True, "fired": 3, "schedule": "reused",
         "records": [{"filament": 8, "seq": 0, "hv_stuck_on": True,
@@ -188,8 +188,10 @@ def main(argv=None) -> int:
 
     for path in sorted(glob.glob(args.recorded)):
         try:
-            d = json.loads(open(path).read())
-        except Exception:
+            with open(path, encoding="utf-8") as fh:
+                d = json.loads(fh.read())
+        except (OSError, ValueError) as e:     # unreadable or not JSON: skip it, say so
+            print(f"skip {path}: {e}")
             continue
         if isinstance(d, dict):
             cases.append((f"recorded:{os.path.basename(path)}", d))

@@ -173,12 +173,12 @@ check("collapse from a low focus setting still caught", r["results"][1]["verdict
 
 # 6. Abort between filaments.
 rig = Rig()
-n = {"i": 0}
+N = {"i": 0}
 
 
 def _abort():
-    n["i"] += 1
-    return n["i"] > 1
+    N["i"] += 1
+    return N["i"] > 1
 
 
 r = run(rig, filaments=[0, 1, 2], abort=_abort)

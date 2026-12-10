@@ -252,22 +252,22 @@ S.board_monitor_snapshot = lambda cid: {"run_owns": True}      # both controller
 S.CONTROLLERS.clear()
 S.CONTROLLERS.update({1: _Link(), 2: _Link()})
 S._GRID_CLOSED.clear()
-now = 1000.0
+NOW = 1000.0
 S._SIM_STATE.update(running=False, ended_at=990.0, started_at=-1e9)
-check("armed, no sim for ages (external triggers) -> busy", not QUIET(now))
+check("armed, no sim for ages (external triggers) -> busy", not QUIET(NOW))
 S._SIM_STATE.update(started_at=985.0)
-check("armed, sim-driven, train over -> quiet (the heating wait)", QUIET(now))
+check("armed, sim-driven, train over -> quiet (the heating wait)", QUIET(NOW))
 S._SIM_STATE.update(running=True)
-check("sim train running -> busy", not QUIET(now))
+check("sim train running -> busy", not QUIET(NOW))
 S._SIM_STATE.update(running=False, ended_at=999.0)
-check("1 s after the train -> busy (its last pulse)", not QUIET(now))
+check("1 s after the train -> busy (its last pulse)", not QUIET(NOW))
 S._SIM_STATE.update(ended_at=990.0)
 S._GRID_CLOSED.add(20)
-check("a switch the host closed -> busy", not QUIET(now))
+check("a switch the host closed -> busy", not QUIET(NOW))
 S._GRID_CLOSED.clear()
 S.board_monitor_snapshot = lambda cid: {"run_owns": False}
 S._SIM_STATE.update(started_at=-1e9)
-check("nothing armed, no sim -> quiet", QUIET(now))
+check("nothing armed, no sim -> quiet", QUIET(NOW))
 
 # 11. STM32 trip; switches forced open, HV put back, current STILL over the
 #     baseline (the measured current decides -- the 165 is not trusted): a

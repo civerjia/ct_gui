@@ -19,11 +19,11 @@ CASES = [
     (("[::1]:8780", 8770), "http://[::1]:8780"),
 ]
 
-fails = 0
+FAILS = 0
 for args, want in CASES:
     got = backend_base(*args)
     ok = got == want
-    fails += not ok
+    FAILS += not ok
     print(f"{'PASS' if ok else 'FAIL'} backend_base{args} = {got}" + ("" if ok else f" (want {want})"))
-print("ALL PASS" if not fails else f"{fails} FAILED")
-raise SystemExit(1 if fails else 0)
+print("ALL PASS" if not FAILS else f"{fails} FAILED")
+raise SystemExit(1 if FAILS else 0)

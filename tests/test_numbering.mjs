@@ -6,8 +6,8 @@ import { buildTable, parse, format, rowsBy, reloadNumbers, fidOfRing, ringOfFid,
 const r = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 const order = [16, 17, 19, 18, ...r(20, 23), ...r(8, 15), 0, 1, 3, 2, ...r(4, 7), ...r(24, 47),
   ...r(60, 71), 48, 49, ...r(51, 59), 72, 50, ...r(73, 95)];
-const next = [0, 0];   // alternating groups of 12, slots packed in FID order
-const mapping = r(0, 95).map((f) => { const c = Math.floor(f / 12) % 2, s = next[c]++;
+const NEXT = [0, 0];   // alternating groups of 12, slots packed in FID order
+const mapping = r(0, 95).map((f) => { const c = Math.floor(f / 12) % 2, s = NEXT[c]++;
   return { filament: f, controller: c, slot: s, channel: s >> 3, position: s & 7 }; });
 const t = buildTable(order, mapping);
 const go = (from, text, to) => { const x = parse(t, from, text); assert.ok(!x.error, x.error); return format(to, x.rows); };

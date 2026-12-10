@@ -22,19 +22,27 @@ import signal
 import time
 
 import _path  # noqa: F401  -- makes ct_simple_control importable from examples/
+from _bench import LEASE_TTL_S, add_heating_args, add_hv_args
+from ct.defaults import IDLE_MA
+from ct.units import MS_PER_S
 from ct_simple_control import CTClient
+
+ACTIVE_MA = 2000
+"""ACTIVE heating current the pulse fires at. unit: mA."""
+WIDTH_US = 1000
+"""Pulse width. unit: us."""
+TOTAL_MS = 30000
+"""Firmware bound on the run, counted from arming: your edge(s) and the whole run. unit: ms."""
+SHOT_WAIT_MARGIN_S = 5
+"""The host waits this much longer than TOTAL_MS for the result. unit: s."""
 
 ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
 ap.add_argument("--host", default="localhost", help="backend.py's IP (its start-up banner)")
 ap.add_argument("-f", "--filament", type=int, required=True)
-ap.add_argument("--idle-ma", type=float, default=1200)
-ap.add_argument("--active-ma", type=float, default=2000)
-ap.add_argument("--emission-v", type=float, default=200)
-ap.add_argument("--emission-ma", type=float, default=80, help="emission current limit")
-ap.add_argument("--focus-v", type=float, default=350)
+add_heating_args(ap, idle_ma=IDLE_MA, active_ma=ACTIVE_MA, width_us=WIDTH_US)
+add_hv_args(ap)
 ap.add_argument("--pulses", type=int, default=1)
-ap.add_argument("--width-us", type=int, default=1000)
-ap.add_argument("--total-ms", type=int, default=30000,
+ap.add_argument("--total-ms", type=int, default=TOTAL_MS,
                 help="firmware bound, counted from ARMING: your edge(s) and the whole run")
 args = ap.parse_args()
 
@@ -46,7 +54,8 @@ for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)):
     signal.signal(sig, _bail)
 
 ct = CTClient(args.host, client_id="external_trigger_example")
-F = args.filament
+FILAMENT = args.filament
+"""The one filament this example heats and fires (-f)."""
 armed_at = {}
 
 
@@ -55,7 +64,7 @@ def on_armed():
     print, set a threading.Event, notify another program -- don't block here."""
     armed_at["t"] = time.time()
     print(f"\n[{time.strftime('%H:%M:%S')}] READY -- send the external trigger now "
-          f"({args.pulses} pulse(s), within {args.total_ms / 1000:.0f} s)\n", flush=True)
+          f"({args.pulses} pulse(s), within {args.total_ms / MS_PER_S:.0f} s)\n", flush=True)
     # If YOUR code produces the edge, set an Event here instead and let the
     # thread that drives the trigger wait on it:
     #     ready = threading.Event();  ...  on_armed=ready.set
@@ -69,13 +78,13 @@ def step(label, r):
         raise SystemExit(f"{label} failed:\n{r}")
 
 
-with ct.lease(ttl=120, note=f"external trigger example, filament {F}"):
+with ct.lease(ttl=LEASE_TTL_S, note=f"external trigger example, filament {FILAMENT}"):
     try:
-        step("STOP", ct.stop_one(F, verify=True))
-        step("SLEEP", ct.sleep_one(F, verify=True))
-        step("STANDBY", ct.standby_one(F, verify=True))
-        step(f"IDLE {args.idle_ma:g} mA", ct.idle_one(F, current_ma=args.idle_ma, verify=True))
-        step(f"ACTIVE {args.active_ma:g} mA", ct.active_one(F, current_ma=args.active_ma, verify=True))
+        step("STOP", ct.stop_one(FILAMENT, verify=True))
+        step("SLEEP", ct.sleep_one(FILAMENT, verify=True))
+        step("STANDBY", ct.standby_one(FILAMENT, verify=True))
+        step(f"IDLE {args.idle_ma:g} mA", ct.idle_one(FILAMENT, current_ma=args.idle_ma, verify=True))
+        step(f"ACTIVE {args.active_ma:g} mA", ct.active_one(FILAMENT, current_ma=args.active_ma, verify=True))
 
         step(f"emission {args.emission_v:g} V", ct.set_emission_v(args.emission_v))
         step(f"emission limit {args.emission_ma:g} mA", ct.set_emission_i(args.emission_ma))
@@ -85,12 +94,12 @@ with ct.lease(ttl=120, note=f"external trigger example, filament {F}"):
 
         print("arming ... (on_armed will say when to trigger)", flush=True)
         r = ct.fire_single_pulse(
-            filament=F,
+            filament=FILAMENT,
             num_pulses=args.pulses,
             width_us=args.width_us,
             total_ms=args.total_ms,
             trigger="ext",
-            shot_wait_timeout_s=args.total_ms / 1000 + 5,   # longer than total_ms
+            shot_wait_timeout_s=args.total_ms / MS_PER_S + SHOT_WAIT_MARGIN_S,   # longer than total_ms
             measure=True,
             on_armed=on_armed,                    # the function itself, no ()
         )
@@ -103,6 +112,6 @@ with ct.lease(ttl=120, note=f"external trigger example, filament {F}"):
         print("\nteardown:", flush=True)
         for label, fn in (("emission off", lambda: ct.enable_emission(False)),
                           ("focus off", lambda: ct.enable_focus(False)),
-                          (f"STOP filament {F}", lambda: ct.stop_one(F, verify=True))):
+                          (f"STOP filament {FILAMENT}", lambda: ct.stop_one(FILAMENT, verify=True))):
             res = fn()
             print(f"  {label:20s} {'ok' if res.get('ok') else 'FAILED -- CHECK THE BENCH: ' + str(res.get('error'))}")

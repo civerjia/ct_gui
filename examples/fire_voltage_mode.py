@@ -35,21 +35,27 @@ import argparse
 import time
 
 import _path  # noqa: F401  -- makes ct_simple_control importable from examples/
+from _bench import (IDLE_REACH_TIMEOUT_S, IDLE_SETTLE_S, LEASE_TTL_S, MAX_ON_MS, PULSE_INTERVAL_MS, SHOT_TOTAL_MS,
+                    SHOT_WAIT_S, SHOT_WIDTH_US, add_heating_args)
+from ct.defaults import IDLE_MA
 from ct_simple_control import CTClient
+
+ARRIVE_TIMEOUT_S = 6.0
+"""Longest wait for the heating voltage to ARRIVE (+-150 mV) before firing. unit: s."""
 
 ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
 ap.add_argument("--host", default="192.168.8.218")
 ap.add_argument("-f", "--filament", type=int, required=True)
 ap.add_argument("--mv", type=int, nargs="+", required=True,
                 help="heating voltage(s) in mV, one shot each (800 .. the 11000 mV cap)")
-ap.add_argument("--idle-ma", type=float, default=1200)
-ap.add_argument("--settle-s", type=float, default=6.0, help="longest wait for the voltage to ARRIVE (+-150 mV) before firing")
-ap.add_argument("--idle-settle-s", type=float, default=15.0, help="IDLE settle before the first shot")
-ap.add_argument("--width-us", type=int, default=7000)
+add_heating_args(ap, idle_ma=IDLE_MA, width_us=SHOT_WIDTH_US)
+ap.add_argument("--settle-s", type=float, default=ARRIVE_TIMEOUT_S, help="longest wait for the voltage to ARRIVE (+-150 mV) before firing")
+ap.add_argument("--idle-settle-s", type=float, default=IDLE_SETTLE_S, help="IDLE settle before the first shot")
 ap.add_argument("--hv-ok", action="store_true", help="run even though emission HV is on")
 args = ap.parse_args()
 
-F = args.filament
+FILAMENT = args.filament
+"""The filament this example fires (-f)."""
 ct = CTClient(args.host, client_id="fire_voltage_mode_example")
 
 hv = ct.hv_status()
@@ -60,23 +66,23 @@ if (hv.get("emission_on") or hv.get("focus_on")) and not args.hv_ok:
                      "if you set it on purpose")
 
 table = []          # (commanded mV, measured mV, cmd mV, measured mA, emission mA)
-with ct.lease(ttl=120, note="fire_voltage_mode example"):
+with ct.lease(ttl=LEASE_TTL_S, note="fire_voltage_mode example"):
     try:
         # The ladder, one step at a time: VOLTAGE (like ACTIVE) is only
         # accepted from a filament that has settled at IDLE.
-        ct.stop_one(F, verify=True)
-        ct.sleep_one(F, verify=True)
-        ct.standby_one(F, verify=True)
-        r = ct.idle_one(F, args.idle_ma, verify=True, timeout_s=30)
+        ct.stop_one(FILAMENT, verify=True)
+        ct.sleep_one(FILAMENT, verify=True)
+        ct.standby_one(FILAMENT, verify=True)
+        r = ct.idle_one(FILAMENT, args.idle_ma, verify=True, timeout_s=IDLE_REACH_TIMEOUT_S)
         if not r.get("ok"):
-            raise SystemExit(f"filament {F} did not reach IDLE {args.idle_ma} mA: {r.get('error')}")
+            raise SystemExit(f"filament {FILAMENT} did not reach IDLE {args.idle_ma} mA: {r.get('error')}")
         print(f"IDLE {args.idle_ma:.0f} mA, settling {args.idle_settle_s:.0f} s ...")
         time.sleep(args.idle_settle_s)
 
         for mv in args.mv:
-            r = ct.fire_single_pulse(F, num_pulses=1, width_us=args.width_us,
-                                     pulse_interval_ms=100, max_on_ms=165, total_ms=6000,
-                                     shot_wait_timeout_s=6.0, measure=True,
+            r = ct.fire_single_pulse(FILAMENT, num_pulses=1, width_us=args.width_us,
+                                     pulse_interval_ms=PULSE_INTERVAL_MS, max_on_ms=MAX_ON_MS,
+                                     total_ms=SHOT_TOTAL_MS, shot_wait_timeout_s=SHOT_WAIT_S, measure=True,
                                      active_mv=mv, idle_ma=args.idle_ma,
                                      heat_timeout_s=args.settle_s)
             print(f"\n--- {mv} mV ---")
@@ -90,9 +96,9 @@ with ct.lease(ttl=120, note="fire_voltage_mode example"):
             if mv != args.mv[-1]:
                 time.sleep(args.idle_settle_s)
     finally:
-        ct.sleep_one(F)
+        ct.sleep_one(FILAMENT)
 
-print(f"\nfilament {F}: heating at the instant each pulse fired")
+print(f"\nfilament {FILAMENT}: heating at the instant each pulse fired")
 print(f"  {'asked mV':>8}  {'meas mV':>8}  {'cmd mV':>8}  {'meas mA':>8}  {'emission mA':>11}")
 for mv, bus, cmd, ma, em in table:
     cell = lambda v, fmt="{:.0f}": "-" if v is None else fmt.format(v)  # noqa: E731

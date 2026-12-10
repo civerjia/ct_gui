@@ -773,15 +773,15 @@ check("recent samples outweigh old ones: far less time hot-and-waiting, no stall
 # --- a link stall is ridden through, not a stop (2026-12-04 17:59: both bridges
 # silent ~16 s, the run stopped on "no pulse for 14.8 s") --------------------
 def stall_run(stall_s):
-    FL = [20, 21, 22, 23, 24, 25]
-    rig = Rig(hot_after={f: 0.5 for f in FL})
+    fids = [20, 21, 22, 23, 24, 25]
+    rig = Rig(hot_after={f: 0.5 for f in fids})
 
     def on_armed(f):
         rig.pending = 20
         if f == 22 and not getattr(rig, "stalled_once", False):
             rig.stalled_once = True
             rig.stall_until = Clock.t + stall_s
-    r = make(rig).scan_view(FL, trigger="ext", on_armed=on_armed, **{**ARGS, "num_pulses": 20})
+    r = make(rig).scan_view(fids, trigger="ext", on_armed=on_armed, **{**ARGS, "num_pulses": 20})
     return r, rig
 
 

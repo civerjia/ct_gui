@@ -27,8 +27,8 @@ globalThis.document = {
   querySelector: (s) => { const m = s.match(/data-ctrl="(\d)"/); return m ? hb[m[1]] : null; },
   createElement: () => el(),
 };
-let REFRESH = null;
-globalThis.setInterval = (fn) => { REFRESH = fn; return 0; };
+let refresh = null;
+globalThis.setInterval = (fn) => { refresh = fn; return 0; };
 // ---- fake backend ----
 const STM = new Set(['10.0.0.2']);       // B carries the STM32
 let scanResults = [];
@@ -69,7 +69,7 @@ globalThis.fetch = async (path, opts) => {
 const { initControllers } = await import(target);
 initControllers();
 const sleep = () => new Promise((res) => setTimeout(res, 20));
-const tick = async () => { await sleep(); for (let i = 0; i < 3; i++) { await REFRESH(); await sleep(); } };
+const tick = async () => { await sleep(); for (let i = 0; i < 3; i++) { await refresh(); await sleep(); } };
 await tick();
 const A = '10.0.0.1', B = '10.0.0.2';
 const show = () => `P1=[${cards[0].host.value}]${ctl[1].connected ? '(conn ' + ctl[1].host + ')' : ''}  P2=[${cards[1].host.value}]${ctl[2].connected ? '(conn ' + ctl[2].host + ')' : ''}`;

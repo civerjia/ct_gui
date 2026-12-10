@@ -1,0 +1,4 @@
+# Extra package for the bench scripts in this directory that talk to an RP2350
+# console over USB serial (test_pulse_*.py, test_hv_diag165.py). The unit tests
+# and the backend do not need it.
+pyserial>=3.5,<4

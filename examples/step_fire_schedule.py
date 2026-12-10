@@ -50,18 +50,39 @@ import signal
 import time
 
 import _path  # noqa: F401  -- makes ct_simple_control importable from examples/
+from _bench import LEASE_TTL_S, add_heating_args
+from ct.units import MS_PER_S, US_PER_MS
 from ct_simple_control import ACTIVE, IDLE, CTClient, PowerState
+
+TABLE_IDLE_MA = 1350
+"""IDLE heating current, and where each filament returns after its pulses. unit: mA."""
+TABLE_ACTIVE_MA = 2600
+"""ACTIVE heating current at the pulses. unit: mA."""
+WIDTH_US = 5000
+"""Pulse width. unit: us."""
+GAP_S = 10.0
+"""Seconds between edges: the sim interval, and what the firmware timeouts are sized for with ext. unit: s."""
+RUN_SLACK_MS = 60_000
+"""Added to the run's length (arm -> last pulse) for the firmware bound. unit: ms."""
+MIN_INTER_PULSE_MS = 30_000
+"""Floor of the firmware watchdog between two edges. unit: ms."""
+MIN_MAX_ON_MS = 40
+"""Floor of the firmware cap on one pulse (the arm rejects a wider pulse). unit: ms."""
+DETECTOR_TTL_SLACK_MS = 30_000
+"""The detector stays armed this much longer than the run. unit: ms."""
+WAIT_MARGIN_S = 10
+"""The host polls this much longer than the firmware bound. unit: s."""
+BELOW_TARGET_MA = 150
+"""Heating this far below its target at the pulse is flagged (gap too short?). unit: mA."""
 
 ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
 ap.add_argument("--host", default="localhost", help="backend.py's IP")
 ap.add_argument("-f", "--filaments", type=int, nargs="+", required=True,
                 help="filaments in firing order (your numbering)")
-ap.add_argument("--idle-ma", type=float, default=1350)
-ap.add_argument("--active-ma", type=float, default=2600)
+add_heating_args(ap, idle_ma=TABLE_IDLE_MA, active_ma=TABLE_ACTIVE_MA, width_us=WIDTH_US)
 ap.add_argument("--pulses", type=int, default=1, help="pulses per filament")
-ap.add_argument("--width-us", type=int, default=5000)
 ap.add_argument("--trigger", choices=("ext", "sim"), default="ext")
-ap.add_argument("--gap-s", type=float, default=10.0,
+ap.add_argument("--gap-s", type=float, default=GAP_S,
                 help="seconds between edges: the sim interval, and what the "
                      "firmware timeouts are sized for with ext")
 ap.add_argument("--emission-v", type=float, help="set + enable emission HV (V)")
@@ -76,7 +97,7 @@ for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM)):
     signal.signal(sig, _bail)
 
 fils = list(args.filaments)
-N, P = len(fils), int(args.pulses)
+n_fils, n_pulses = len(fils), int(args.pulses)
 ct = CTClient(args.host, client_id="step_fire_schedule_example")
 
 
@@ -89,7 +110,7 @@ def step(label, r):
 
 
 # ── 1. sanity ────────────────────────────────────────────────────────────────
-if len(set(fils)) != N:
+if len(set(fils)) != n_fils:
     raise SystemExit("a filament is listed twice -- this example heats each one once")
 dead = sorted(set(fils) & set(ct.to_user(ct.dead)))
 if dead:
@@ -116,17 +137,17 @@ def step_heating(order, pulses, active_ma, idle_ma):
     return sorted(rows, key=lambda r: r["triggerIndex"])
 
 
-gap_ms = int(args.gap_s * 1000)
-total_ms = gap_ms * N * P + 60_000                       # arm -> last pulse, with slack
+gap_ms = int(args.gap_s * MS_PER_S)
+total_ms = gap_ms * n_fils * n_pulses + RUN_SLACK_MS                       # arm -> last pulse, with slack
 plan = {
     "config": {
-        "interPulseMs": max(30_000, 3 * gap_ms),         # watchdog between two edges
-        "maxOnMs": max(40, math.ceil(args.width_us / 1000) + 1),   # arm rejects wider
+        "interPulseMs": max(MIN_INTER_PULSE_MS, 3 * gap_ms),         # watchdog between two edges
+        "maxOnMs": max(MIN_MAX_ON_MS, math.ceil(args.width_us / US_PER_MS) + 1),   # arm rejects wider
         "totalMs": total_ms,
         "triggerEdge": 0,
     },
-    "emission": [{"filament": f, "numPulses": P, "widthUs": int(args.width_us)} for f in fils],
-    "heating": step_heating(fils, P, args.active_ma, args.idle_ma),
+    "emission": [{"filament": f, "numPulses": n_pulses, "widthUs": int(args.width_us)} for f in fils],
+    "heating": step_heating(fils, n_pulses, args.active_ma, args.idle_ma),
 }
 print("emission order:", fils)
 for h in plan["heating"]:
@@ -135,10 +156,10 @@ for h in plan["heating"]:
 
 hv_turned_on = False
 armed = []
-with ct.lease(ttl=120, note=f"step-fire schedule {fils}"), ct.energised(*fils):
+with ct.lease(ttl=LEASE_TTL_S, note=f"step-fire schedule {fils}"), ct.energised(*fils):
     try:
         # ── 3. heat ──────────────────────────────────────────────────────────
-        step(f"IDLE {args.idle_ma:g} mA x{N}",
+        step(f"IDLE {args.idle_ma:g} mA x{n_fils}",
              ct.idle_all(fils, default_ma=args.idle_ma, verify=True))
         step(f"ACTIVE {args.active_ma:g} mA filament {fils[0]}",
              ct.active_one(fils[0], current_ma=args.active_ma, verify=True))
@@ -169,28 +190,28 @@ with ct.lease(ttl=120, note=f"step-fire schedule {fils}"), ct.energised(*fils):
                              f"the heating table no longer lines up")
         step("verify (count + CRC)", ct.verify_schedule(plan))
         cursor = ct.pulse_cursor()
-        step("detector armed", ct.ready_arm(rate_hz=1_000_000, ttl_ms=total_ms + 30_000))
+        step("detector armed", ct.ready_arm(ttl_ms=total_ms + DETECTOR_TTL_SLACK_MS))
         a = step("schedule armed", ct.arm_all())
         armed = list(a.get("order") or [1, 2])
 
         # ── 5. trigger ───────────────────────────────────────────────────────
         if args.trigger == "sim":
-            step(f"sim: {N * P} edges, {args.gap_s:g} s apart",
-                 ct.simulate_sync(count=N * P, interval_ms=gap_ms))
+            step(f"sim: {n_fils * n_pulses} edges, {args.gap_s:g} s apart",
+                 ct.simulate_sync(count=n_fils * n_pulses, interval_ms=gap_ms))
         else:
-            print(f"\n[{time.strftime('%H:%M:%S')}] READY -- send {N * P} edges, about "
+            print(f"\n[{time.strftime('%H:%M:%S')}] READY -- send {n_fils * n_pulses} edges, about "
                   f"{args.gap_s:g} s apart. Edge k fires filament "
                   f"{' -> '.join(map(str, fils))} in that order.\n", flush=True)
 
         # ── 6. wait, then report ─────────────────────────────────────────────
-        deadline = time.time() + total_ms / 1000 + 10
+        deadline = time.time() + total_ms / MS_PER_S + WAIT_MARGIN_S
         last_done = -1
         while time.time() < deadline:
             sts = {c: ct.shv_status(c) for c in armed}
             done = max((s.get("totalPulsesDone") or 0) for s in sts.values())
             if done != last_done:
-                nxt = fils[done // P] if done < N * P else None
-                print(f"[{time.strftime('%H:%M:%S')}] {done}/{N * P} fired"
+                nxt = fils[done // n_pulses] if done < n_fils * n_pulses else None
+                print(f"[{time.strftime('%H:%M:%S')}] {done}/{n_fils * n_pulses} fired"
                       + (f", next: filament {nxt}" if nxt is not None else ""), flush=True)
                 last_done = done
             if all(s.get("state") not in (1, 2) for s in sts.values() if s):
@@ -215,7 +236,7 @@ with ct.lease(ttl=120, note=f"step-fire schedule {fils}"), ct.energised(*fils):
             em = e.get("emission_ma")
             print(f"{i:2d}  {r.get('filament'):8}  "
                   f"{'—' if meas is None else meas:>5} / {'—' if tgt is None else tgt:<5} mA"
-                  f"{'   (below target: gap too short?)' if meas is not None and tgt and meas < tgt - 150 else '':35s}"
+                  f"{'   (below target: gap too short?)' if meas is not None and tgt and meas < tgt - BELOW_TARGET_MA else '':35s}"
                   f"  {'—' if em is None else f'{em:.2f} mA'}")
         if len(ev) != len(log):
             print("WARNING: measured events and fired pulses do not line up one to one -- "

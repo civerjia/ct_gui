@@ -47,17 +47,17 @@ class Stop(Exception):
     pass
 
 
-calls = {"n": 0}
+CALLS = {"n": 0}
 
 
 def fake_sleep(s):
-    calls["n"] += 1
-    if calls["n"] > 1:          # first sleep = the start-up delay; the next ends the run
+    CALLS["n"] += 1
+    if CALLS["n"] > 1:          # first sleep = the start-up delay; the next ends the run
         raise Stop
 
 
 def run_once(check_fn):
-    calls["n"] = 0
+    CALLS["n"] = 0
     U.remote_check = check_fn
     S.time.sleep, real = fake_sleep, S.time.sleep
     try:

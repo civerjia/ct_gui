@@ -65,19 +65,19 @@ check("TPS disable on a dead filament is allowed", ref is None)
 ref, _, _ = S._raw_power_guard(1, "CH_GET_INA219", single(dch, dpos))
 check("a read is never guarded", ref is None)
 
-mask = [0] * 8
-mask[dch] |= 1 << dpos
-mask[lch] |= 1 << lpos
-body = {"board_mask": list(mask), "state": 3}
+MASK = [0] * 8
+MASK[dch] |= 1 << dpos
+MASK[lch] |= 1 << lpos
+body = {"board_mask": list(MASK), "state": 3}
 ref, got, _ = S._raw_power_guard(1, "CH_SET_POWER_STATE", body)
 check("board_mask with one dead board: the dead one taken out, the rest sent (2026-10-30)",
       ref is None and not (body["board_mask"][dch] >> dpos) & 1
       and (body["board_mask"][lch] >> lpos) & 1 and dead_f not in got and live_f in got, (ref, body))
 check("...and the reply names it", any(f"filament {dead_f}" in x for x in body.get("_dead_skipped", [])),
       body.get("_dead_skipped"))
-only = [0] * 8
-only[dch] |= 1 << dpos
-ref, _, _ = S._raw_power_guard(1, "CH_SET_POWER_STATE", {"board_mask": only, "state": 3})
+ONLY = [0] * 8
+ONLY[dch] |= 1 << dpos
+ref, _, _ = S._raw_power_guard(1, "CH_SET_POWER_STATE", {"board_mask": ONLY, "state": 3})
 check("board_mask of only dead boards: refused, nothing sent", ref and ref.get("refused"), str(ref))
 ref, _, _ = S._raw_power_guard(1, "CH_SET_POWER_STATE",
                                {"channel": dch, "mux_port": dpos, "state": 4, "arg": 1500})
@@ -86,20 +86,20 @@ check("/api/cmd single form (no target, no board_mask) is guarded too", ref and 
 
 # --- the firmware's reply decides ok (2026-10-30: a batch VOLTAGE with every CH3
 # board failed came back ok:true and the GUI said "VOLTAGE -> 47 boards") ---
-m = [0] * 8
-m[dch] |= 1 << dpos
-m[lch] |= 1 << lpos
-applied = [0] * 8
-applied[lch] |= 1 << lpos
-failed = [0] * 8
-failed[dch] |= 1 << dpos
-resp = {"status": "BUS_ERROR", "raw": [0x0B] + m + applied + failed + [6, 0x98, 0x08]}
-out, done = S._power_reply(1, "CH_SET_POWER_STATE", {"board_mask": m}, resp, [dead_f, live_f])
+BOARD_MASK = [0] * 8
+BOARD_MASK[dch] |= 1 << dpos
+BOARD_MASK[lch] |= 1 << lpos
+APPLIED = [0] * 8
+APPLIED[lch] |= 1 << lpos
+FAILED = [0] * 8
+FAILED[dch] |= 1 << dpos
+resp = {"status": "BUS_ERROR", "raw": [0x0B] + BOARD_MASK + APPLIED + FAILED + [6, 0x98, 0x08]}
+out, done = S._power_reply(1, "CH_SET_POWER_STATE", {"board_mask": BOARD_MASK}, resp, [dead_f, live_f])
 check("partial batch: not ok, the failed board named, the applied one kept",
       not out["ok"] and out.get("failed") and f"filament {dead_f}" in out["failed"][0]
       and done == [live_f] and out.get("applied") == 1, (out, done))
-resp = {"status": "OK", "raw": [0] + m + m + [0] * 8 + [6, 0x98, 0x08]}
-out, done = S._power_reply(1, "CH_SET_POWER_STATE", {"board_mask": m}, resp, [dead_f, live_f])
+resp = {"status": "OK", "raw": [0] + BOARD_MASK + BOARD_MASK + [0] * 8 + [6, 0x98, 0x08]}
+out, done = S._power_reply(1, "CH_SET_POWER_STATE", {"board_mask": BOARD_MASK}, resp, [dead_f, live_f])
 check("whole batch applied: ok, both recorded", out["ok"] and sorted(done) == sorted([dead_f, live_f]),
       (out, done))
 out, done = S._power_reply(1, "CH_SET_POWER_STATE", single(lch, lpos, state=4),

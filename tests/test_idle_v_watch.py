@@ -39,9 +39,9 @@ F = 86
 _, CH, POS, _ = S.filament_to_board(F) if S.filament_to_board(F)[0] == 0 else (0, 4, 6, None)
 S.filament_to_board = lambda f: (0, CH, POS, None) if int(f) == F else (0, 0, int(f) % 8, None)
 S.MAPPING.filament_for_board = lambda c0, ch, mux: F if (ch, mux) == (CH, POS) else None
-reading = {"mv": 2600, "ma": 1150, "age": 200}
-S.monitor_board_rows = lambda cid: ([{"channel": CH, "mux_port": POS, "bus_mV": reading["mv"],
-                                      "current_mA": reading["ma"], "age_ms": reading["age"]}],
+READING = {"mv": 2600, "ma": 1150, "age": 200}
+S.monitor_board_rows = lambda cid: ([{"channel": CH, "mux_port": POS, "bus_mV": READING["mv"],
+                                      "current_mA": READING["ma"], "age_ms": READING["age"]}],
                                     {"fresh": True})
 sent, events, slept = [], [], []
 
@@ -71,25 +71,25 @@ def run(seconds):
 run(5)
 check("at its IDLE voltage: nothing done", not sent and not events)
 
-reading.update(mv=7184, ma=2305)
+READING.update(mv=7184, ma=2305)
 run(1)
-reading.update(mv=2600, ma=1150)
+READING.update(mv=2600, ma=1150)
 run(5)
 check("one high reading (a corrupt read): nothing done", not sent and not events, events)
 
-reading.update(mv=3404, ma=1191)      # +1 V, current unchanged: a false bus-voltage read (11-02, F28)
+READING.update(mv=3404, ma=1191)      # +1 V, current unchanged: a false bus-voltage read (11-02, F28)
 run(8)
 check("high voltage at an unchanged current (false read): nothing done, not even tracked",
       not sent and not events and F not in S._IDLE_V_OVER, (sent, events))
-reading.update(mv=3404, ma=None)
+READING.update(mv=3404, ma=None)
 run(8)
 check("...nor with no current to back it", not sent and not events, (sent, events))
 
-reading.update(mv=7184, ma=2305, age=9000)
+READING.update(mv=7184, ma=2305, age=9000)
 run(6)
 check("a stale reading does not count", not sent, sent)
 
-reading.update(age=200)
+READING.update(age=200)
 run(2)
 check("over for 2 s: not yet", not sent)
 run(2)
@@ -118,13 +118,13 @@ check("SLEEP did not take: SLEEP again, never the IDLE back up",
 sent.clear(); slept.clear(); events.clear()
 S._IDLE_V_FIXES.clear(); S._IDLE_V_OVER.clear(); S._IDLE_V_GAVE_UP.clear()
 S.note_power_state([F], S.POWER_STATE_VOLTAGE, {F: 2584}, idle_v=True)
-reading.update(mv=7184)
+READING.update(mv=7184)
 run(2)
-reading.update(mv=2620)
+READING.update(mv=2620)
 run(1)
 check("back near its target: the overshoot is cleared", F not in S._IDLE_V_OVER)
 S.note_power_state([F], S.POWER_STATE_VOLTAGE, {F: 7000})      # heated on purpose
-reading.update(mv=7184)
+READING.update(mv=7184)
 run(6)
 check("heated on purpose (a plain VOLTAGE): not watched", not sent and not events, events)
 

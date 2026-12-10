@@ -114,13 +114,13 @@ check("...and the order in force is unchanged", S.FILAMENT_ORDER == before and S
 
 # the rename is retried while something (OneDrive) holds the file
 import pathlib  # noqa: E402
-calls = {"n": 0}
+CALLS = {"n": 0}
 real_replace = pathlib.Path.replace
 
 
 def flaky(self, target):
-    calls["n"] += 1
-    if calls["n"] <= 2:
+    CALLS["n"] += 1
+    if CALLS["n"] <= 2:
         raise PermissionError(5, "Access is denied")
     return real_replace(self, target)
 
@@ -130,7 +130,7 @@ try:
     r = a._post("/api/filament-order", {"order": NEW})
 finally:
     pathlib.Path.replace = real_replace
-check("rename retried past two 'Access is denied' -> saved", r.get("ok") and calls["n"] == 3, (r, calls))
+check("rename retried past two 'Access is denied' -> saved", r.get("ok") and CALLS["n"] == 3, (r, CALLS))
 check("...and applied", S.FILAMENT_ORDER[48] == 60)
 
 srv.shutdown()

@@ -38,7 +38,7 @@ def start_backend():
         try:
             requests.get(BASE + "/api/version", timeout=1)
             return p
-        except Exception:
+        except OSError:          # not listening yet (requests' errors are OSErrors)
             time.sleep(0.25)
     raise SystemExit("backend did not start")
 

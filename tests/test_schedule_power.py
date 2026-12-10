@@ -59,7 +59,7 @@ def main():
     ap.add_argument('--idle', type=int, default=1000)
     ap.add_argument('--active', type=int, default=1500)
     a = ap.parse_args()
-    cid, host, NP = a.controller, a.host, a.pulses
+    cid, host, n_pulses = a.controller, a.host, a.pulses
 
     connect(cid, host)
 
@@ -87,11 +87,11 @@ def main():
         print('nothing fireable — aborting'); return
 
     # 4) build plan through the mapping's filaments
-    emission = [{'filament': f, 'numPulses': NP, 'widthUs': 1000} for f in fils]
+    emission = [{'filament': f, 'numPulses': n_pulses, 'widthUs': 1000} for f in fils]
     heating = []
     for k, f in enumerate(fils):
-        heating.append({'filament': f, 'triggerIndex': NP * k,      'state': 5, 'milliamps': a.active})
-        heating.append({'filament': f, 'triggerIndex': NP * k + NP, 'state': 4, 'milliamps': a.idle})
+        heating.append({'filament': f, 'triggerIndex': n_pulses * k,      'state': 5, 'milliamps': a.active})
+        heating.append({'filament': f, 'triggerIndex': n_pulses * k + n_pulses, 'state': 4, 'milliamps': a.idle})
     currents = {str(f): {'idle_mA': a.idle, 'active_mA': a.active} for f in fils}
     plan = {'emission': emission, 'heating': heating, 'currents': currents,
             'config': {'interPulseMs': 10000, 'maxOnMs': 40, 'totalMs': 600000, 'triggerEdge': 0},
@@ -127,7 +127,7 @@ def main():
         print('armed rejected — dead board in schedule; aborting'); return
 
     # 7) fire the trigger train until Complete
-    target = len(fils) * NP
+    target = len(fils) * n_pulses
     def status():
         s = shv(cid, host, 'status', valid=lambda r: r.get('status', {}).get('state') is not None).get('status', {})
         return s.get('state'), s.get('entryIndex'), s.get('totalPulsesDone')

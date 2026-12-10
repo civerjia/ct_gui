@@ -32,7 +32,7 @@ def version():
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/version", timeout=2) as r:
             return json.loads(r.read())
-    except Exception:
+    except (OSError, ValueError):     # not up yet, or not answering JSON
         return None
 
 
@@ -46,7 +46,7 @@ try:
     check("first backend serves", bool(version()))
     t0 = time.monotonic()
     second = subprocess.run([sys.executable, "backend.py"], cwd=HERE, env=ENV,
-                            capture_output=True, text=True, timeout=30)
+                            capture_output=True, text=True, encoding="utf-8", timeout=30)
     dt = time.monotonic() - t0
     check("second backend exits with an error", second.returncode == 1, str(second.returncode))
     check("...at once, not after the bind retries", dt < 8, f"{dt:.1f}s")

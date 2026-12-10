@@ -334,8 +334,8 @@ def main():
         # slope: delta_mA = plateau_mA - bg_mA is the actual measured pulse
         # current (bg_mA subtracted out as the channel's own zero-offset),
         # directly comparable to expected_ma.
-        R_OHM = R_CH_KOHM * 1000.0
-        expected_ma = (abs(v_actual) / R_OHM * 1000.0) if v_actual else None
+        r_ohm = R_CH_KOHM * 1000.0
+        expected_ma = (abs(v_actual) / r_ohm * 1000.0) if v_actual else None
 
         print(f"\ngot {len(events)} events (expected {NUM_PULSES})")
         if expected_ma is not None:
@@ -373,8 +373,8 @@ def main():
                   lambda: ct.stop_all()):
             try:
                 fn()
-            except Exception:
-                pass
+            except Exception as e:   # teardown: try every step, report the failures
+                print(f"teardown step failed: {e!r}")
 
 
 if __name__ == "__main__":

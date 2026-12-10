@@ -59,25 +59,25 @@ class Rig:
         return {"ok": False, "cannot_start": True, "measured_ma": 1, "error": "struggling"}
 
     def install(self, ct):
-        rig, C = self, self.calls
+        rig, recorded = self, self.calls
         ct._live_user_indices = lambda: sorted(rig.state)
         ct._is_dead = lambda f: int(f) in rig.dead
         ct._mosfet_targets = lambda fs: ([int(f) for f in fs if int(f) not in rig.dead], [])
         ct.hv_status = lambda: {"ok": True, **rig.hv}
-        ct.set_emission_i = lambda ma: (C.append(("limit", ma)), {"ok": True})[1]
-        ct.set_emission_v = lambda v: (C.append(("emission_v", v)), {"ok": True})[1]
+        ct.set_emission_i = lambda ma: (recorded.append(("limit", ma)), {"ok": True})[1]
+        ct.set_emission_v = lambda v: (recorded.append(("emission_v", v)), {"ok": True})[1]
 
         def enable_emission(on):
             rig.hv["emission_on"] = on
-            C.append(("emission", on))
+            recorded.append(("emission", on))
             return {"ok": True}
 
         def enable_focus(on):
             rig.hv["focus_on"] = on
-            C.append(("focus", on))
+            recorded.append(("focus", on))
             return {"ok": True}
         ct.enable_emission, ct.enable_focus = enable_emission, enable_focus
-        ct.set_focus_v = lambda v: (C.append(("focus_v", v)), {"ok": True})[1]
+        ct.set_focus_v = lambda v: (recorded.append(("focus_v", v)), {"ok": True})[1]
         ct.read_focus_v = lambda: rig.focus_reads
         ct._mosfet_rail = lambda v, timeout_s=3.0: (-abs(v), None)
         ct._resolve_pedestal = lambda *a: (2.0, {"source": "diode_formula", "ma": 2.0})
@@ -86,25 +86,25 @@ class Rig:
                                           "fault_name": "open" if f in rig.board_fault else "none"}
 
         def state_one(f, st, arg, why, *a):
-            C.append(("state", f, st.name))
+            recorded.append(("state", f, st.name))
             rig.state[f] = int(st)
             return {"ok": True}
         ct._state_one = state_one
 
         def idle_one(f, ma, verify=False, timeout_s=5.0, **k):
-            C.append(("idle", f, ma, verify))
+            recorded.append(("idle", f, ma, verify))
             rig.state[f] = IDLE
             return {"ok": True, **({"heating": rig.heating(f, ma)} if verify else {})}
         ct.idle_one = idle_one
 
         def stop_one(f, **k):
-            C.append(("STOP", f))
+            recorded.append(("STOP", f))
             rig.state[f] = STOP
             return {"ok": True}
         ct.stop_one = stop_one
 
         def active_one(f, ma, verify=False, **k):
-            C.append(("active", f, ma, verify))
+            recorded.append(("active", f, ma, verify))
             if rig.raise_at == f and not verify:
                 raise RuntimeError("link died")
             rig.state[f] = ACTIVE
@@ -112,23 +112,23 @@ class Rig:
         ct.active_one = active_one
 
         def shot_prepare(f, **k):
-            C.append(("arm", f))
+            recorded.append(("arm", f))
             return {"ok": True, "f": f, "k": k, "since": 0, "measuring": True}
         ct.shot_prepare = shot_prepare
         ct.shot_measure_arm = lambda shot, **k: shot
         ct.shot_arm = lambda shot: shot
 
         def shot_trigger(shot):
-            C.append(("train", shot["f"]))
+            recorded.append(("train", shot["f"]))
             rig.shots.append(shot)
             return shot
         ct.shot_trigger = shot_trigger
         ct.shot_wait = lambda shot, timeout_s=15.0: shot
         n_of = lambda shot: shot["k"]["num_pulses"]
-        ct.shot_records = lambda shot: (C.append(("read", shot["f"])), {"ok": True, "fired": n_of(shot)})[1]
+        ct.shot_records = lambda shot: (recorded.append(("read", shot["f"])), {"ok": True, "fired": n_of(shot)})[1]
 
         def shot_measured(shot, res, prefetched=None):
-            C.append(("events", shot["f"], prefetched is not None))
+            recorded.append(("events", shot["f"], prefetched is not None))
             return {**res, "ref_mv": 1200, "measured": [
                 {"id": i + 1, "plateau_net_ma": 2.0 + i * 0.5, "integral_mams": 3.0,
                  "on_us": 1000, "bg_ma": 0.1, "bg_sigma4": 0}
@@ -142,7 +142,7 @@ class Rig:
              "heat_meas_mA": min(2500, 1800 + 100 * i)}
             for i in range(rig.shots[-1]["k"]["num_pulses"])]
         ct.save_emission_curves = lambda name, res, params: (
-            C.append(("save", sorted(res))), {"ok": True, "json": "x.json"})[1]
+            recorded.append(("save", sorted(res))), {"ok": True, "json": "x.json"})[1]
 
 
 def run(rig, **kw):

@@ -176,11 +176,11 @@ ct, calls = make(on_mismatch=True)
 log = [{"filament": 16, "on_mismatch": i in (2, 6), "read165": {2: 8, 6: 0}.get(i, 4)}
        for i in range(10)]
 ct.shv_pulse_log = lambda c: log
-ems = [5.0] * 10
-ems[6] = None                                  # pulse 7: no current at all
-ct._collect_pulse_events = lambda since, n, *a: ([{"id": 50 + i, "emission_ma": ems[i],
-                                                   "emission_mams": None if ems[i] is None else 110.0,
-                                                   "integral_mams": 1.0 if ems[i] is None else 150.0}
+EMS = [5.0] * 10
+EMS[6] = None                                  # pulse 7: no current at all
+ct._collect_pulse_events = lambda since, n, *a: ([{"id": 50 + i, "emission_ma": EMS[i],
+                                                   "emission_mams": None if EMS[i] is None else 110.0,
+                                                   "integral_mams": 1.0 if EMS[i] is None else 150.0}
                                                   for i in range(10)], 1228)
 r = ct.fire_single_pulse(16, measure=True, timeout_s=6.0, **{**KW, "num_pulses": 10})
 e = r.get("error") or ""

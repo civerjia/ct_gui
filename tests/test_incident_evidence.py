@@ -60,13 +60,13 @@ ts = lambda t: S.datetime.datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S"
 (tmp / "backend.log").write_text(
     f"{ts(T - S.INCIDENT_PRE_S - 30)} INFO  too early\n"
     f"{ts(T)} ERROR HV guard TRIPPED (Spellman over_current)\nTraceback line without a time\n"
-    f"{ts(T + 30 + S.INCIDENT_POST_S + 30)} INFO  too late\n")
+    f"{ts(T + 30 + S.INCIDENT_POST_S + 30)} INFO  too late\n", encoding="utf-8")
 iso = lambda t: S.datetime.datetime.fromtimestamp(t).isoformat(timespec="milliseconds")   # noqa: E731
 (S.CLIENT_LOG_DIR / "ct_client_x.jsonl").write_text(
     json.dumps({"t": iso(T - 2), "method": "read_ads_all", "result": {"focus_v": -134}}) + "\n"
-    + json.dumps({"t": iso(T + 30 + S.INCIDENT_POST_S + 5), "method": "late"}) + "\n")
+    + json.dumps({"t": iso(T + 30 + S.INCIDENT_POST_S + 5), "method": "late"}) + "\n", encoding="utf-8")
 S.ARC_LOG_PATH.write_text(json.dumps({"kind": "arc", "kv_before": 45, "at": S.datetime.datetime.fromtimestamp(T - 3)
-                                      .astimezone().isoformat(timespec="milliseconds")}) + "\n")
+                                      .astimezone().isoformat(timespec="milliseconds")}) + "\n", encoding="utf-8")
 
 check("an ordinary arc is not an incident", not S.incident_note("arc", {}, T))
 check("a timed-active return is not an incident", not S.incident_note("timed_active_to_idle", {}, T))
@@ -91,9 +91,9 @@ out = S.incident_flush(T + 30 + S.INCIDENT_POST_S + 1)
 check("written once the window has passed", len(out) == 1, out)
 d = out[0] if out else tmp
 check("...named after the time and the kinds", d.name.endswith("grid_stray_closed+hv_guard_tripped"), d.name)
-ev = [json.loads(ln) for ln in (d / "incident.jsonl").read_text().splitlines()]
+ev = [json.loads(ln) for ln in (d / "incident.jsonl").read_text(encoding="utf-8").splitlines()]
 check("incident.jsonl: both events", [e["kind"] for e in ev] == ["hv_guard_tripped", "grid_stray_closed"])
-rows = list(csv.DictReader(open(d / "series.csv")))
+rows = list(csv.DictReader(open(d / "series.csv", encoding="utf-8")))
 sp = [r for r in rows if r["name"] == "sp_ma"]
 lo, hi = T - S.INCIDENT_PRE_S, T + 30 + S.INCIDENT_POST_S
 check("series.csv: full rate, nothing thinned, only the window",
@@ -101,16 +101,16 @@ check("series.csv: full rate, nothing thinned, only the window",
       and len(sp) == sum(1 for t, _v in S._SERIES["sp_ma"] if lo <= t <= hi), len(sp))
 check("...sub-second stamps kept", any(r["unix_t"].endswith(".250") for r in sp))
 check("...the focus sag is in it", any(r["name"] == "fo_v" and float(r["value"]) == -134.0 for r in rows))
-pw = list(csv.DictReader(open(d / "power.csv")))
+pw = list(csv.DictReader(open(d / "power.csv", encoding="utf-8")))
 check("power.csv: the in-window reading, present boards only", len(pw) == 2
       and {r["mux"] for r in pw} == {"1", "2"}, pw)
 check("...an absent value stays empty, never 0", [r for r in pw if r["mux"] == "2"][0]["current_mA"] == "")
-blog = (d / "backend.log").read_text()
+blog = (d / "backend.log").read_text(encoding="utf-8")
 check("backend.log: the window's lines + their continuation, not the others",
       "TRIPPED" in blog and "Traceback line" in blog and "too early" not in blog and "too late" not in blog, blog)
-cl = (d / "client.jsonl").read_text()
+cl = (d / "client.jsonl").read_text(encoding="utf-8")
 check("client.jsonl: the window's calls only", "read_ads_all" in cl and "late" not in cl, cl)
-check("arcs.jsonl: the arc 3 s before", '"kv_before": 45' in (d / "arcs.jsonl").read_text())
+check("arcs.jsonl: the arc 3 s before", '"kv_before": 45' in (d / "arcs.jsonl").read_text(encoding="utf-8"))
 check("nothing left to write", S.incident_flush(now + 3600) == [])
 
 S._spellman_events([{"kind": "big_arc", "t": time.monotonic(), "kv_before": 45, "min_kv": 1}], time.monotonic())
@@ -129,7 +129,7 @@ S.power_ring_add(1, boards, "cache", h0 - 8 * 24 * 3600 + 5)  # 8 days ago
 check("power: every reading written", S.power_flush() == 3)
 files = sorted(p.name for p in S.POWER_DIR.iterdir())
 check("...one file per hour", len(files) == 3, files)
-old_rows = (S.POWER_DIR / S._power_path(h0 - 7200 + 5).name).read_text().splitlines()
+old_rows = (S.POWER_DIR / S._power_path(h0 - 7200 + 5).name).read_text(encoding="utf-8").splitlines()
 check("...header + one row per present board", old_rows[0] == S.POWER_CSV_HEADER.strip() and len(old_rows) == 3
       and old_rows[1].split(",")[5:9] == ["6", "2458", "8368", "12"], old_rows)
 done = S.power_compact(h0 + 30)
@@ -139,7 +139,7 @@ check("power compact: older than a week deleted, finished hour gzipped, this hou
       and names == sorted([S._power_path(h0 - 7200 + 5).name + ".gz", S._power_path(h0 + 1).name]), (done, names))
 import gzip  # noqa: E402
 gz = [p for p in S.POWER_DIR.iterdir() if p.suffix == ".gz"]
-check("...the gzip holds the same rows", gz and gzip.open(gz[0], "rt").read().splitlines() == old_rows)
+check("...the gzip holds the same rows", gz and gzip.open(gz[0], "rt", encoding="utf-8").read().splitlines() == old_rows)
 
 print(f"\n{'ALL PASS' if not FAILS else f'{len(FAILS)} FAILED: {FAILS}'}")
 raise SystemExit(1 if FAILS else 0)

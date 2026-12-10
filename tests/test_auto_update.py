@@ -51,16 +51,16 @@ srv.CONTROLLERS.clear()
 srv._SAFETY_TOUCH_FIL.clear()
 srv._GRID_CLOSED.clear()
 srv._SAFETY_TOUCH_HV = 0.0
-lease = {"held": False}
-srv._lease_snapshot = lambda: dict(lease)
+LEASE = {"held": False}
+srv._lease_snapshot = lambda: dict(LEASE)
 srv._remote.activity = lambda: list(ACT)
 ACT = []
 
 # 1. _rig_busy: each thing that a restart would cut is named; reads are not.
 check("quiet rig -> []", srv._rig_busy() == [], srv._rig_busy())
-lease.update(held=True, owner="combined_backend")
+LEASE.update(held=True, owner="combined_backend")
 check("lease held -> busy", any("lease" in w for w in srv._rig_busy()))
-lease["held"] = False
+LEASE["held"] = False
 ACT[:] = ["combined_backend: a call in progress"]
 check("remote call in progress -> busy", any("call in progress" in w for w in srv._rig_busy()))
 ACT[:] = []
@@ -99,12 +99,12 @@ check("...not before it was quiet", clock.t >= busy_until, clock.t - start)
 restarts.clear()
 os.environ["CT_AUTOUPDATE_TRIED"] = "abc1234"
 srv._rig_busy = lambda: []
-calls = {"n": 0}
+CALLS = {"n": 0}
 
 
 def check_twice(cur):
-    calls["n"] += 1
-    if calls["n"] >= 2:
+    CALLS["n"] += 1
+    if CALLS["n"] >= 2:
         srv._STOPPING.set()
     return {"ok": True, "available": True, "latest": "abc1234", "current": "old0000"}
 ct_update.remote_check = check_twice
@@ -115,7 +115,7 @@ check("same version tried already -> no second restart", restarts == [], restart
 srv._STOPPING.clear()
 os.environ.pop("CT_AUTOUPDATE_TRIED", None)
 srv.AUTO_UPDATE = False
-calls["n"] = 0
+CALLS["n"] = 0
 srv._update_watch_loop()
 check("auto-update off -> never restarts", restarts == [], restarts)
 check("status says auto off", srv.UPDATE_STATUS.get("auto") is False, srv.UPDATE_STATUS)

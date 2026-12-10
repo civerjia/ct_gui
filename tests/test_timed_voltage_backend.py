@@ -39,7 +39,7 @@ try:
         try:
             requests.get(BASE + "/api/version", timeout=1)
             break
-        except Exception:
+        except OSError:          # not listening yet (requests' errors are OSErrors)
             time.sleep(0.25)
 
     def fs(**body):

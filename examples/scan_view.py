@@ -52,12 +52,36 @@ import signal
 import time
 
 import _path  # noqa: F401  -- makes ct_simple_control importable from examples/
+from _bench import BG_GAP_US, LEASE_TTL_S, add_hv_args
+from ct.client._schedule import (LINK_LOST_TIMEOUT_S, MAX_HOT_DEFAULT, MAX_VOLTAGE_DROP_MV_DEFAULT,  # the
+                                 PREHEAT_MARGIN_S)                                                # library's defaults
 from ct_simple_control import CTClient
 
 # ---- WHAT YOU EDIT ---------------------------------------------------------
-FILAMENTS = [0, 1, 95]                    # fired in THIS order (user numbering)
-ACTIVE_MV = {0: 7000, 1: 7050, 95: 6950}  # EVERY filament its own heating voltage, mV
-NUM_PULSES = 20                           # pulses per filament
+FILAMENTS = [0, 1, 95]
+"""Fired in THIS order. unit: filament (user numbering)."""
+ACTIVE_MV = {0: 7000, 1: 7050, 95: 6950}
+"""EVERY filament its own heating voltage. unit: mV."""
+NUM_PULSES = 20
+"""Pulses per filament. unit: count."""
+
+# the scan_view() settings used below, each explained where it is passed
+SETTLE_MS = 1000
+"""Hot = this long after the filament's FIRST arrival at its voltage. unit: ms."""
+WIDTH_US = 15000
+"""Pulse width. unit: us."""
+SIM_INTERVAL_MS = 30
+"""trigger="sim": spacing of the library's edges (must be > the width). unit: ms."""
+SIM_TRIGGER_TIMEOUT_MS = 100
+"""trigger="sim": firmware's longest wait for the NEXT edge of the same filament (> SIM_INTERVAL_MS). unit: ms."""
+EXT_TRIGGER_TIMEOUT_MS = 30
+"""trigger="ext": the same, for your hardware's edge spacing. unit: ms."""
+MAX_ON_MS = 66
+"""Firmware cap on one pulse. unit: ms."""
+HEAT_TIMEOUT_S = 6.0
+"""First arrival within this after the filament is raised. unit: s."""
+SHOT_WAIT_TIMEOUT_S = 9.0
+"""Its pulses all done within this after on_armed. unit: s."""
 # ----------------------------------------------------------------------------
 
 ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -65,9 +89,7 @@ ap.add_argument("--host", default="localhost", help="the backend, host or host:p
 ap.add_argument("--trigger", choices=("sim", "ext"), default="sim")
 ap.add_argument("--hv-on", action="store_true",
                 help="turn emission + focus on first (with the values below) and off at the end")
-ap.add_argument("--emission-v", type=float, default=200)
-ap.add_argument("--emission-ma", type=float, default=80, help="emission current limit")
-ap.add_argument("--focus-v", type=float, default=350)
+add_hv_args(ap)
 args = ap.parse_args()
 
 # SIGTERM would end the process without the teardown; make it an exception.
@@ -102,7 +124,7 @@ hv_was_on = bool(hv.get("emission_on") and hv.get("focus_on"))
 if not hv_was_on and not args.hv_on:
     raise SystemExit("emission/focus HV is off: turn it on first, or run with --hv-on")
 
-with ct.lease(ttl=120, note="scan_view example"):
+with ct.lease(ttl=LEASE_TTL_S, note="scan_view example"):
     try:
         if not hv_was_on:
             for label, r in (("emission V", ct.set_emission_v(args.emission_v)),
@@ -118,37 +140,37 @@ with ct.lease(ttl=120, note="scan_view example"):
             FILAMENTS,                  # fired in this order
             ACTIVE_MV,                  # {filament: mV}, every filament its own
             None,                       # idle_ma: unused -- back to its own IDLE voltage
-            1000,                       # settle_ms: hot = this long after its FIRST arrival
+            SETTLE_MS,                  # settle_ms: hot = this long after its FIRST arrival
             # -- heating ahead --
             preheat_ahead="auto",       # how many ahead heat: "auto" (learnt per filament) or a number
-            preheat_margin_s=0.3,       # "auto": start each one this much earlier still, s
-            max_hot=6,                  # at most this many filaments heating at once
-            max_voltage_drop_mv=500,    # more than this below ACTIVE_MV (3 reads) = no longer hot
+            preheat_margin_s=PREHEAT_MARGIN_S,       # "auto": start each one this much earlier still, s
+            max_hot=MAX_HOT_DEFAULT,    # at most this many filaments heating at once
+            max_voltage_drop_mv=MAX_VOLTAGE_DROP_MV_DEFAULT,    # more than this below ACTIVE_MV (3 reads) = no longer hot
             # -- firing --
             on_armed=on_armed,          # the function itself, no (); required with "ext"
             trigger=args.trigger,       # "sim": the library sends the edges; "ext": your hardware
             num_pulses=NUM_PULSES,      # pulses per filament (= edges per filament with "ext")
-            width_us=15000,             # pulse width, us
-            pulse_interval_ms=(30 if args.trigger == "sim" else None),
+            width_us=WIDTH_US,          # pulse width, us
+            pulse_interval_ms=(SIM_INTERVAL_MS if args.trigger == "sim" else None),
                                         # "sim" only: spacing of its edges, ms (must be > width)
-            trigger_timeout_ms=(100 if args.trigger == "sim" else 30),
+            trigger_timeout_ms=(SIM_TRIGGER_TIMEOUT_MS if args.trigger == "sim" else EXT_TRIGGER_TIMEOUT_MS),
                                         # firmware: longest wait for the NEXT edge of the
                                         # SAME filament, ms (must be > pulse_interval_ms)
-            max_on_ms=66,               # firmware cap on one pulse, ms
+            max_on_ms=MAX_ON_MS,        # firmware cap on one pulse, ms
             total_ms=None,              # firmware cap on the whole list, ms (None = computed)
             # -- timeouts --
-            heat_timeout_s=6.0,         # first arrival within this after it is raised, s
+            heat_timeout_s=HEAT_TIMEOUT_S,    # first arrival within this after it is raised, s
             on_armed_timeout_s=None,    # on_armed must return within this, s (None = shot_wait)
-            shot_wait_timeout_s=9.0,    # its pulses all done within this after on_armed, s
+            shot_wait_timeout_s=SHOT_WAIT_TIMEOUT_S,    # its pulses all done within this after on_armed, s
             no_pulse_timeout_s=None,    # stop if no pulse at all for this long, s
                                         # (None = heat_timeout_s + settle_ms + shot_wait_timeout_s)
-            link_lost_timeout_s=5.0,    # stop if a controller is lost this long, s
+            link_lost_timeout_s=LINK_LOST_TIMEOUT_S,    # stop if a controller is lost this long, s
             # -- checking and measuring --
             verify=True,                # read the schedule back before arming
             measure=True,               # STM32 measures every pulse: mA and mAms
-            rate_hz=1000000,            # STM32 sample rate, Hz
-            bg_gap_us=100.0,            # post-pulse background: wait this long after the pulse, us
-            bg_window_us=50.0,          # ...then average over this long, us (None = 50/50)
+            # rate_hz=...               # STM32 sample rate, Hz (default 1 MSPS)
+            bg_gap_us=BG_GAP_US,          # post-pulse background: wait this long after the pulse, us
+            bg_window_us=None,                  # ...then average over this long, us (None = 50/50)
         )
     finally:
         if not hv_was_on:

@@ -70,39 +70,39 @@ def hosts():
     return S.CONTROLLERS[1].host, S.CONTROLLERS[2].host
 
 
-ok = {"has_stm32": False, "busy": False}
-stm = {"has_stm32": True, "busy": False}
+OK = {"has_stm32": False, "busy": False}
+STM = {"has_stm32": True, "busy": False}
 
-fresh(**{A: ok, B: stm})
+fresh(**{A: OK, B: STM})
 S.auto_connect()
 check("both empty: STM32 board -> Power 1, other -> Power 2, master 1",
       hosts() == (B, A) and S.MASTER == 1, str(hosts()))
 
-fresh(**{A: ok, B: stm, C: {"has_stm32": False, "busy": True}})
+fresh(**{A: OK, B: STM, C: {"has_stm32": False, "busy": True}})
 S.auto_connect()
 check("a bridge held by another client is never taken", C not in hosts() and hosts() == (B, A), str(hosts()))
 
-fresh(**{A: ok, B: stm})
+fresh(**{A: OK, B: STM})
 S.CONTROLLERS[1].connect(A)
 S._AUTO_MANUAL.add(1)                         # the user connected A by hand
 S.auto_connect()
 check("user's own connection kept; the free slot is filled, no swap", hosts() == (A, B), str(hosts()))
 
-fresh(**{A: ok, B: stm})
+fresh(**{A: OK, B: STM})
 S._AUTO_MANUAL.add(2)                         # the user disconnected Power 2
 S.auto_connect()
 check("background: a slot the user disconnected stays empty", hosts() == (B, None), str(hosts()))
 S.auto_connect(explicit=True)
 check("explicit Scan fills it again", hosts() == (B, A), str(hosts()))
 
-fresh(**{A: {"has_stm32": False, "busy": False, "up": False}, B: stm})
+fresh(**{A: {"has_stm32": False, "busy": False, "up": False}, B: STM})
 r = S.auto_connect()
 check("failed connection leaves the slot free and is reported",
       hosts() == (B, None) and r["failed"], str((hosts(), r["failed"])))
 
-fresh(**{A: ok})
+fresh(**{A: OK})
 S.auto_connect()                              # only A visible yet -> Power 1
-LAN[B] = stm
+LAN[B] = STM
 S.auto_connect()                              # B appears -> Power 2 -> swapped
 check("STM32 board found later, both auto-connected: swapped into Power 1",
       hosts() == (B, A) and S.MASTER == 1, str(hosts()))
@@ -117,7 +117,7 @@ def gone(cid, host, for_s):
     S.CONTROLLERS[cid].down_since = S.time.monotonic() - for_s
 
 
-fresh(**{A: ok, NEW: stm})
+fresh(**{A: OK, NEW: STM})
 S.CONTROLLERS[2].connect(A)
 gone(1, OLD, 30)
 S.auto_connect()
@@ -126,20 +126,20 @@ gone(1, OLD, 61)
 S.auto_connect()
 check("down 61 s, one new STM32 bridge: Power 1 -> the new board", hosts() == (NEW, A), str(hosts()))
 
-fresh(**{A: ok, NEW: stm, C: stm})
+fresh(**{A: OK, NEW: STM, C: STM})
 S.CONTROLLERS[2].connect(A)
 gone(1, OLD, 120)
 r = S.auto_connect()
 check("two STM32 candidates: not guessed, said why", hosts() == (OLD, A) and "1" in r["failed"],
       str((hosts(), r["failed"])))
 
-fresh(**{B: stm, NEW: ok, C: stm})
+fresh(**{B: STM, NEW: OK, C: STM})
 S.CONTROLLERS[1].connect(B)
 gone(2, "192.168.8.242", 120)
 S.auto_connect()
 check("Power 2 stale: takes the one bridge WITHOUT an STM32", hosts() == (B, NEW), str(hosts()))
 
-fresh(**{A: ok, NEW: stm})
+fresh(**{A: OK, NEW: STM})
 S.CONTROLLERS[2].connect(A)
 gone(1, OLD, 120)
 S._AUTO_MANUAL.add(1)                                # the user connected .157 by hand

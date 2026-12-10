@@ -295,7 +295,7 @@ t = msgs(0.0, [60.2] * 50 + [5.9, 60.2, 60.2], [0.02] * 50 + [1.53, 0.05, 0.02])
 r = S._spellman_tick(t)
 check("server: ordinary arc -> nothing switched, not latched", r is None and rig["rails"] == []
       and rig["forced"] == 0 and S._HV_GUARD["tripped"] is None, r)
-lines = S.ARC_LOG_PATH.read_text().splitlines() if S.ARC_LOG_PATH.exists() else []
+lines = S.ARC_LOG_PATH.read_text(encoding="utf-8").splitlines() if S.ARC_LOG_PATH.exists() else []
 check("...written to logs/arcs.jsonl", len(lines) == 1 and '"kind": "arc"' in lines[0], lines)
 check("...counted in the snapshot", S.hv_guard_snapshot()["spellman"]["arcs_10min"] == 1
       if False else S._SPELL_WATCH.snapshot(t)["arcs_10min"] == 1)
@@ -432,7 +432,7 @@ check("server: system fault -> tripped, latched, says SYSTEM FAULT", r and r["ac
       r and r.get("message"))
 check("...switches open, rails off, the hot filament to IDLE", rig["forced"] == 2 and ("emission", False) in rig["rails"]
       and r["to_idle"] == [20], rig)
-lines = S.ARC_LOG_PATH.read_text().splitlines()
+lines = S.ARC_LOG_PATH.read_text(encoding="utf-8").splitlines()
 check("...the status change is in arcs.jsonl", any('"kind": "status"' in ln and "system_fault" in ln for ln in lines),
       lines)
 

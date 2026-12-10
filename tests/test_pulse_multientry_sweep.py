@@ -164,8 +164,8 @@ def main():
                   lambda: ct.stop_all()):
             try:
                 fn()
-            except Exception:
-                pass
+            except Exception as e:   # teardown: try every step, report the failures
+                print(f"teardown step failed: {e!r}")
 
 
 if __name__ == "__main__":

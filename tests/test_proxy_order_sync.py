@@ -40,7 +40,7 @@ for _ in range(60):
     try:
         requests.get(BASE + "/api/version", timeout=1)
         break
-    except Exception:
+    except OSError:          # not listening yet (requests' errors are OSErrors)
         time.sleep(0.25)
 try:
     os.environ.update(CT_NO_AUTO_UPDATE="1")

@@ -11,14 +11,18 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
 
+from ct import settings
+
 PORT = 8798
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STATE = Path(os.environ["CT_STATE_DIR"])
-ENV = dict(os.environ, CT_NO_AUTO_UPDATE="1", CT_NO_AUTO_CONNECT="1", CT_SLEW_KEEP="0",
+# a scratch state directory, never the rig's own (CT_STATE_DIR if the caller set one)
+STATE = Path(settings.get("CT_STATE_DIR") or tempfile.mkdtemp(prefix="ct_order_persist_"))
+ENV = dict(os.environ, CT_STATE_DIR=str(STATE), CT_NO_AUTO_UPDATE="1", CT_NO_AUTO_CONNECT="1", CT_SLEW_KEEP="0",
            CT_GUI_PORT=str(PORT), CT_GUI_HOST="127.0.0.1")
 BASE = f"http://127.0.0.1:{PORT}"
 FAILS = []
@@ -41,12 +45,12 @@ def call(path, body=None):
 
 def start():
     p = subprocess.Popen([sys.executable, "backend.py"], cwd=HERE, env=ENV,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8")
     for _ in range(80):
         try:
             call("/api/version")
             return p
-        except Exception:
+        except OSError:          # not listening yet (urllib's URLError is an OSError)
             time.sleep(0.25)
     raise SystemExit("backend did not start")
 
@@ -63,7 +67,7 @@ p = start()
 try:
     r = call("/api/filament-order", {"order": ORDER})
     check("order set", r.get("ok") and not r.get("identity"), str(r)[:200])
-    saved = json.loads((STATE / "filament_order.json").read_text())
+    saved = json.loads((STATE / "filament_order.json").read_text(encoding="utf-8"))
     check("saved to disk with the wiring it was set for",
           saved.get("order") == ORDER and saved.get("mapping_fingerprint"), str(saved)[:200])
 finally:
@@ -79,9 +83,9 @@ finally:
     stop(p)
 
 # Another wiring: the saved fingerprint no longer matches.
-saved = json.loads((STATE / "filament_order.json").read_text())
+saved = json.loads((STATE / "filament_order.json").read_text(encoding="utf-8"))
 saved["mapping_fingerprint"] = "000000000000"
-(STATE / "filament_order.json").write_text(json.dumps(saved))
+(STATE / "filament_order.json").write_text(json.dumps(saved), encoding="utf-8")
 p = start()
 try:
     r = call("/api/filament-order")

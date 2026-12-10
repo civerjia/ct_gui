@@ -34,15 +34,15 @@ class FakeLink:
 
 
 calls = []
-running = {"v": False}
-fail_next = {"v": 0}
+RUNNING = {"v": False}
+FAIL_NEXT = {"v": 0}
 
 
 def fake_prep(link, c0, state, fids, currents=None, default_arg=0, channels=None,
               idle_v=False):
     calls.append((c0, state, list(fids), dict(currents or {}), idle_v))
-    if fail_next["v"]:
-        fail_next["v"] -= 1
+    if FAIL_NEXT["v"]:
+        FAIL_NEXT["v"] -= 1
         return {"landed": []}
     S.note_power_state(fids, S.POWER_STATE_VOLTAGE if idle_v else state, currents,
                        idle_v=idle_v)
@@ -50,7 +50,7 @@ def fake_prep(link, c0, state, fids, currents=None, default_arg=0, channels=None
 
 
 S.prep_filaments = fake_prep
-S._safety_schedule_running = lambda: (running["v"], None)
+S._safety_schedule_running = lambda: (RUNNING["v"], None)
 S.filament_to_board = lambda f: (0, 0, int(f) % 8, None)
 S.CONTROLLERS.clear()
 S.CONTROLLERS[1] = FakeLink()
@@ -103,19 +103,19 @@ check("STOP cancels the clock", not [c for c in calls if c[0] == 0], str(calls))
 
 # --- held while a schedule runs, applied after --------------------------------
 calls.clear()
-running["v"] = True
+RUNNING["v"] = True
 S.note_power_state([5], S.POWER_STATE_ACTIVE, {5: 2600})
 S.set_active_deadlines([5], 0.2, {5: 1200})
 time.sleep(0.8)
 check("held while a run is in progress", not [c for c in calls if c[0] == 0] and 5 in S.ACTIVE_DEADLINES, str(calls))
 check("deferral recorded", ("event", "timed_active_deferred") in calls)
-running["v"] = False
+RUNNING["v"] = False
 time.sleep(0.8)
 check("applied once the run ended", [c for c in calls if c[0] == 0 and c[2] == [5]], str(calls))
 
 # --- a failed write is retried -------------------------------------------------
 calls.clear()
-fail_next["v"] = 1
+FAIL_NEXT["v"] = 1
 S.note_power_state([6], S.POWER_STATE_ACTIVE, {6: 2600})
 S.set_active_deadlines([6], 0.1, {6: 1100})
 time.sleep(1.0)
