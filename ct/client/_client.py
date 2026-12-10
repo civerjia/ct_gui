@@ -188,6 +188,7 @@ from ._emission import EmissionMixin
 from ._diagnostics import DiagnosticsMixin
 from ._decode import DecodeMixin
 from ct.failures import note_failure  # noqa: E402
+from ct import settings  # noqa: E402  (every CT_* setting: ct/settings.py)
 
 
 
@@ -271,7 +272,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
           CTClient.__new__(CTClient), as tests do)
         """
         if (cls is not CTClient or not (args or kwargs) or kwargs.get("_local")
-                or os.environ.get("CT_CLIENT_LOCAL") == "1"):
+                or settings.get('CT_CLIENT_LOCAL') == "1"):
             return super().__new__(cls)
         from ._remote import RemoteCTClient
         proxy = RemoteCTClient.open(CTClient, *args, **kwargs)
@@ -1548,9 +1549,9 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
     #    R1 || R25 = 5.1 || 5.1 = 2.55 ohm. The ADC reference is the STM32's
     #    VREF+ (VDDA 3.3 V through R6 on the WeAct core, 2.048 V once VREFBUF
     #    drives it).
-    _PULSE_R_SENSE_OHM = float(os.environ.get("CT_PULSE_R_SENSE_OHM", "4.7"))
+    _PULSE_R_SENSE_OHM = float(settings.get('CT_PULSE_R_SENSE_OHM'))
     """shunt"""
-    _PULSE_ADC_VREF_V = float(os.environ.get("CT_PULSE_ADC_VREF_V", "3.3"))
+    _PULSE_ADC_VREF_V = float(settings.get('CT_PULSE_ADC_VREF_V'))
     """STM32 ADC ref"""
     _PULSE_AMC3301_GAIN = 8.2
     """AMC3301 fixed gain  source: TI AMC3301 datasheet (fixed gain 8.2 V/V). unit: V/V."""

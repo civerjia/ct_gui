@@ -6,17 +6,18 @@ variable; the GUI follows without an edit.
 """
 from __future__ import annotations
 
-import os
+from ct import settings
 
 
-def _int_env(name: str, default: int) -> int:
+def _int_setting(name: str) -> int:
+    """The setting as an int; text that is not one falls back to its registered default."""
     try:
-        return int(os.environ.get(name, default))
+        return int(settings.get(name))
     except (TypeError, ValueError):
-        return default
+        return int(settings.REGISTRY[name][0])
 
 
-IDLE_MA: int = _int_env("CT_IDLE_MA", 1200)
+IDLE_MA: int = _int_setting("CT_IDLE_MA")
 """IDLE heating current (mA) the GUI starts with (Heating "idle A", Idle all). source: bench practice, CT_IDLE_MA overrides. unit: mA."""
 
 HV_SETTLE_MS: int = 12

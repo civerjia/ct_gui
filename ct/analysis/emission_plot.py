@@ -37,6 +37,7 @@ from ct.paths import CALIB_DIR
 
 
 # Palette from the subject: the filament's own incandescence over the measured
+from ct import settings  # noqa: E402  (CT_PLOT_DPI)
 # range. Point colour IS the measured temperature, so it carries data.
 EMBER_LO, EMBER_HI = (0.925, 0.376, 0.094), (1.0, 0.698, 0.329)
 """Low and high ends of the ember colour ramp for the temperature colouring. source: design choice. unit: RGB fraction 0-1."""
@@ -436,7 +437,7 @@ def plot_emission_run(result: dict, out_base, r_lead_ohm: float = DEFAULT_R_LEAD
     paths = []
     for ext in formats:
         p = out_base.with_suffix("." + ext)
-        fig.savefig(p, dpi=160, facecolor="white")
+        fig.savefig(p, dpi=int(settings.get("CT_PLOT_DPI")), facecolor="white")
         paths.append(str(p))
     plt.close(fig)
     return {"ok": True, "paths": paths, "fit": main}

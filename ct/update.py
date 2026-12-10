@@ -63,6 +63,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 from ct.failures import note_failure  # noqa: E402
+from ct import settings  # noqa: E402  (every CT_* setting: ct/settings.py)
 
 REPO_DIR = Path(__file__).resolve().parents[1]
 """the repository root (this file is ct/update.py)"""
@@ -84,9 +85,9 @@ WRITE_RETRY_S = 0.3
 """Pause between write tries. source: design choice. unit: s."""
 BACKED_UP_SHOWN = 8
 """Backed-up file names listed in the update message. source: design choice. unit: files."""
-GITHUB_REPO = os.environ.get("CT_UPDATE_REPO", "civerjia/ct_gui")
+GITHUB_REPO = settings.get('CT_UPDATE_REPO')
 """GitHub repository the updater follows (CT_UPDATE_REPO overrides). source: the ct_gui public repository."""
-GITHUB_BRANCH = os.environ.get("CT_UPDATE_BRANCH", "main")
+GITHUB_BRANCH = settings.get('CT_UPDATE_BRANCH')
 """Branch the updater follows (CT_UPDATE_BRANCH overrides). source: the ct_gui public repository."""
 FETCH_TIMEOUT_S = 5.0
 """Timeout of a version-check request. source: design choice. unit: s."""
@@ -254,8 +255,8 @@ def restart_in_place() -> None:
     sys.stderr.flush()
     argv = [sys.executable, *sys.argv]
     # CT_RESTART_AS_CHILD=1 takes the Windows path anywhere (to test it).
-    if os.name == "nt" or os.environ.get("CT_RESTART_AS_CHILD"):
-        if os.environ.get(_CHILD_ENV):
+    if os.name == "nt" or settings.get('CT_RESTART_AS_CHILD'):
+        if settings.get(_CHILD_ENV):
             # Already the child of the process that owns the window: ask IT to
             # start the next one, rather than nesting a grandchild -- every
             # restart would otherwise leave one more process waiting.
@@ -396,7 +397,7 @@ def ensure_requirements(text, what: str) -> str | None:
     missing = missing_specs(required_specs(text))
     if not missing:
         return None
-    if os.environ.get("CT_NO_AUTO_INSTALL"):
+    if settings.get('CT_NO_AUTO_INSTALL'):
         return f"{what} needs {', '.join(missing)}, not installed (CT_NO_AUTO_INSTALL is set)"
     _warn(f"{what} needs {', '.join(missing)} -- installing with {sys.executable} -m pip")
     try:
@@ -493,7 +494,7 @@ def remote_check(running_commit: str | None) -> dict:
 
 def check_and_update() -> None:
     just_updated_to = os.environ.pop("CT_UPDATED", "")
-    if os.environ.get("CT_NO_AUTO_UPDATE"):
+    if settings.get('CT_NO_AUTO_UPDATE'):
         print("[ct_update] update check off (CT_NO_AUTO_UPDATE)", file=sys.stderr)
         return
     if _is_dev_copy():

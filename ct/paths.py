@@ -7,6 +7,7 @@ Runtime directories are git-ignored (see .gitignore).
 """
 import os
 from pathlib import Path
+from ct import settings  # noqa: E402  (every CT_* setting: ct/settings.py)
 
 ROOT = Path(__file__).resolve().parents[1]
 """The repository root (the directory holding backend.py)."""
@@ -22,7 +23,7 @@ CALIB_DIR = ROOT / "calibration"
 # operator decisions that must outlive a restart (dead filaments, filament
 # order). CT_STATE_DIR moves it -- the tests point it at a scratch directory so
 # they never read or overwrite the bench's real decisions.
-STATE_DIR = Path(os.environ["CT_STATE_DIR"]) if os.environ.get("CT_STATE_DIR") else ROOT / "state"
+STATE_DIR = Path(settings.get('CT_STATE_DIR')) if settings.get('CT_STATE_DIR') else ROOT / "state"
 """Operator decisions that must outlive a restart (dead filaments, filament
 order). CT_STATE_DIR moves it -- the tests point it at a scratch directory so
 they never read or overwrite the bench's real decisions."""

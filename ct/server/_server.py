@@ -589,6 +589,7 @@ HZ_PER_KHZ = 1000
 from ct.units import S_PER_MIN  # noqa: E402  (one definition)
 
 from ct.units import PERCENT  # noqa: E402  (one definition)
+from ct import settings  # noqa: E402  (every CT_* setting: ct/settings.py)
 """Percent per unit fraction. source: definition. unit: %."""
 
 LONG_AGO_S = -1e9
@@ -4123,9 +4124,9 @@ def download_to_controller(link: "ControllerLink", controller: int, plan: dict,
     # the per-frame deadline, so the pipeline false-fails them and serial-retries at 3 s
     # each (minutes). A shallower window lets the bridge return ACKs in time; a longer
     # per-frame timeout tolerates a late-but-valid ACK. Env-tunable to measure.
-    _win = max(1, int(os.environ.get("CT_DL_WINDOW", "8")))
-    _tmo = max(0.5, float(os.environ.get("CT_DL_TIMEOUT", "2.5")))
-    if os.environ.get("CT_DL_PIPELINE"):
+    _win = max(1, int(settings.get('CT_DL_WINDOW')))
+    _tmo = max(0.5, float(settings.get('CT_DL_TIMEOUT')))
+    if settings.get('CT_DL_PIPELINE'):
         # Legacy 8-in-flight pipeline. Measured ~50x SLOWER than serial on this bridge
         # (responses stall to ~1.2 s/frame vs ~20 ms serial). Kept behind an env flag only.
         results = _pipeline_reliable(link, reqs, window=_win, timeout=_tmo, on_progress=_on_prog)
@@ -4524,7 +4525,7 @@ def heat_short_start(body: dict) -> dict:
         from ct.client._client import CTClient
         result, err = None, None
         try:
-            port = int(os.environ.get("CT_GUI_PORT", "8770"))
+            port = int(settings.get('CT_GUI_PORT'))
             ct = CTClient("127.0.0.1", port=port, client_id=HEAT_SHORT_CLIENT, _local=True)
 
             def _progress(f, row):
@@ -4773,7 +4774,7 @@ def bake_start(body: dict, who: str) -> dict:
                 "rise", "cut_short", "error"]
         err, stopped = None, None
         try:
-            port = int(os.environ.get("CT_GUI_PORT", "8770"))
+            port = int(settings.get('CT_GUI_PORT'))
             ct = CTClient("127.0.0.1", port=port, client_id=BAKE_CLIENT, _local=True)
             with open(logf, "w", newline="", encoding="utf-8") as fh, \
                     ct.lease(ttl=BAKE_LEASE_TTL_S, note="bake-out, one filament at a time"):
@@ -4904,7 +4905,7 @@ def emission_cal_start(body: dict) -> dict:
         from ct.client._client import CTClient
         result, err = None, None
         try:
-            port = int(os.environ.get("CT_GUI_PORT", "8770"))
+            port = int(settings.get('CT_GUI_PORT'))
             ct = CTClient("127.0.0.1", port=port, client_id=EMISSION_CAL_CLIENT, _local=True)
 
             def _progress(f, points, row):
@@ -5103,7 +5104,7 @@ def shot_start(body: dict) -> dict:
         from ct.client._client import CTClient
         result, err = None, None
         try:
-            port = int(os.environ.get("CT_GUI_PORT", "8770"))
+            port = int(settings.get('CT_GUI_PORT'))
             ct = CTClient("127.0.0.1", port=port, client_id=GUI_SHOT_CLIENT, _local=True)
             user = ct._user_index_of(fid)
             with ct.lease(ttl=LEASE_TTL_S, note=f"GUI single shot, filament {fid}"):
@@ -5143,7 +5144,7 @@ def pulse_events_ma_get(since: int) -> dict:
     from ct.client._client import CTClient
     with _PULSE_MA_LOCK:
         if _PULSE_MA_CT is None:
-            port = int(os.environ.get("CT_GUI_PORT", "8770"))
+            port = int(settings.get('CT_GUI_PORT'))
             _PULSE_MA_CT = CTClient("127.0.0.1", port=port, client_id="gui-pulse-ma",
                                     _local=True, keepalive=False)
         ct = _PULSE_MA_CT
@@ -5246,7 +5247,7 @@ def hv_preflight_switches(reason: str, allow_gate_stuck: bool = False) -> dict:
 
 def _grid_sweep_period() -> float:
     try:
-        return max(0.5, float(os.environ.get("CT_GRID_SWEEP_S", "1.0")))
+        return max(0.5, float(settings.get('CT_GRID_SWEEP_S')))
     except ValueError:
         return 1.0
 
@@ -5532,7 +5533,7 @@ def _strays_text(cid: int, ev: dict) -> str:
 HV_GUARD_TICK_S = 1.0
 """Period of the HV guard loop.
 source: design choice (1 Hz emission data). unit: s."""
-HV_LOAD_BOARDS = int(os.environ.get("CT_HV_LOAD_BOARDS", "12"))
+HV_LOAD_BOARDS = int(settings.get('CT_HV_LOAD_BOARDS'))
 """channel boards on the rail"""
 HV_BOARD_LOAD_OHM = 4 * 51e3
 """Resistance one channel board hangs on the emission rail: 4 x 51 k.
@@ -5590,7 +5591,7 @@ HV_GUARD_STOP_RECENT_S = 15.0
 source: design choice. unit: s."""
                                 # (60 s took FID 16, a minute cold and innocent, 2026-10-27 15:21)
 
-_HV_GUARD = {"enabled": os.environ.get("CT_HV_GUARD", "1") != "0", "tripped": None,
+_HV_GUARD = {"enabled": settings.get('CT_HV_GUARD') != "0", "tripped": None,
              "trips": 0}
 """every time the guard takes the HV down, opens the grid or checks;"""
                            # a client compares it before/after a shot (fire_single_pulse)
@@ -5616,8 +5617,8 @@ _HVG_LAST_MODEL: dict = {}
 def pulse_frontend() -> dict:
     """The STM32 pulse-current front end's board constants (see pulse_ma())."""
     from ct.client._client import CTClient
-    return {"r_sense_ohm": float(os.environ.get("CT_PULSE_R_SENSE_OHM", "4.7")),
-            "adc_vref_v": float(os.environ.get("CT_PULSE_ADC_VREF_V", "3.3")),
+    return {"r_sense_ohm": float(settings.get('CT_PULSE_R_SENSE_OHM')),
+            "adc_vref_v": float(settings.get('CT_PULSE_ADC_VREF_V')),
             "amc_gain": CTClient._PULSE_AMC3301_GAIN}
 
 
@@ -6436,7 +6437,7 @@ def _spellman_trip_sigma_load() -> float:
         pass                              # never set from the GUI: the default
     except Exception as exc:
         note_failure(f"Spellman trip sigma: {SPELLMAN_GUARD_STATE_PATH.name} unreadable, default used", exc)
-    return float(os.environ.get("CT_SPELLMAN_TRIP_SIGMA", SW.TRIP_SIGMA_DEFAULT))
+    return float(settings.get('CT_SPELLMAN_TRIP_SIGMA', SW.TRIP_SIGMA_DEFAULT))
 
 
 _SPELL_WATCH = SW.SpellmanWatch(trip_sigma=_spellman_trip_sigma_load())
@@ -6742,7 +6743,7 @@ SERIES_DIR = LOG_DIR / "series"
 SERIES_FLUSH_S = 2.0
 """Pending series rows are written to disk this often.
 source: design choice. unit: s."""
-SERIES_RAW_KEEP_H = float(os.environ.get("CT_SERIES_RAW_HOURS", str(7 * 24)))
+SERIES_RAW_KEEP_H = float(settings.get('CT_SERIES_RAW_HOURS'))
 """Hours of raw series files kept before they are compacted to per-minute rows.
 source: user 2026-11-02 (a week at full rate); CT_SERIES_RAW_HOURS overrides. unit: h."""
 SERIES_COMPACT_S = 600.0
@@ -7172,7 +7173,7 @@ def _power_lines(readings):
 # POWER_KEEP_H. Incident captures keep their own copy for good.
 POWER_DIR = LOG_DIR / "power"
 """Directory of the hourly power CSV files."""
-POWER_KEEP_H = float(os.environ.get("CT_POWER_KEEP_HOURS", str(7 * 24)))
+POWER_KEEP_H = float(settings.get('CT_POWER_KEEP_HOURS'))
 """Hours of power files kept before they are deleted; CT_POWER_KEEP_HOURS overrides.
 source: user 2026-11-02 (a week of full-resolution data). unit: h."""
 
@@ -7390,10 +7391,10 @@ INCIDENT_HOOK[0] = incident_note
 # CT_SPELLMAN_WS names it. Unset: on control2 itself (this backend then cannot
 # be on 8770 -- the Spellman backend has it) the local one is tried first,
 # then control2 over the LAN.
-SPELLMAN_WS_URL = os.environ.get("CT_SPELLMAN_WS", "ws://control2:8770")
+SPELLMAN_WS_URL = settings.get('CT_SPELLMAN_WS')
 """WebSocket URL of the Spellman backend this one listens to (CT_SPELLMAN_WS overrides)."""
-SPELLMAN_WS_CANDIDATES = ([os.environ["CT_SPELLMAN_WS"]] if os.environ.get("CT_SPELLMAN_WS") else
-                          (["ws://127.0.0.1:8770"] if os.environ.get("CT_GUI_PORT", "8770") != "8770" else [])
+SPELLMAN_WS_CANDIDATES = ([settings.get('CT_SPELLMAN_WS')] if settings.get('CT_SPELLMAN_WS', None) else
+                          (["ws://127.0.0.1:8770"] if settings.get('CT_GUI_PORT') != "8770" else [])
                           + ["ws://control2:8770"])
 """WebSocket URLs tried in order to reach the Spellman backend."""
 SPELLMAN_RECONNECT_S = 5.0
@@ -7402,7 +7403,7 @@ source: design choice. unit: s."""
 SPELLMAN_STALE_S = 10.0
 """A Spellman or vacuum reading older than this counts as no reading.
 source: design choice (~5 gauge readings). unit: s."""
-VACUUM_LIMIT_DEFAULT_TORR = float(os.environ.get("CT_VACUUM_LIMIT_TORR", "2.5e-5"))
+VACUUM_LIMIT_DEFAULT_TORR = float(settings.get('CT_VACUUM_LIMIT_TORR'))
 """Default vacuum limit; over it all heating goes to SLEEP. CT_VACUUM_LIMIT_TORR overrides.
 source: design choice (default of CT_VACUUM_LIMIT_TORR). unit: Torr."""
 VACUUM_LIMIT_RANGE = (1e-9, 1e-2)
@@ -7453,7 +7454,7 @@ def vacuum_set_limit(value, who: str = "?") -> dict:
         log.warning("vacuum limit not saved (%s) -- it holds until the backend restarts", exc)
     log.warning("vacuum limit %.2e -> %.2e Torr (by %s)", old, v, who)
     return {"ok": True, "limit_torr": v, "was": old, "saved": saved}
-VACUUM_INTERLOCK = os.environ.get("CT_VACUUM_INTERLOCK", "1") != "0"
+VACUUM_INTERLOCK = settings.get('CT_VACUUM_INTERLOCK') != "0"
 """True when the vacuum interlock is active (CT_VACUUM_INTERLOCK=0 turns it off)."""
 VACUUM_TRIP_READINGS = 2
 """consecutive fresh readings over the limit -> trip"""
@@ -7462,7 +7463,7 @@ VACUUM_TRIP_READINGS = 2
 # unless debug mode is on). 10 s = the reading counts as missing at all
 # (SPELLMAN_STALE_S, ~5 gauge readings). Counted from the last reading, or
 # from start-up. Debug mode (or the old timed bypass) holds it.
-VACUUM_MISSING_TRIP_S = float(os.environ.get("CT_VACUUM_MISSING_TRIP_S", "10"))
+VACUUM_MISSING_TRIP_S = float(settings.get('CT_VACUUM_MISSING_TRIP_S'))
 """No vacuum reading for this long trips the interlock; CT_VACUUM_MISSING_TRIP_S overrides.
 source: user 2026-11-11 (a vanished gauge must not leave HV and heating on).
 unit: s."""
@@ -7732,7 +7733,7 @@ def hv_supply_snapshot() -> dict:
             "status_age_s": _age(s["status_at"], now)}
 
 
-GMC_WS_URL = os.environ.get("CT_GMC_WS", "ws://raspberrypi5:8771")
+GMC_WS_URL = settings.get('CT_GMC_WS')
 """WebSocket URL of the GMC radiation counter relay (CT_GMC_WS overrides)."""
 
 
@@ -7794,7 +7795,7 @@ def _gmc_loop() -> None:
         _STOPPING.wait(SPELLMAN_RECONNECT_S)
 
 
-LESKER_WS_URL = os.environ.get("CT_LESKER_WS", "ws://raspberrypi5:8769")
+LESKER_WS_URL = settings.get('CT_LESKER_WS')
 """── Lesker vacuum gauge, READ-ONLY, straight from its own WebSocket ──────────
 raspberrypi5:8769 broadcasts {"type": "pressure_update", "pressure_torr",
 "is_range", "timestamp"} about once a second to every client, with nothing
@@ -12118,10 +12119,10 @@ _SLEW_KEYS = ("below_mV_per_s", "above_mV_per_s", "warm_mV_per_s")
 
 
 def _slew_default_want() -> dict:
-    if not os.environ.get("CT_SLEW_PCT"):
+    if not settings.get('CT_SLEW_PCT'):
         return dict(SLEW_RIG)
     try:
-        pct = float(os.environ["CT_SLEW_PCT"])
+        pct = float(settings.get('CT_SLEW_PCT'))
     except ValueError:
         return dict(SLEW_RIG)
     pct = min(SLEW_PCT_MAX, max(SLEW_PCT_MIN, pct))
@@ -12158,7 +12159,7 @@ def _slew_check_one(link) -> dict:
     return {"before": cur, "after": after}
 
 
-VCAP_WANT: dict = {"mv": int(os.environ.get("CT_VCAP_MV", "9500"))}
+VCAP_WANT: dict = {"mv": int(settings.get('CT_VCAP_MV'))}
 """── Output-voltage cap kept at the rig's setting ────────────────────────────
 The RP2350 boots with kDefaultVoltageCapMv (11 V from fw 260966c, 13 V
 before); the rig runs its own cap
@@ -12518,7 +12519,7 @@ def mams_cut_arm_check() -> str | None:
 def _slew_keeper_loop() -> None:
     while True:
         time.sleep(SLEW_KEEP_PERIOD_S)
-        if os.environ.get("CT_SLEW_KEEP") == "0":
+        if settings.get('CT_SLEW_KEEP') == "0":
             return
         for cid, link in sorted(CONTROLLERS.items()):
             if not link.client.connected:
@@ -12742,7 +12743,7 @@ def _auto_connect_loop() -> None:
     wait = 0.0
     while True:
         time.sleep(max(1.0, wait))
-        if os.environ.get("CT_NO_AUTO_CONNECT") or _STOPPING.is_set():
+        if settings.get('CT_NO_AUTO_CONNECT') or _STOPPING.is_set():
             return
         try:
             if not any((_slot_free(c) or _slot_stale(c)) and c not in _AUTO_MANUAL
@@ -12788,7 +12789,7 @@ def _reconnect_from_env() -> None:
 # notice a fix was published. This only LOOKS (one small GitHub API call every
 # UPDATE_CHECK_S, well under the 60/h anonymous limit) -- applying is still a
 # restart, which the GUI offers and /api/restart guards (no run, no lease).
-UPDATE_CHECK_S = float(os.environ.get("CT_UPDATE_CHECK_S", "420"))
+UPDATE_CHECK_S = float(settings.get('CT_UPDATE_CHECK_S'))
 """Interval of the GitHub update check; CT_UPDATE_CHECK_S overrides.
 source: design choice (well under the 60/h anonymous API limit). unit: s."""
 UPDATE_FIRST_CHECK_S = 60.0
@@ -12832,9 +12833,9 @@ def update_check_now() -> dict:
 #   no filament / HV COMMAND for AUTO_UPDATE_QUIET_S. Reads (combined_backend's
 #   emission poll, the GUI) never count: they do not touch the safety timers.
 # CT_AUTO_UPDATE=0 turns it off (the check then only announces, as before).
-AUTO_UPDATE = os.environ.get("CT_AUTO_UPDATE", "1") != "0"
+AUTO_UPDATE = settings.get('CT_AUTO_UPDATE') != "0"
 """True when an update found on GitHub is applied as soon as the rig is quiet (CT_AUTO_UPDATE=0 turns it off)."""
-AUTO_UPDATE_QUIET_S = float(os.environ.get("CT_AUTO_UPDATE_QUIET_S", "300"))
+AUTO_UPDATE_QUIET_S = float(settings.get('CT_AUTO_UPDATE_QUIET_S'))
 """No filament / HV command for this long counts as quiet; CT_AUTO_UPDATE_QUIET_S overrides.
 source: design choice. unit: s."""
 AUTO_UPDATE_POLL_S = 20.0
@@ -13029,7 +13030,7 @@ def _update_watch_loop() -> None:
                         else "restart the backend to apply it (CT_AUTO_UPDATE=0)")
         deadline = time.monotonic() + max(UPDATE_DEADLINE_MIN_S, UPDATE_CHECK_S)
         if (AUTO_UPDATE and st.get("available") and latest
-                and os.environ.get("CT_AUTOUPDATE_TRIED") == str(latest)):
+                and settings.get('CT_AUTOUPDATE_TRIED') == str(latest)):
             if gave_up != latest:
                 gave_up = latest
                 log.warning("auto-update: already restarted once for %s and still not on it "
@@ -13093,8 +13094,8 @@ def main() -> None:
     # Self-update from GitHub before binding the port (see ct_update.py): a
     # clone that is behind fast-forwards and the backend restarts on the new
     # code. Start-up only -- a running backend is never restarted by this.
-    host = os.environ.get("CT_GUI_HOST", "0.0.0.0")
-    port = int(os.environ.get("CT_GUI_PORT", "8770"))
+    host = settings.get('CT_GUI_HOST')
+    port = int(settings.get('CT_GUI_PORT'))
     # ONE backend per port, checked BEFORE anything else. 2026-10-05 11:06 two
     # were started a second apart: the second updated the files on disk under
     # the first, restarted, and found the port taken -- after it had already
@@ -13140,7 +13141,7 @@ def main() -> None:
             time.sleep(BIND_RETRY_S)
     log.info("=== backend start — listening on http://%s:%d (%s) ===", host, port,
              BACKEND_VERSION.get("commit") or "unknown version")
-    if not os.environ.get("CT_NO_AUTO_UPDATE"):
+    if not settings.get('CT_NO_AUTO_UPDATE'):
         threading.Thread(target=_update_watch_loop, name="update_watch", daemon=True).start()
     # The dead-man watchdog starts with the server and outlives every client.
     # Daemon: it must never hold the process open, and it has no state worth
@@ -13182,13 +13183,13 @@ def main() -> None:
     if os.environ.pop("CT_RESTARTED_FROM", None):
         print(f"[ct] backend RESTARTED -- now pid {os.getpid()}, running in this window", flush=True)
     threading.Thread(target=_reconnect_from_env, name="reconnect", daemon=True).start()
-    if os.environ.get("CT_SLEW_KEEP") != "0":
+    if settings.get('CT_SLEW_KEEP') != "0":
         threading.Thread(target=_slew_keeper_loop, name="slew_keeper", daemon=True).start()
         log.info("slew rates kept at %s mV/s on every controller (CT_SLEW_PCT, "
                  "CT_SLEW_KEEP=0 to turn off)", SLEW_WANT)
     # Find and connect the controllers -- after the restart reconnect above has
     # had a moment, so it does not race it for the same bridges.
-    if not os.environ.get("CT_NO_AUTO_CONNECT"):
+    if not settings.get('CT_NO_AUTO_CONNECT'):
         threading.Thread(target=lambda: (time.sleep(3.0), _auto_connect_loop()),
                          name="auto_connect", daemon=True).start()
     print(f"CT GUI server listening on http://{host}:{port}  (log: {LOG_DIR}/backend.log)")

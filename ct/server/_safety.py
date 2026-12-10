@@ -71,6 +71,7 @@ from ._common import *  # noqa: F401,F403
 from ._wire import *  # noqa: F401,F403
 from ._link import *  # noqa: F401,F403
 from ct.failures import note_failure  # noqa: E402
+from ct import settings  # noqa: E402  (every CT_* setting: ct/settings.py)
 
 
 BACKEND_VERSION: dict = {"commit": None, "dirty": False}
@@ -190,7 +191,7 @@ def _hv_bytes(link: "ControllerLink") -> tuple[list[int], list[int]] | None:
 #: FAULT# (reads high, meaningless). From CT_VG_FEEDBACK_CONTROLLERS ("1",
 #: "1,2"; empty = none) in state/rig_env.toml.
 def vg_trusted(controller: int) -> bool:
-    raw = os.environ.get("CT_VG_FEEDBACK_CONTROLLERS", "")
+    raw = settings.get('CT_VG_FEEDBACK_CONTROLLERS')
     return str(int(controller)) in {x.strip() for x in raw.replace(";", ",").split(",") if x.strip()}
 
 
@@ -802,4 +803,5 @@ __all__ = [
     "shutil",
     "note_failure",
     "_proto",
+    "settings",
 ]

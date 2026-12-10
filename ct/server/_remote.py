@@ -32,6 +32,7 @@ from ct.remote_codec import decode, encode
 from ct.failures import note_failure  # noqa: E402
 
 from ._common import MS_PER_S
+from ct import settings  # noqa: E402  (every CT_* setting: ct/settings.py)
 
 log = logging.getLogger("ct_gui")
 
@@ -52,7 +53,7 @@ _INIT_KEYS = ("timeout", "record", "keepalive")
 class _Session:
     def __init__(self, client_id: str, init: dict) -> None:
         from ct.client._client import CTClient
-        port = int(os.environ.get("CT_GUI_PORT", "8770"))
+        port = int(settings.get('CT_GUI_PORT'))
         kw = {k: init[k] for k in _INIT_KEYS if k in init}
         self.sid = uuid.uuid4().hex
         self.client_id = client_id

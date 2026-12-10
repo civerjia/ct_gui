@@ -70,6 +70,7 @@ def load(path: Path = RIG_ENV_PATH) -> dict[str, str]:
             raise SystemExit(f"[rig_env] {path}: {name} must be a string or number, "
                              f"got {type(value).__name__}")
         text = str(value)
+        # codegate: allow settings-in-code -- reports which inherited value the file replaces; the file's names are not limited to registered ones
         old = os.environ.get(name)
         if old is not None and old != text:
             print(f"[rig_env] {name}={text} (replaces {old} from the environment)", file=sys.stderr)
