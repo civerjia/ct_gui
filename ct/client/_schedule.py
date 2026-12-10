@@ -18,6 +18,7 @@ import logging
 import threading
 
 from ._pulse_match import match_rows
+from ct.failures import note_failure  # noqa: E402
 
 SNAPSHOT_FRESH_WAIT_S = 4.0
 """scan_view waits this long for fresh board-monitor data before it decides
@@ -1398,7 +1399,8 @@ class ScheduleMixin:
                                                 "row": int(row), "action": int(action)})
                     raw = (r.get("response") or {}).get("raw") or []
                     code = raw[1] if len(raw) > 1 and raw[0] == 0 else None
-                except Exception:
+                except Exception as exc:
+                    note_failure("_shv_row: self._post", exc)
                     code = None
                 if code in (4, None) and time.monotonic() < deadline:
                     time.sleep(0.01)
@@ -1415,7 +1417,8 @@ class ScheduleMixin:
             try:
                 r = self._post("/api/cmd", {"controller": int(c), "command": "CH_GET_HOT"})
                 raw = (r.get("response") or {}).get("raw") or []
-            except Exception:
+            except Exception as exc:
+                note_failure("_hot_masks: self._post", exc)
                 continue
             if len(raw) >= 2 and raw[0] == 0 and len(raw) >= 2 + 2 * raw[1]:
                 n = raw[1]
@@ -1796,7 +1799,8 @@ class ScheduleMixin:
         def drain_events():
             try:
                 r = self.pulse_events_ma(ev["cursor"])
-            except Exception:
+            except Exception as exc:
+                note_failure("drain_events: self.pulse_events_ma", exc)
                 return
             if r.get("ok"):
                 take_events(r.get("events") or [])
@@ -1817,8 +1821,8 @@ class ScheduleMixin:
                     continue
                 try:
                     log_acc[c].extend(self.shv_pulse_log(c, start=len(log_acc[c]), max_pages=1) or [])
-                except Exception:
-                    pass
+                except Exception as exc:
+                    note_failure("drain_log_page: log_acc[c].extend", exc)
                 return
         settle_set = False
         stop_why = None
@@ -1907,7 +1911,8 @@ class ScheduleMixin:
                     "on": True,
                     "view": {"center": int(self._fid_of(fils[len(fils) // 2])),
                              "filaments": [int(self._fid_of(x)) for x in fils]}}) or {}).get("ok"))
-            except Exception:
+            except Exception as exc:
+                note_failure("scan_view: bool", exc)
                 push_on = False
 
             # ---- the run -------------------------------------------------------
@@ -1915,7 +1920,8 @@ class ScheduleMixin:
             if preheat_ahead == "auto":
                 try:
                     hist = (self.filament_perf() or {}).get("filaments") or {}
-                except Exception:
+                except Exception as exc:
+                    note_failure("scan_view: (self.filament_perf() or {}).get", exc)
                     hist = {}
             turn_times: list = []      # seconds per finished turn, this run
 
@@ -2356,8 +2362,8 @@ class ScheduleMixin:
                 if push_on:
                     try:
                         self._post("/api/live-push", {"firing": [int(self._fid_of(f))]})
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        note_failure("scan_view: self._post", exc)
                 row["armed_s"] = since()
                 turn_started(i)
                 if last_done_at is not None:
@@ -2450,13 +2456,13 @@ class ScheduleMixin:
                     try:
                         self._post("/api/cmd", {"controller": c, "command": "CH_ARRIVAL_SETTLE",
                                                 "settle_ms": 0})
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        note_failure("scan_view: self._post", exc)
             if push_on:
                 try:
                     self._post("/api/live-push", {"on": False})
-                except Exception:
-                    pass
+                except Exception as exc:
+                    note_failure("scan_view: self._post", exc)
             if stop_why and stop_why.endswith(self._GUARD_DETAIL_PENDING):
                 # Everything is safe by now; the guard's own report is due.
                 stop_why = (stop_why[: -len(self._GUARD_DETAIL_PENDING)]
@@ -2516,8 +2522,8 @@ class ScheduleMixin:
             finally:
                 try:
                     self.ready_disarm()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    note_failure("scan_view: self.ready_disarm", exc)
             events = ev["pool"]
             out["measured_events"] = len(events)
             notes = []
@@ -2631,8 +2637,8 @@ class ScheduleMixin:
                     for r in rows if r.get("raise_s") is not None]
             if recs:
                 self._post("/api/filament-perf", {"records": recs})
-        except Exception:
-            pass
+        except Exception as exc:
+            note_failure("scan_view: int", exc)
         return out
 
     def scan_plan(self, mode: str = "stationary", **geometry) -> dict:
@@ -3304,7 +3310,8 @@ class ScheduleMixin:
             try:
                 ev = [e for e in ((self._get("/api/safety") or {}).get("events") or [])
                       if str(e.get("kind", "")).startswith("hv_guard")]
-            except Exception:
+            except Exception as exc:
+                note_failure("_guard_last_action: str(e.get('kind', '')).startswith", exc)
                 ev = []
             if since is not None:
                 def at(e):
@@ -3626,7 +3633,8 @@ class ScheduleMixin:
         """
         try:
             st = self.status()
-        except Exception:
+        except Exception as exc:
+            note_failure("_envelope_companion: self.status", exc)
             return None
         master = st.get("master")
         if master is None or int(master) == int(controller):
@@ -3639,8 +3647,8 @@ class ScheduleMixin:
         # board no longer holds up the other (a fire used to pay for both).
         try:
             self._post("/api/disarm", {"controllers": [int(c) for c in controllers]})
-        except Exception:
-            pass    # best effort: a disarm that fails leaves an armed engine
+        except Exception as exc:
+            note_failure("_disarm_all: self._post", exc)   # best effort: a disarm that fails leaves an armed engine
                     # waiting for a trigger, which the next arm resets
 
     def _companion_check(self, companion: int, want: int) -> dict:
@@ -3995,7 +4003,8 @@ class ScheduleMixin:
         board position), or None if the filament has no board."""
         try:
             site = self.filament_to_board(int(filament))
-        except Exception:
+        except Exception as exc:
+            note_failure("_mosfet_bit: self.filament_to_board", exc)
             site = None
         if not site:
             return None
@@ -4005,7 +4014,8 @@ class ScheduleMixin:
     def _mosfet_site(self, filament) -> str:
         try:
             site = self.filament_to_board(int(filament))
-        except Exception:
+        except Exception as exc:
+            note_failure("_mosfet_site: self.filament_to_board", exc)
             site = None
         if not site:
             return ""
@@ -4202,7 +4212,8 @@ class ScheduleMixin:
                 time.sleep(0.3)
             try:
                 st = self.status() or {}
-            except Exception:
+            except Exception as exc:
+                note_failure("_stm32_offline_reason: self.status", exc)
                 continue
             master = st.get("master")
             rows = st.get("controllers") or {}
@@ -4392,8 +4403,8 @@ class ScheduleMixin:
         if shot.get("measuring"):
             try:
                 self.ready_disarm()
-            except Exception:
-                pass
+            except Exception as exc:
+                note_failure("shot_abort: self.ready_disarm", exc)
 
     def _fire_core(
         self,
@@ -4471,8 +4482,8 @@ class ScheduleMixin:
             if callable(after_fire):
                 try:
                     after_fire()
-                except Exception:
-                    pass      # its owner records its own outcome
+                except Exception as exc:
+                    note_failure("_after: after_fire", exc)   # its owner records its own outcome
 
         shot = self.shot_wait(shot, timeout_s)
         _after()

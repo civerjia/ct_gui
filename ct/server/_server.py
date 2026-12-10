@@ -134,6 +134,7 @@ from ._logfiles import *  # noqa: F401,F403,E402
 from ._mapping import *  # noqa: F401,F403,E402
 from ._monitor import *  # noqa: F401,F403,E402
 from ._safety import LAST_HOT, UPDATE_LOCK, UPDATE_STATUS  # noqa: E402
+from ct.failures import note_failure  # noqa: E402
 from ._schedule import *  # noqa: F401,F403,E402
 from ._reads import *  # noqa: F401,F403,E402
 from ._recording import *  # noqa: F401,F403,E402
@@ -390,7 +391,8 @@ def _cold_board_cause(fid: int) -> tuple[dict | None, str]:
         return None, ""
     try:
         rows, meta = monitor_board_rows(c0 + 1)
-    except Exception:
+    except Exception as exc:
+        note_failure("_cold_board_cause: monitor_board_rows", exc)
         return None, ""
     row = next((r for r in rows if r.get("channel") == ch and r.get("mux_port") == pos), None)
     if not row or not meta.get("fresh"):
@@ -587,7 +589,8 @@ def capture_i2c_evidence(cid: int, link, channels, why: str, reread_s: float = D
     second = i2c_stats_read(link, channels) if reread_s > 0 else {}
     try:
         health = read_board_health(link, list(channels)) or {}
-    except Exception:
+    except Exception as exc:
+        note_failure("capture_i2c_evidence: read_board_health", exc)
         health = {}
     rec = {"controller": cid, "why": why, "first": first, "second": second,
            "dark": {f"CH{c + 1}": (health.get(c) or {}).get("dark") for c in channels}}
@@ -630,7 +633,8 @@ def rp2350_reset_start(cid: int, by: str, restore: bool = True) -> dict:
                                       "turn HV off before resetting an RP2350"}
     try:
         st = shv_status_retry(link)
-    except Exception:
+    except Exception as exc:
+        note_failure("rp2350_reset_start: shv_status_retry", exc)
         st = None
     if st and st.get("state") in (1, 2):
         return {"ok": False, "error": f"Power {cid}: a schedule is armed or running -- disarm first"}
@@ -638,7 +642,8 @@ def rp2350_reset_start(cid: int, by: str, restore: bool = True) -> dict:
     # target (0x3A): LAST_IDLE_MA is empty after a backend restart.
     try:
         fw_cur = read_cached_currents_by_board(link, range(8))
-    except Exception:
+    except Exception as exc:
+        note_failure("rp2350_reset_start: read_cached_currents_by_board", exc)
         fw_cur = {}
     plan = {}
     for ch in range(8):
@@ -696,8 +701,8 @@ def _rp_reset_restore(cid: int, link, job: dict) -> None:
                     st = shv_status_retry(link)
                     if st is not None:
                         break
-            except Exception:
-                pass
+            except Exception as exc:
+                note_failure("_rp_reset_restore: shv_status_retry", exc)
             time.sleep(1.0)
         if st is None:
             job["phase"], job["error"] = "failed", f"the RP2350 did not answer within {RP_RESET_ANSWER_S:.0f} s"
@@ -787,7 +792,8 @@ def _board_monitor_tick(cid: int, link: "ControllerLink", now: float, prev: dict
     if not owns or (now - snap["status_at"]) >= MONITOR_RUN_STATUS_S:
         try:
             st = shv_status_retry(link)
-        except Exception:
+        except Exception as exc:
+            note_failure("_board_monitor_tick: shv_status_retry", exc)
             st = None
         if st is not None:
             snap["status"], snap["status_at"] = st, now
@@ -798,7 +804,8 @@ def _board_monitor_tick(cid: int, link: "ControllerLink", now: float, prev: dict
     if (now - snap.get("health_at", 0.0)) >= MONITOR_HEALTH_PERIOD_S and not held():
         try:
             health = read_board_health(link, _scan_channels())
-        except Exception:
+        except Exception as exc:
+            note_failure("_board_monitor_tick: read_board_health", exc)
             health = None
         if health is not None:
             snap["health"], snap["health_at"] = health, now
@@ -810,7 +817,8 @@ def _board_monitor_tick(cid: int, link: "ControllerLink", now: float, prev: dict
             read_at = time.monotonic()
             try:
                 cache = read_board_cache(link, _scan_channels())
-            except Exception:
+            except Exception as exc:
+                note_failure("_board_monitor_tick: read_board_cache", exc)
                 cache = None
             if cache is not None:
                 snap["boards"], snap["boards_at"], snap["source"] = cache, now, "cache(run)"
@@ -848,7 +856,8 @@ def _board_monitor_tick(cid: int, link: "ControllerLink", now: float, prev: dict
                     break
                 try:
                     r = _read_ina_one(link, ch, mux)
-                except Exception:
+                except Exception as exc:
+                    note_failure("_board_monitor_tick: _read_ina_one", exc)
                     r = None
                 if r is None:
                     continue
@@ -870,7 +879,8 @@ def _board_monitor_tick(cid: int, link: "ControllerLink", now: float, prev: dict
     if (now - snap["bitmaps_at"]) >= MONITOR_BITMAP_PERIOD_S and not held():
         try:
             bm = _read_bitmaps(link)
-        except Exception:
+        except Exception as exc:
+            note_failure("_board_monitor_tick: _read_bitmaps", exc)
             bm = None
         # Sticky per bit: a failed or invalid read keeps the last GOOD value for
         # MONITOR_BITMAP_HOLD_S, so one NAK on a noisy bus does not blink a dot.
@@ -1033,8 +1043,8 @@ def board_snapshot(link: "ControllerLink", controller: int, channels=DEFAULT_CHA
                     # could not be produced at all; also not a reading. Keep this
                     # in step with _cached_entry()'s mask.
                     boards[(ch, mux)]["current_mA_valid"] = not (v.get("mode", 0) & 0xC0)
-        except Exception:
-            pass
+        except Exception as exc:
+            note_failure("board_snapshot: read_cached_currents_by_board(link, _scan_channels()).items", exc)
     else:
         try:
             for (ch, mux), v in read_ina_by_board(link, _scan_channels()).items():
@@ -1042,8 +1052,8 @@ def board_snapshot(link: "ControllerLink", controller: int, channels=DEFAULT_CHA
                     boards[(ch, mux)].update(bus_mV=v["bus_mV"], current_mA=v["current_mA"],
                                              ina_present=v["present"], present=v["present"],
                                              current_mA_valid=True)
-        except Exception:
-            pass
+        except Exception as exc:
+            note_failure("board_snapshot: read_ina_by_board(link, _scan_channels()).items", exc)
     return [boards[(ch, mux)] for ch in range(8) for mux in range(8)]
 
 
@@ -1102,8 +1112,11 @@ def _single_read_is_trusted(link: "ControllerLink", controller: int) -> bool:
         return cached
     try:
         paged = read_cached_telemetry(link, controller)
-    except Exception:
-        return True                      # can't probe now; don't cache
+    except Exception as exc:
+        # Cannot probe now: the paged read (correct, slower) this time, and no
+        # verdict cached. Was "trusted" -- the guess this probe exists to avoid.
+        note_failure(f"0x3A single-read probe: paged read P{controller + 1}", exc)
+        return False
     probe = next((f for f, v in paged.items() if v.get("current_mA") is None), None)
     if probe is None:
         return True                      # nothing unreadable to probe with; don't cache
@@ -1114,8 +1127,9 @@ def _single_read_is_trusted(link: "ControllerLink", controller: int) -> bool:
                                        {"channel": ch, "mux_port": mux})
     try:
         resp = link.request(ft, payload, flags=flags, timeout=1.5)
-    except Exception:
-        return True                      # don't cache a failed probe
+    except Exception as exc:
+        note_failure(f"0x3A single-read probe: single read P{controller + 1}", exc)
+        return False                     # not proven trusted: paged read; nothing cached
     dec = resp.get("decoded") if isinstance(resp, dict) else None
     if not isinstance(dec, dict) or "mode" not in dec:
         return True
@@ -1149,7 +1163,8 @@ def read_cached_telemetry_one(link: "ControllerLink", controller: int, fil: int)
                                        {"channel": ch, "mux_port": mux})
     try:
         resp = link.request(ft, payload, flags=flags, timeout=1.5)
-    except Exception:
+    except Exception as exc:
+        note_failure("read_cached_telemetry_one: link.request", exc)
         return {}
     dec = resp.get("decoded") if isinstance(resp, dict) else None
     if not isinstance(dec, dict) or "mode" not in dec:
@@ -1199,8 +1214,9 @@ def set_scan_telemetry(link: "ControllerLink", controller: int, enable: bool) ->
     (mode 2, no I2C). Disable => telemetry_mode 0 stops the push."""
     try:
         used = set(MAPPING.channels_used(controller))
-    except Exception:
-        used = set(range(6))
+    except Exception as exc:
+        note_failure(f"live push: channels used P{controller + 1}", exc)
+        used = set(range(6))             # CH1-6, the rig's channel mask (CH7/8 never used)
     mask = [0xFF if c in used else 0 for c in range(8)]
     if enable:
         body = {"event_enable_bits": EVENT_TELEMETRY_ENABLE_BIT,
@@ -1212,8 +1228,10 @@ def set_scan_telemetry(link: "ControllerLink", controller: int, enable: bool) ->
     try:
         ft, flags, payload = build_command_payload("SET_EVENT_CONFIG", body)
         link.client.send_request(ft, payload, flags=flags, timeout=1.5)
-    except Exception:
-        pass
+    except Exception as exc:
+        # Not applied: the record of which controllers push must not claim it was.
+        note_failure(f"live push {'on' if enable else 'off'}: SET_EVENT_CONFIG P{controller + 1}", exc)
+        return
     global _PUSH_SAW_RUN
     if enable:
         _LIVE_PUSH.add(controller + 1)
@@ -1258,7 +1276,8 @@ def read_pushed_telemetry(link: "ControllerLink", controller: int) -> dict:
     board: dict[tuple, tuple] = {}
     try:
         events = link.client.events()
-    except Exception:
+    except Exception as exc:
+        note_failure("read_pushed_telemetry: link.client.events", exc)
         events = []
     for ev in events:
         if ev.get("type") != "EVENT_TELEMETRY":
@@ -2369,7 +2388,8 @@ def _idle_v_readings() -> dict:
     for cid in list(CONTROLLERS):
         try:
             rows, meta = monitor_board_rows(cid)
-        except Exception:
+        except Exception as exc:
+            note_failure("_idle_v_readings: monitor_board_rows", exc)
             continue
         if not meta.get("fresh"):
             continue
@@ -2664,7 +2684,8 @@ def _why_not_applied(fid: int, rows_by_cid: dict) -> str:
     if cid not in rows_by_cid:
         try:
             rows_by_cid[cid] = {(r["channel"], r["mux_port"]): r for r in monitor_board_rows(cid)[0]}
-        except Exception:
+        except Exception as exc:
+            note_failure("_why_not_applied: monitor_board_rows", exc)
             rows_by_cid[cid] = {}
     r = rows_by_cid[cid].get((ch, pos))
     if not r or not r.get("present_valid"):
@@ -2947,14 +2968,14 @@ def _run_scan_sim(host: str, count: int, interval_ms: float, controller: int) ->
                 if _SIM_STATE["stop"]:
                     try:
                         sync_post_burst_stop(host, timeout=1.5)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        note_failure("_run_scan_sim: sync_post_burst_stop", exc)
                     break
             st = {}
             try:
                 st = sync_get_burst_status(host, timeout=1.5)
-            except Exception:
-                pass
+            except Exception as exc:
+                note_failure("_run_scan_sim: sync_get_burst_status", exc)
             with _SIM_LOCK:
                 _SIM_STATE["fired"] = int(st.get("fired", _SIM_STATE.get("fired", 0)))
             if not st.get("running", False):
@@ -3344,8 +3365,8 @@ def prep_filaments(link: "ControllerLink", controller: int, state: int,
             bulk = read_cached_telemetry(link, controller) or {}
             arrivals = {int(k): (v or {}).get("arrival") for k, v in bulk.items()}
             arrivals_known = bool(bulk)
-        except Exception:
-            pass
+        except Exception as exc:
+            note_failure("prep_filaments: read_cached_telemetry", exc)
         allowed = []
         for f in fils:
             ent = bulk.get(int(f)) or bulk.get(str(f)) or {}
@@ -4208,7 +4229,8 @@ def grid_sweep_once() -> list[dict]:
             if st and st.get("state") in (1, 2):
                 continue
             got = _hv_bytes(link)
-        except Exception:
+        except Exception as exc:
+            note_failure("grid_sweep_once: shv_status_retry", exc)
             continue                    # unreadable now: the next sweep tries again
         if got is None:
             continue
@@ -4597,7 +4619,8 @@ def _hv_guard_read() -> dict | None:
     host = link.host
     try:
         r = shared_read(("stm32-ads1115", host), SHARED_TTL_STM32_S, lambda: stm32_ads1115(host))
-    except Exception:
+    except Exception as exc:
+        note_failure("_hv_guard_read: shared_read", exc)
         return None
     series_from_ads(r)
     if not isinstance(r, dict) or not r.get("ok") or r.get("emiss_i_ma") is None:
@@ -4613,7 +4636,8 @@ def _hv_guard_read_fresh() -> dict | None:
         return None
     try:
         r = stm32_ads1115(link.host)
-    except Exception:
+    except Exception as exc:
+        note_failure("_hv_guard_read_fresh: stm32_ads1115", exc)
         return None
     if not isinstance(r, dict) or not r.get("ok") or r.get("emiss_i_ma") is None:
         return None
@@ -4635,7 +4659,8 @@ def _hv_guard_stm32_flags() -> dict | None:
     host = link.host
     try:
         r = shared_read(("stm32-hv-status", host), SHARED_TTL_STM32_S, lambda: stm32_hv_status(host))
-    except Exception:
+    except Exception as exc:
+        note_failure("_hv_guard_stm32_flags: shared_read", exc)
         return None
     if isinstance(r, dict) and r.get("ok") and not (r.get("flags", 0) & STM32_FLAG_HV_GUARD):
         _HVG_RAILS.update(emission=bool(r.get("emission_on")), focus=bool(r.get("focus_on")))
@@ -4654,7 +4679,8 @@ def _hv_rails_known_off() -> bool | None:
     host = link.host
     try:
         r = shared_read(("stm32-hv-status", host), SHARED_TTL_STM32_S, lambda: stm32_hv_status(host))
-    except Exception:
+    except Exception as exc:
+        note_failure("_hv_rails_known_off: shared_read", exc)
         return None
     if not (isinstance(r, dict) and r.get("ok")) or "emission_on" not in r or "focus_on" not in r:
         return None
@@ -4677,7 +4703,8 @@ def _hv_guard_strays() -> dict:
             continue
         try:
             got = _hv_bytes(link)
-        except Exception:
+        except Exception as exc:
+            note_failure("_hv_guard_strays: _hv_bytes", exc)
             got = None
         if got is None:
             continue
@@ -4742,7 +4769,8 @@ def _hv_guard_wait_rail(host: str, pre_v: float | None) -> float | None:
     while time.monotonic() - t0 < HV_GUARD_RAIL_BACK_S:
         try:
             r = stm32_ads1115(host)
-        except Exception:
+        except Exception as exc:
+            note_failure("_hv_guard_wait_rail: stm32_ads1115", exc)
             r = None
         v = (r or {}).get("emiss_v")
         if isinstance(v, (int, float)) and abs(v) >= HV_GUARD_RAIL_BACK_FRAC * abs(pre_v):
@@ -4952,7 +4980,8 @@ def _hv_guard_after_stm32_trip_(now: float) -> dict:
     for ch in ("emission", "focus"):
         try:
             off[ch] = bool((stm32_hv_enable_set(host, ch, False) if host else {}).get("ok"))
-        except Exception:
+        except Exception as exc:
+            note_failure("_hv_guard_after_stm32_trip_: bool", exc)
             off[ch] = False
     try:
         stop = _hv_guard_stop_hot(now)
@@ -5277,8 +5306,10 @@ def _spellman_trip_sigma_load() -> float:
         v = float(json.loads(SPELLMAN_GUARD_STATE_PATH.read_text(encoding="utf-8")).get("spellman_trip_sigma"))
         if SW.TRIP_SIGMA_RANGE[0] <= v <= SW.TRIP_SIGMA_RANGE[1]:
             return v
-    except Exception:
-        pass
+    except FileNotFoundError:
+        pass                              # never set from the GUI: the default
+    except Exception as exc:
+        note_failure(f"Spellman trip sigma: {SPELLMAN_GUARD_STATE_PATH.name} unreadable, default used", exc)
     return float(os.environ.get("CT_SPELLMAN_TRIP_SIGMA", SW.TRIP_SIGMA_DEFAULT))
 
 
@@ -5948,7 +5979,8 @@ def _power_lines(readings):
             if key not in fids:
                 try:
                     fids[key] = MAPPING.filament_for_board(cid - 1, ch, mux)
-                except Exception:
+                except Exception as exc:
+                    note_failure("_power_lines: MAPPING.filament_for_board", exc)
                     fids[key] = None
             yield (f"{t:.3f},{cid},{ch},{mux},{blank(fids[key])},{'' if ps == _PR_NONE_PS else ps},"
                    f"{'' if ma == _PR_NONE_MA else ma},{'' if mv == _PR_NONE_U16 else mv},"
@@ -6192,8 +6224,10 @@ def _vacuum_limit_load() -> float:
         v = float(json.loads(VACUUM_STATE_PATH.read_text(encoding="utf-8")).get("limit_torr"))
         if VACUUM_LIMIT_RANGE[0] <= v <= VACUUM_LIMIT_RANGE[1]:
             return v
-    except Exception:
-        pass
+    except FileNotFoundError:
+        pass                              # never set from the GUI: the default
+    except Exception as exc:
+        note_failure(f"vacuum limit: {VACUUM_STATE_PATH.name} unreadable, default used", exc)
     return VACUUM_LIMIT_DEFAULT_TORR
 
 
@@ -6825,12 +6859,22 @@ def vacuum_sleep_all(now: float) -> tuple[list, dict]:
     too. Over the vacuum limit nothing is heated, IDLE included (the user,
     2026-11-11: "超过气压后自动停止加热进入sleep"). Timed ACTIVEs are dropped
     first so the deadline loop does not bring them back to IDLE."""
-    fids = []
+    fids, whole = [], []
     for cid in sorted(CONTROLLERS):
         try:
             fids += [int(f) for f in MAPPING.filaments(cid - 1)]
-        except Exception:
-            continue
+        except Exception as exc:
+            # Its filaments are not known: SLEEP the whole controller below
+            # rather than leave it heated over the vacuum limit (it was skipped).
+            note_failure(f"vacuum SLEEP: filament list P{cid}", exc)
+            whole.append(cid)
+    for cid in whole:
+        link = CONTROLLERS.get(cid)
+        if link and link.client.connected:
+            try:
+                prep_filaments(link, cid - 1, POWER_STATE_SLEEP, None)
+            except Exception as exc:
+                note_failure(f"vacuum SLEEP: whole controller P{cid}", exc)
     with _SAFETY_LOCK:
         for f in fids:
             ACTIVE_DEADLINES.pop(f, None)
@@ -6856,7 +6900,8 @@ def _vacuum_trip(p: float | None, now: float, missing_s: float | None = None) ->
     for ch in ("emission", "focus"):
         try:
             off[ch] = bool((stm32_hv_enable_set(link.host, ch, False) if link and link.host else {}).get("ok"))
-        except Exception:
+        except Exception as exc:
+            note_failure("_vacuum_trip: bool", exc)
             off[ch] = False
     vacuum_latch_set(p, missing_s)
     to_sleep, info = vacuum_sleep_all(now)
@@ -7382,7 +7427,8 @@ def hv_grid_set(link: "ControllerLink", controller: int, filaments,
         try:
             st = shv_status_retry(link)
             pio_busy = bool(st) and st.get("state") == 2
-        except Exception:
+        except Exception as exc:
+            note_failure("hv_grid_set: shv_status_retry", exc)
             pio_busy = True          # can't establish it's safe -> assume it isn't
         if not pio_busy:
             try:
@@ -7390,7 +7436,8 @@ def hv_grid_set(link: "ControllerLink", controller: int, filaments,
                 araw = again.get("raw") if isinstance(again, dict) else None
                 if araw and len(araw) >= 9 and araw[0] == 0x00:
                     fb2 = list(araw[1:9])
-            except Exception:
+            except Exception as exc:
+                note_failure("hv_grid_set: link.request", exc)
                 fb2 = None
         for f in suspect:
             _, ch, pos, _ = filament_to_board(f)
@@ -7489,7 +7536,8 @@ def set_ocp_threshold_batch(link: "ControllerLink", controller: int, filaments,
         try:
             resp = link.client.send_request(ft, payload, flags=flags, timeout=2.0)
             (applied if _status_ok(resp) else failed).append(f)
-        except Exception:
+        except Exception as exc:
+            note_failure("set_ocp_threshold_batch: link.client.send_request", exc)
             failed.append(f)
     return {"controller": controller, "ok": not failed and not unslotted,
             "applied": applied, "failed": failed, "touched": touched,
@@ -7757,8 +7805,8 @@ class CtHandler(BaseHTTPRequestHandler):
                     # Scripts asking for a live INA voltage (read_filament_voltage).
                     try:
                         rows.update(read_telemetry(link, cid - 1))
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        note_failure("do_GET: rows.update", exc)
                     continue
                 board_rows, meta = monitor_board_rows(cid)
                 if not meta["fresh"]:
@@ -7872,7 +7920,8 @@ class CtHandler(BaseHTTPRequestHandler):
                 for _ in range(5):
                     try:
                         now = {(b["channel"], b["mux_port"]) for b in board_snapshot(link, cid - 1) if b.get("present")}
-                    except Exception:
+                    except Exception as exc:
+                        note_failure("do_GET: board_snapshot", exc)
                         now = set()
                     pres |= now
                     if pres and now == prev:
@@ -8291,8 +8340,8 @@ class CtHandler(BaseHTTPRequestHandler):
                     continue
                 try:
                     out.update(read_cached_telemetry(link, cid - 1))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    note_failure("do_GET: out.update", exc)
             self._json({"ok": True, "filaments": out})
         elif path == "/api/logs":
             # Log files on THIS (the backend's) machine -- see list_log_files().
@@ -8530,8 +8579,8 @@ class CtHandler(BaseHTTPRequestHandler):
                     try:
                         info = fetch_bridge_info(host)
                         busy = bool(info and info.get("tcp_client_busy"))
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        note_failure("_do_post: fetch_bridge_info", exc)
                     err = ("bridge slot already owned by another client — disconnect it first"
                            if busy else "bridge accepted then closed the connection")
                     return self._json({"ok": False, "error": err, "status": link.status()}, HTTPStatus.OK)
@@ -9259,8 +9308,8 @@ class CtHandler(BaseHTTPRequestHandler):
                             if ent and "arrival" in ent:
                                 arr, arr_known = ent.get("arrival"), True
                                 cur_ma, tgt_ma = ent.get("current_mA"), ent.get("target_mA")
-                        except Exception:
-                            pass   # unreadable -> fall back to the state-only check
+                        except Exception as exc:
+                            note_failure("_do_post: read_cached_telemetry_one(_lk, _c0, filament).get", exc)   # unreadable -> fall back to the state-only check
                     why = ladder_blocks_active(filament, arr, arr_known, cur_ma, tgt_ma)
                     if why:
                         # Every refusal carries the board's measured voltage and
@@ -10086,6 +10135,7 @@ class CtHandler(BaseHTTPRequestHandler):
                         found[f"schedule_{cid}"] = {"error": str(exc)}
                 # Energised filaments: always reported, only stopped on request.
                 hot: list[int] = []
+                unreadable: dict[str, str] = {}
                 for cid, link in CONTROLLERS.items():
                     if not link.client.connected:
                         continue
@@ -10093,10 +10143,14 @@ class CtHandler(BaseHTTPRequestHandler):
                         for fil, ent in (read_cached_telemetry(link, cid - 1) or {}).items():
                             if (ent or {}).get("present"):
                                 hot.append(int(fil))
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        # Unread is not "nothing energised": it was reported as
+                        # an empty list, and a STOP request then stopped nothing.
+                        note_failure(f"emergency stop: energised filaments P{cid}", exc)
+                        unreadable[str(cid)] = f"{type(exc).__name__}: {exc}"
                 found["energised_filaments"] = sorted(hot)
-                if hot and bool(body.get("stop_heating")):
+                found["energised_unreadable"] = unreadable or None
+                if (hot or unreadable) and bool(body.get("stop_heating")):
                     # A failed emergency STOP must never be silent: this is the
                     # call someone makes BECAUSE something is already wrong, and
                     # reporting the filaments it found while hiding that it could
@@ -10786,8 +10840,8 @@ def _do_restart(keep: dict, server) -> None:
     os.environ["CT_RESTARTED_FROM"] = str(os.getpid())
     try:
         server.server_close()
-    except Exception:
-        pass
+    except Exception as exc:
+        note_failure("_do_restart: server.server_close", exc)
     # Before letting go of the bridges: nothing in THIS process may take them
     # back (on Windows it stays alive, waiting for the new one). The lock waits
     # out an auto-connect scan already in flight.
@@ -10798,8 +10852,8 @@ def _do_restart(keep: dict, server) -> None:
     for link in CONTROLLERS.values():
         try:
             link.disconnect()
-        except Exception:
-            pass
+        except Exception as exc:
+            note_failure("_do_restart: link.disconnect", exc)
     log.warning("=== backend restarting (in place, same window) ===")
     print(f"[ct] backend restarting in this window (pid {os.getpid()}) ...", flush=True)
     logging.shutdown()
@@ -10990,8 +11044,8 @@ def idle_voltage_learn(fids=None) -> dict:
                 for ff, ent in (read_cached_telemetry(link, cid - 1) or {}).items():
                     if ent.get("cc_mode") == 1 and ent.get("target_mA"):
                         fw_target[int(ff)] = int(ent["target_mA"])
-            except Exception:
-                pass
+            except Exception as exc:
+                note_failure("idle_voltage_learn: (read_cached_telemetry(link, cid - 1) or {}).items", exc)
     for f in sorted(want if want is not None else samples):
         with _SAFETY_LOCK:
             st = (LAST_POWER_STATE.get(f) or (None, 0))[0]
@@ -11303,7 +11357,8 @@ def scan_bridges() -> list[dict]:
         seen.add(ident)
         try:
             stm = bool(fetch_stm32_status(host, timeout=1.0).get("ever_seen"))
-        except Exception:
+        except Exception as exc:
+            note_failure("scan_bridges: bool", exc)
             stm = False
         rows.append({"host": host, "name": bridge.get("name"), "has_stm32": stm,
                      "busy": bool(bridge.get("tcp_client_busy"))})
@@ -11748,7 +11803,10 @@ def _backend_already_running(port: int) -> str | None:
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/version", timeout=1.5) as r:
             v = json.loads(r.read().decode("utf-8", "replace"))
-    except Exception:
+    except OSError:
+        return None                       # refused / timed out: nothing there (the normal case)
+    except Exception as exc:
+        note_failure("start-up: is a backend already on this port", exc)
         return None
     return f"version {v.get('commit') or 'unknown'}" if isinstance(v, dict) and v.get("ok") else None
 

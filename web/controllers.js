@@ -9,6 +9,7 @@
  */
 
 import { state } from './state.js';
+import { noteFailure } from './failures.js';
 
 const api = async (path, opts) => (await fetch(path, opts)).json();
 const post = (path, body) => api(path, {
@@ -231,7 +232,7 @@ export function initControllers() {
 
   async function doRefresh() {
     let st;
-    try { st = await api('/api/status'); } catch { return; }
+    try { st = await api('/api/status'); } catch (e) { noteFailure('controllers: doRefresh', e); return; }
     if (st.master) master = st.master;
     // Somebody else on the shared API is holding the write lease — say so, so a
     // refused write reads as "the bench is busy", not as a broken GUI.
@@ -248,7 +249,7 @@ export function initControllers() {
     // pre-swap host back into the cards (and the duplicate rule would then wipe
     // the other bridge's IP). Read it again.
     if (await autoArrangeByStm32(st)) {
-      try { st = await api('/api/status'); } catch { return; }
+      try { st = await api('/api/status'); } catch (e) { noteFailure('controllers: doRefresh', e); return; }
       if (st.master) master = st.master;
     }
     for (const card of cards) {

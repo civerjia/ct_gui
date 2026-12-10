@@ -12,6 +12,7 @@
 import { getJ } from './net.js';
 import { CT } from './ct/constants.js';
 import { state as ctState } from './state.js';
+import { noteFailure } from './failures.js';
 
 /** Filaments on the ring (CT.N_FILAMENTS, ct/constants.js -- the GUI's one copy). unit: filaments. */
 export const N = CT.N_FILAMENTS;
@@ -176,7 +177,7 @@ function renderGrid() {
 
 export function initNumbering() {
   const host = el('numbersCard'); if (!host) return;
-  try { const v = localStorage.getItem(VIEW_KEY); if (VIEWS[v]) view = v; } catch { /* convenience only */ }
+  try { const v = localStorage.getItem(VIEW_KEY); if (VIEWS[v]) view = v; } catch (e) { noteFailure('numbering: initNumbering', e); /* convenience only */ }
   host.innerHTML = `
     <p class="hint compact-hint">Type in any box; the other two follow. Lists and ranges work. Nothing here commands hardware.</p>
     <div class="num-fields">${Object.entries(FIELDS).map(([k, [name, ph, tip]]) =>
@@ -192,7 +193,7 @@ export function initNumbering() {
   el('numView').addEventListener('click', (e) => {
     const b = e.target.closest('[data-v]'); if (!b) return;
     view = b.dataset.v;
-    try { localStorage.setItem(VIEW_KEY, view); } catch { /* convenience only */ }
+    try { localStorage.setItem(VIEW_KEY, view); } catch (e) { noteFailure('numbering: initNumbering', e); /* convenience only */ }
     el('numView').querySelectorAll('.seg-btn').forEach((x) => x.classList.toggle('active', x === b));
     renderGrid();
   });

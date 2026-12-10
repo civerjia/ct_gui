@@ -23,6 +23,7 @@ import socket
 import threading
 from typing import Any
 from urllib.parse import urlencode, urlsplit
+from ct.failures import note_failure  # noqa: E402
 
 
 class RequestException(OSError):
@@ -90,8 +91,8 @@ class Session:
         if c is not None:
             try:
                 c.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                note_failure("_drop: c.close", exc)
 
     def request(self, method: str, url: str, json: Any = None, timeout=None,
                 headers: dict | None = None, params: dict | None = None) -> Response:
@@ -161,8 +162,8 @@ class Session:
         for c in list(getattr(self._tls, "conns", {}).values()):
             try:
                 c.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                note_failure("close: c.close", exc)
         self._tls.conns = {}
 
 

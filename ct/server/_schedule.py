@@ -345,4 +345,5 @@ __all__ = [
     "stm32_mams_cut",
     "CH_I2C_SCAN",
     "shutil",
+    "note_failure",
 ]

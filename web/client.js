@@ -1,3 +1,4 @@
+import { noteFailure } from './failures.js';
 /*
  * Client identity + the cooperative write lease.
  *
@@ -24,10 +25,10 @@ const RENEW_MS = 10_000;
 // whole GUI from loading -- fall back to an id for this page load only.
 function makeId() {
   let id = null;
-  try { id = sessionStorage.getItem('ctgui.clientId'); } catch { /* blocked */ }
+  try { id = sessionStorage.getItem('ctgui.clientId'); } catch (e) { noteFailure('client: makeId', e); /* blocked */ }
   if (!id) {
     id = 'gui-' + Math.random().toString(16).slice(2, 8);
-    try { sessionStorage.setItem('ctgui.clientId', id); } catch { /* blocked */ }
+    try { sessionStorage.setItem('ctgui.clientId', id); } catch (e) { noteFailure('client: makeId', e); /* blocked */ }
   }
   return id;
 }
@@ -86,14 +87,14 @@ export const lock = {
    * reports that itself, which is better than silently doing nothing.
    */
   async hold(note, fn) {
-    const got = await post({ action: 'acquire', note, ttl: LEASE_TTL_S }).catch(() => null);
+    const got = await post({ action: 'acquire', note, ttl: LEASE_TTL_S }).catch((e) => { noteFailure('client: lease acquire', e); return null; });
     const mine = !!(got && got.ok);
     const timer = mine ? setInterval(() => post({ action: 'renew', note, ttl: LEASE_TTL_S }), RENEW_MS) : null;
     try {
       return await fn(mine, got && got.lock);
     } finally {
       if (timer) clearInterval(timer);
-      if (mine) await post({ action: 'release' }).catch(() => {});
+      if (mine) await post({ action: 'release' }).catch((e) => noteFailure('client: lease release', e));
     }
   },
 };

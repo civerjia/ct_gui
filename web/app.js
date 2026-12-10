@@ -37,6 +37,7 @@ import { $, setMsg, clampNumberInputs } from './dom.js';
 import { postJ as postJSON } from './net.js';
 // aliased: this file's own `state` (below) is unrelated CT-geometry sim state
 import { state as ctState } from './state.js';
+import { noteFailure } from './failures.js';
 
 const setStatus = (msg) => setMsg('statusBar', msg);
 let HALF = (CT.COVERAGE - 1) / 2; // window half-width (# active = 2·HALF+1)
@@ -815,7 +816,7 @@ function stopLiveTelemetry() {
 async function pollTelemetry() {
   if (viewMode !== 'live') return;
   let data;
-  try { data = await (await fetch('/api/telemetry')).json(); } catch { return; }
+  try { data = await (await fetch('/api/telemetry')).json(); } catch (e) { noteFailure('app: pollTelemetry', e); return; }
   const tele = data.telemetry || [];
   // heartbeat: the newest board reading's own age (firmware cache), not this poll's
   const ages = tele.filter((t) => t.present && Number.isFinite(t.age_ms)).map((t) => t.age_ms);
@@ -981,8 +982,8 @@ async function popupRefresh(i) {
   try {
     const hw = filamentToHw(i);
     const [t, h] = await Promise.all([
-      fetch('/api/telemetry').then((r) => r.json()).catch(() => null),
-      hw ? fetch(`/api/hv-snapshot?controller=${hw.controller}`).then((r) => r.json()).catch(() => null) : null,
+      fetch('/api/telemetry').then((r) => r.json()).catch((e) => { noteFailure('app: telemetry poll', e); return null; }),
+      hw ? fetch(`/api/hv-snapshot?controller=${hw.controller}`).then((r) => r.json()).catch((e) => { noteFailure('app: hv snapshot poll', e); return null; }) : null,
     ]);
     if (heatTarget !== i) return;  // popup moved on while this was in flight
     const row = t && (t.telemetry || []).find((x) => x.index === fidOfRing(i));
@@ -1157,7 +1158,7 @@ function attachPlotDrag(cv) {
       if (geo.hudToggleAt(e.clientX - rect.left, e.clientY - rect.top)) {
         const on = !geo.opts.hudCollapsed;
         geo.setHudCollapsed(on);
-        try { localStorage.setItem(HUD_FOLD_KEY, on ? '1' : '0'); } catch { /* private window */ }
+        try { localStorage.setItem(HUD_FOLD_KEY, on ? '1' : '0'); } catch (e) { noteFailure('app: at', e); /* private window */ }
         e.preventDefault();
         return;                                          // a fold click, not a drag
       }
@@ -1237,7 +1238,7 @@ async function detectPresent() {
 let backendDeadOk = false;
 async function syncBackendDead() {
   let j;
-  try { j = await (await fetch('/api/dead-fids')).json(); } catch { return; }
+  try { j = await (await fetch('/api/dead-fids')).json(); } catch (e) { noteFailure('app: syncBackendDead', e); return; }
   if (!j || !j.ok || !j.dead) return;
   backendDeadOk = true;
   let changed = false;
@@ -1266,7 +1267,7 @@ let updateRunning = null;   // commit the backend runs, to spot the restarted on
 let lastUpdateProblem = null;   // shown in the status bar once per new failure
 async function pollUpdateStatus() {
   let j;
-  try { j = await (await fetch('/api/version')).json(); } catch { return; }
+  try { j = await (await fetch('/api/version')).json(); } catch (e) { noteFailure('app: pollUpdateStatus', e); return; }
   const u = (j && j.update) || {};
   updateRunning = j && j.commit;
   const b = $('updateBadge');
@@ -1312,7 +1313,7 @@ async function applyUpdate() {
     try {
       const v = await (await fetch('/api/version', { cache: 'no-store' })).json();
       if (sawDown || (v && v.commit && v.commit !== updateFrom)) { location.reload(); return; }
-    } catch { sawDown = true; }
+    } catch (e) { noteFailure('app: applyUpdate', e); sawDown = true; }
   }
   b.disabled = false; setStatus('Backend did not come back within 3 min — check its window/log.');
 }
@@ -1475,13 +1476,13 @@ function saveFilSettings() {
 }
 function loadFilSettings(quiet) {
   let data;
-  try { data = JSON.parse(localStorage.getItem(FIL_STORE) || 'null'); } catch { data = null; }
+  try { data = JSON.parse(localStorage.getItem(FIL_STORE) || 'null'); } catch (e) { noteFailure('app: loadFilSettings', e); data = null; }
   if (!data) { if (!quiet) $('schStatus').textContent = 'No saved settings on host.'; return false; }
   data.forEach((d, i) => { if (filaments[i]) Object.assign(filaments[i], d); });
   if (rigDefaults) {
     // Saved before the default changed: move the values that WERE the default.
     let saved = null;
-    try { saved = localStorage.getItem(FIL_STORE_DEFAULT); } catch { /* storage off */ }
+    try { saved = localStorage.getItem(FIL_STORE_DEFAULT); } catch (e) { noteFailure('app: loadFilSettings', e); /* storage off */ }
     const was = saved != null ? [Number(saved)] : (rigDefaults.retired_idle_ma || []);
     const now = rigDefaults.idle_ma;
     let moved = 0;
@@ -1489,7 +1490,7 @@ function loadFilSettings(quiet) {
       const ma = f.idleA == null ? null : Math.round(f.idleA * 1000);
       if (ma == null || (ma !== now && was.includes(ma))) { f.idleA = now / 1000; moved++; }
     }
-    try { localStorage.setItem(FIL_STORE_DEFAULT, String(now)); } catch { /* storage off */ }
+    try { localStorage.setItem(FIL_STORE_DEFAULT, String(now)); } catch (e) { noteFailure('app: loadFilSettings', e); /* storage off */ }
     if (moved && !quiet) $('schStatus').textContent = `Loaded; ${moved} filament(s) moved to the IDLE default ${now} mA.`;
   }
   refreshFilList(); rebuildSchedule();
@@ -1647,7 +1648,7 @@ async function hwDownload() {
       const parts = Object.entries(p.controllers || {})
         .map(([k, s]) => `P${k} ${s.phase} ${s.done}/${s.total}`);
       if (parts.length) hwMsg(`Downloading… ${parts.join(' · ')}`);
-    } catch { /* keep the bar alive */ }
+    } catch (e) { noteFailure('app: hwDownload', e); /* keep the bar alive */ }
   }, 400);
   try {
     // ~108 frames per controller must land back-to-back — hold the write lease
@@ -1808,7 +1809,7 @@ async function hwSimulateScan() {
       const t = c.status && c.status.totalPulsesTarget;
       if (t) count = Math.max(count, t);
     }
-  } catch { /* fall through to the plan-derived count */ }
+  } catch (e) { noteFailure('app: hwSimulateScan', e); /* fall through to the plan-derived count */ }
   if (!count) count = triggers;
   if (!count) { hwMsg('No schedule to simulate — build & download one first.'); return; }
   // The scheduled filament set + a nominal active target, so the run recorder can
@@ -1923,7 +1924,7 @@ function _runMonitorTick() {
 
 async function pollRunStatus() {
   let data;
-  try { data = await (await fetch('/api/run-status')).json(); } catch { return; }
+  try { data = await (await fetch('/api/run-status')).json(); } catch (e) { noteFailure('app: pollRunStatus', e); return; }
   const ctrls = data.controllers || {};
   let cursor = null, anyRunning = false, fault = null, statePieces = [], firingFil = null;
   let anyArmed = false, anyComplete = false, anyDead = false;
@@ -2024,7 +2025,7 @@ async function pollRunStatus() {
   const runEnded = (anyComplete || fault) && !anyRunning && !anyArmed;
   if (runEnded) {
     fetch('/api/sync/simulate-stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-      .catch(() => {});
+      .catch((e) => noteFailure('app: run status follow-up', e));
   }
   // Stop polling on clean Complete; for Fault keep the monitor alive so the badge
   // stays updated but poll at the slow rate (no interp).
@@ -2061,10 +2062,10 @@ async function showRunReport() {
         faultLines.push(`${label}: ${slots.length ? `${slots.length} faulted slot(s): ${slots.slice(0, 12).join(',')}${slots.length > 12 ? '…' : ''}` : 'no faulted slots'}${extra}`);
       }
       if (faultLines.length) hwMsg(`Fault report — ${faultLines.join(' · ')}`);
-    } catch { /* non-fatal */ }
+    } catch (e) { noteFailure('app: showRunReport', e); /* non-fatal */ }
   }
   let d;
-  try { d = await (await fetch('/api/run-report')).json(); } catch { return; }
+  try { d = await (await fetch('/api/run-report')).json(); } catch (e) { noteFailure('app: showRunReport', e); return; }
   const rep = d && d.report;
   if (!rep || !rep.n_active) return;
   const miss = rep.missing || [];
@@ -2325,7 +2326,7 @@ async function rpReset(cid) {
   for (let i = 0; i < 90; i++) {
     await new Promise((r) => setTimeout(r, 2000));
     let s;
-    try { s = await (await fetch('/api/rp2350-reset')).json(); } catch { continue; }
+    try { s = await (await fetch('/api/rp2350-reset')).json(); } catch (e) { noteFailure('app: rpReset', e); continue; }
     const job = (s.jobs || {})[String(cid)];
     if (!job) continue;
     const last = (job.log || []).slice(-1)[0] || '';
@@ -2343,7 +2344,7 @@ async function rpReset(cid) {
 
 function init() {
   geo = new CTGeometry($('ctCanvas'));
-  try { if (localStorage.getItem(HUD_FOLD_KEY) === '1') geo.opts.hudCollapsed = true; } catch { /* private window */ }
+  try { if (localStorage.getItem(HUD_FOLD_KEY) === '1') geo.opts.hudCollapsed = true; } catch (e) { noteFailure('app: init', e); /* private window */ }
   // One panel failing to set up must not leave the rest of the GUI (and the
   // ring, drawn by sync() at the end of init) dead.
   for (const [name, fn] of [['controllers', initControllers], ['power', initPower],
@@ -2359,7 +2360,7 @@ function init() {
     onRowClick: (row) => { stopPlay(); gotoSeq(row.seq, false); },
   });
   gantt = new ScheduleGantt($('schGantt'));
-  ctState.redrawGantt = () => { try { gantt._resize(); drawGantt(); } catch (e) {} };
+  ctState.redrawGantt = () => { try { gantt._resize(); drawGantt(); } catch (e) { noteFailure('app: redraw gantt', e); } };
   document.querySelectorAll('#schViewSeg .seg-btn').forEach((b) =>
     b.addEventListener('click', () => setScheduleView(b.dataset.view)));
   $('filSaveBtn').addEventListener('click', saveFilSettings);
@@ -2622,7 +2623,7 @@ function init() {
       const active = Object.values(d.controllers || {}).some(
         (c) => c.status && [1, 2, 4].includes(c.status.state));  // Armed/Running/Fault
       if (active && !runMonitorTimer) { setViewMode('live'); startRunMonitor(); }
-    } catch { /* not connected yet — the next arm/sim starts the monitor */ }
+    } catch (e) { noteFailure('app: onPowerW', e); /* not connected yet — the next arm/sim starts the monitor */ }
   }, 2500);
 }
 

@@ -70,6 +70,7 @@ from ct.paths import WEB_DIR as STATIC_DIR  # noqa: E402
 from ._common import *  # noqa: F401,F403
 from ._wire import *  # noqa: F401,F403
 from ._link import *  # noqa: F401,F403
+from ct.failures import note_failure  # noqa: E402
 
 
 BACKEND_VERSION: dict = {"commit": None, "dirty": False}
@@ -191,7 +192,8 @@ def tca_vg_channel(link: "ControllerLink", ch: int) -> int | None:
     register of the 2nd chip). Slow I2C; for disagreements only. None = failed."""
     try:
         resp = link.client.send_request(CH_READ_TCA9554, bytes([ch]), timeout=2.0)
-    except Exception:
+    except Exception as exc:
+        note_failure("tca_vg_channel: link.client.send_request", exc)
         return None
     raw = resp.get("raw") or []
     if resp.get("status_code") != 0x00 or len(raw) < 22 or not raw[2 + 5 + 4]:
@@ -207,7 +209,8 @@ def fitted_mask(controller: int, ch: int) -> int:
     try:
         return sum(1 << pos for pos in range(8)
                    if srv.MAPPING.filament_for_board(int(controller) - 1, ch, pos) is not None)
-    except Exception:
+    except Exception as exc:
+        note_failure("fitted_mask: sum", exc)
         return 0
 
 
@@ -218,7 +221,8 @@ def vg_mask(controller: int, ch: int) -> int:
     srv = sys.modules.get("ct.server._server")
     try:
         ign = srv.vg_ignored_mask(int(controller), ch)
-    except Exception:
+    except Exception as exc:
+        note_failure("vg_mask: srv.vg_ignored_mask", exc)
         ign = 0
     return fitted_mask(controller, ch) & ~ign & 0xFF
 
@@ -234,7 +238,8 @@ def used_channel_mask(controller: int) -> int:
     srv = sys.modules.get("ct.server._server")
     try:
         m = int(srv.MAPPING.channel_mask(int(controller) - 1)) & 0xFF if srv else 0
-    except Exception:
+    except Exception as exc:
+        note_failure("used_channel_mask: int", exc)
         m = 0
     return m or 0xFF
 
@@ -552,8 +557,8 @@ def note_power_state(fids, state: int, args=None, idle_v: bool = False) -> None:
     if IDLE_VOLT_NOW != before and IDLE_V_HOOK[0]:
         try:
             IDLE_V_HOOK[0]()
-        except Exception:
-            pass
+        except Exception as exc:
+            note_failure("note_power_state: IDLE_V_HOOK[0]", exc)
     # Every power-state COMMAND funnels through here, which makes it the one
     # place the dead-man timer has to be renewed from. Reads do not reach it.
     safety_touch_filaments(fids, now)
@@ -756,4 +761,5 @@ __all__ = [
     "stm32_mams_cut",
     "CH_I2C_SCAN",
     "shutil",
+    "note_failure",
 ]

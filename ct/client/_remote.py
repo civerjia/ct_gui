@@ -43,6 +43,7 @@ from ct import _http as requests  # noqa: N812
 from ct.remote_codec import decode, encode
 
 from . import _base
+from ct.failures import note_failure  # noqa: E402
 
 PING_S = 3.0
 _MY_VERSION: dict = {}
@@ -55,7 +56,8 @@ def _my_version() -> dict:
         try:
             from ct import update
             _MY_VERSION.update(update.version())
-        except Exception:
+        except Exception as exc:
+            note_failure("_my_version: _MY_VERSION.update", exc)
             _MY_VERSION["tree"] = None
     return dict(_MY_VERSION)
 
@@ -151,7 +153,8 @@ class RemoteCTClient:
             print(f"[ct remote] backend at {base} not reachable ({type(exc).__name__}); "
                   "the session opens at the first call", file=sys.stderr, flush=True)
             return cls(base, a["client_id"], init, None, local_cls)
-        except Exception:
+        except Exception as exc:
+            note_failure("open: requests.post", exc)
             return None
         _warn_stale(a["client_id"], j)
         p = cls(base, a["client_id"], init, sid, local_cls)
@@ -201,8 +204,10 @@ class RemoteCTClient:
         try:
             requests.post(base + "/api/remote/close", json={"sid": sid},
                           headers={"X-CT-Client": client_id}, timeout=5)
-        except Exception:
-            pass
+        except OSError:
+            pass   # best effort at exit: the backend may already be gone; its session times out
+        except Exception as exc:
+            note_failure("remote session close", exc)
 
     @staticmethod
     def _rp_pinger(ref, base: str, client_id: str, stop: threading.Event) -> None:
@@ -218,8 +223,8 @@ class RemoteCTClient:
                 continue
             try:
                 http.post(base + "/api/remote/ping", json={"sid": sid}, timeout=5)
-            except Exception:
-                pass
+            except Exception as exc:
+                note_failure("_rp_pinger: http.post", exc)
 
     def _rp_reopen(self) -> None:
         """A new session for this proxy (the old one is gone: backend restart
@@ -279,8 +284,8 @@ class RemoteCTClient:
                 requests.post(self.base + "/api/remote/cancel",
                               json={"sid": payload["sid"], "ptid": ptid},
                               headers={"X-CT-Client": self.client_id}, timeout=5)
-            except Exception:
-                pass
+            except Exception as exc:
+                note_failure("_rp_send: requests.post", exc)
             raise
         except requests.exceptions.RequestException as exc:
             raise _base.CTConnectionError(f"backend unreachable at {self.base}: {exc}") from exc

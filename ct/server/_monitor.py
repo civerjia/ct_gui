@@ -69,6 +69,7 @@ from ct.paths import WEB_DIR as STATIC_DIR  # noqa: E402
 
 from ._common import *  # noqa: F401,F403
 from typing import TYPE_CHECKING
+from ct.failures import note_failure  # noqa: E402
 
 if TYPE_CHECKING:   # editors only: the annotations below name it
     from ._link import ControllerLink
@@ -173,7 +174,8 @@ def _pushed_boards(link: "ControllerLink") -> dict:
     board: dict[tuple, dict] = {}
     try:
         events = link.client.events()
-    except Exception:
+    except Exception as exc:
+        note_failure("_pushed_boards: link.client.events", exc)
         events = []
     for ev in events:
         if ev.get("type") != "EVENT_TELEMETRY":
@@ -363,4 +365,5 @@ __all__ = [
     "stm32_mams_cut",
     "CH_I2C_SCAN",
     "shutil",
+    "note_failure",
 ]

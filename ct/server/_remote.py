@@ -29,6 +29,7 @@ import uuid
 from typing import Any
 
 from ct.remote_codec import decode, encode
+from ct.failures import note_failure  # noqa: E402
 
 log = logging.getLogger("ct_gui")
 
@@ -103,7 +104,8 @@ def _backend_version() -> dict:
     try:
         from ._safety import BACKEND_VERSION
         return dict(BACKEND_VERSION)
-    except Exception:
+    except Exception as exc:
+        note_failure("_backend_version: dict", exc)
         return {}
 
 
@@ -114,7 +116,8 @@ def _github_latest() -> str | None:
         from ._safety import UPDATE_LOCK, UPDATE_STATUS
         with UPDATE_LOCK:
             st = dict(UPDATE_STATUS)
-    except Exception:
+    except Exception as exc:
+        note_failure("_github_latest: dict", exc)
         return None
     return st.get("latest") if st.get("ok") else None
 
@@ -439,8 +442,8 @@ def _teardown(s: _Session, reason: str) -> None:
         if callable(stop):
             try:
                 stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                note_failure("_teardown: stop", exc)
             s.ct._keepalive_stop = None
     log.info("remote session %s (%s) closed: %s, %d call(s)", s.sid[:8], s.client_id,
              reason, s.calls)

@@ -70,6 +70,7 @@ from ct.paths import WEB_DIR as STATIC_DIR  # noqa: E402
 from ._common import *  # noqa: F401,F403
 from ._wire import *  # noqa: F401,F403
 from ._schedule import *  # noqa: F401,F403
+from ct.failures import note_failure  # noqa: E402
 
 
 def read_channel_mask(link: "ControllerLink"):
@@ -79,7 +80,8 @@ def read_channel_mask(link: "ControllerLink"):
         if resp.get("status_code") != 0x00:
             return None
         return (resp.get("decoded") or {}).get("mask")
-    except Exception:
+    except Exception as exc:
+        note_failure("read_channel_mask: link.client.send_request", exc)
         return None
 
 
@@ -454,4 +456,5 @@ __all__ = [
     "_trigger_delay_load",
     "_trigger_delay_save",
     "shutil",
+    "note_failure",
 ]

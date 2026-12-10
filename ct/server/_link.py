@@ -70,6 +70,7 @@ from ct.paths import WEB_DIR as STATIC_DIR  # noqa: E402
 
 from ._common import *  # noqa: F401,F403
 from ._wire import *  # noqa: F401,F403
+from ct.failures import note_failure  # noqa: E402
 
 
 def _pipeline_reliable(link, reqs, window=8, timeout=2.5, retries=2, on_progress=None):
@@ -219,7 +220,8 @@ class ControllerLink:
         try:
             info = fetch_bridge_info(host)
             self.bridge_name = info.get("ap_ssid") if info else None
-        except Exception:
+        except Exception as exc:
+            note_failure("_read_identity: fetch_bridge_info", exc)
             self.bridge_name = None
 
     def disconnect(self) -> None:
@@ -338,8 +340,8 @@ class ControllerLink:
                     self.client.send_request(PING_TYPE, PING_PAYLOAD, timeout=0.6)
                     self.rp_last = time.time()
                     self.rp_rtt_ms = (time.monotonic() - t0) * 1000.0
-                except Exception:
-                    pass
+                except Exception as exc:
+                    note_failure("_poll: self.client.send_request", exc)
                 # A link that is "connected" but carries nothing: the TCP socket
                 # to the bridge is open, yet no frame of any kind (PING answer,
                 # command answer, pushed telemetry) has come back for
@@ -359,8 +361,8 @@ class ControllerLink:
                                     self.name, self.host, silent)
                     try:
                         self.client.disconnect()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        note_failure("_poll: self.client.disconnect", exc)
                     continue
             host = self.host
             if host:
@@ -654,4 +656,5 @@ __all__ = [
     "stm32_mams_cut",
     "CH_I2C_SCAN",
     "shutil",
+    "note_failure",
 ]

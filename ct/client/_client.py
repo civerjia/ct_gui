@@ -186,6 +186,7 @@ from ._measure import MeasureMixin
 from ._emission import EmissionMixin
 from ._diagnostics import DiagnosticsMixin
 from ._decode import DecodeMixin
+from ct.failures import note_failure  # noqa: E402
 
 
 
@@ -362,7 +363,8 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         self._version_checked = True
         try:
             theirs = self._s.get(self.base + "/api/version", timeout=2.0).json()
-        except Exception:
+        except Exception as exc:
+            note_failure("_check_backend_version: self._s.get(self.base + '/api/version', timeout=2.0).json", exc)
             return          # unreachable or an old backend without /api/version
         mine = ct_update.version()
         # By CONTENT (tree hash), not commit: the published repo's commits are
@@ -602,7 +604,8 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         while time.time() < deadline:
             try:
                 st = self._get("/api/status", timeout=3.0)
-            except Exception:
+            except Exception as exc:
+                note_failure("restart_backend: self._get", exc)
                 st = {}
             ctrls = st.get("controllers") or {}
             if st.get("ok") is not False and ctrls and all(
@@ -1189,7 +1192,8 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         if filaments:
             try:
                 fids = [int(self._fid_of(f)) for f in filaments]
-            except Exception:
+            except Exception as exc:
+                note_failure("_start_keepalive: int", exc)
                 fids = None
 
         def _run():
@@ -1199,8 +1203,8 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
                     body["filaments"] = fids
                 try:
                     self._post("/api/safety", body, timeout=3.0)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    note_failure("_run: self._post", exc)
         t = threading.Thread(target=_run, name="ct_keepalive", daemon=True)
         t.start()
 

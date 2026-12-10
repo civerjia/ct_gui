@@ -10,6 +10,7 @@
 
 import { state } from './state.js';
 import { reloadNumbers } from './numbering.js';
+import { noteFailure } from './failures.js';
 
 const mapApi = async (path, opts) => (await fetch(path, opts)).json();
 const mapPost = (body) => mapApi('/api/mapping', {
@@ -97,5 +98,5 @@ export async function initMapping() {
   try {
     const j = await mapApi('/api/mapping');
     if (j && j.mapping) ingestMapping(j.mapping);
-  } catch { /* leave default grid */ }
+  } catch (e) { noteFailure('mapping: initMapping', e); /* leave default grid */ }
 }

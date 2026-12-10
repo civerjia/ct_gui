@@ -17,6 +17,7 @@
 import { $ } from './dom.js';
 import { postJ } from './net.js';
 import { beat } from './liveness.js';
+import { noteFailure } from './failures.js';
 
 const KEEP_S = 3600;
 const RANGE_S = 24 * 3600, MIN_SPAN_S = 20;
@@ -122,7 +123,7 @@ export function initTrends() {
       const n = Math.round(plotW() * (b - a) / windowS);
       const r = await (await fetch(`/api/series?from=${a.toFixed(1)}&to=${b.toFixed(1)}&buckets=${Math.max(50, n)}`)).json();
       if (r.ok) { rng = r; rngAt = Date.now(); }
-    } catch { /* keep the last; the next draw asks again */ }
+    } catch (e) { noteFailure('trends: fetchRange', e); /* keep the last; the next draw asks again */ }
     rngBusy = false;
     if (rngWant) { const w = rngWant; rngWant = null; if (needRange(...w)) fetchRange(...w); }
     draw();
@@ -156,7 +157,7 @@ export function initTrends() {
         const a = data[key];
         beat(stream, a.length ? (r.now - a[a.length - 1][0]) * 1000 : null);
       }
-    } catch { /* keep the last data; try again next tick */ }
+    } catch (e) { noteFailure('trends: fetchNew', e); /* keep the last data; try again next tick */ }
   }
 
   function draw() {

@@ -11,6 +11,7 @@ _base.__all__) or, for CTClient itself, is bound in by _client.py.
 """
 from ._base import *  # noqa: F401,F403
 from ct import power_state  # noqa: E402
+from ct.failures import note_failure  # noqa: E402
 
 
 
@@ -510,8 +511,8 @@ class EmissionMixin:
                            "error": f"exception: {type(exc).__name__}: {exc}"}
                     try:
                         self.stop_one(int(f))
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        note_failure("emission_calibration: self.stop_one", exc)
                 out["results"][int(f)] = row
                 if callable(progress):
                     progress(int(f), row["points"], row)
@@ -687,7 +688,8 @@ class EmissionMixin:
             while not stop.wait(period):
                 try:
                     ev = self.pulse_events_ma(state["cursor"])
-                except Exception:
+                except Exception as exc:
+                    note_failure("_run: self.pulse_events_ma", exc)
                     continue
                 if ev.get("ok") and ev.get("events"):
                     got.extend(ev["events"])

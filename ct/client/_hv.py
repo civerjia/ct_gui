@@ -14,6 +14,7 @@ _base.__all__) or, for CTClient itself, is bound in by _client.py.
 from ._base import *  # noqa: F401,F403
 
 from ct import hw_scale
+from ct.failures import note_failure  # noqa: E402
 
 
 
@@ -398,7 +399,8 @@ class HvMixin:
         it cannot be read."""
         try:
             r = self._get("/api/stm32/ds3502?ch=ei")
-        except Exception:
+        except Exception as exc:
+            note_failure("read_emission_i_limit: self._get", exc)
             return None
         w = r.get("wiper") if r.get("ok") else None
         if not isinstance(w, (int, float)) or isinstance(w, bool) or not 0 <= w <= hw_scale.DS3502_WIPER_MAX:

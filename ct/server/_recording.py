@@ -71,6 +71,7 @@ from ._common import *  # noqa: F401,F403
 
 
 # The STM32 pulse detector is ONE physical ADC shared by two independent GUI
+from ct.failures import note_failure  # noqa: E402
 # controls with their own arm/disarm buttons: the Per-pulse "Stream" button
 # (/api/adc/pulse-arm|disarm) and "Record measurement" (MeasurementRecorder,
 # below). Each used to arm/disarm it directly -- so starting Record while
@@ -139,7 +140,8 @@ def _detector_is_converting(host: str) -> bool:
             return False
         s1 = st.get("samples_seen")
         return s1 is not None and s1 > s0
-    except Exception:
+    except Exception as exc:
+        note_failure("_detector_is_converting: adc_pulse_diag", exc)
         return False
 
 
@@ -290,8 +292,8 @@ class MeasurementRecorder:
             try:
                 dd = detector_disarm(host, "record")
                 still_armed_for = dd.get("still_armed_for", [])
-            except Exception:
-                pass
+            except Exception as exc:
+                note_failure("stop: detector_disarm", exc)
             self._pulse_stop.set()
             if self._pulse_thread is not None:
                 self._pulse_thread.join(timeout=2.0)
@@ -430,8 +432,8 @@ def _write_run_report(report: dict | None) -> None:
                          f"{r['peak_mA']:>7}  {r['last_mA']:>7}  {r['aim_mA']:>6}  "
                          f"{'OK' if r['confirmed'] else 'MISS !!'}")
         (d / f"run_{ts}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    except Exception:
-        pass
+    except Exception as exc:
+        note_failure("_write_run_report: d.mkdir", exc)
 
 
 def do_scan() -> list[dict[str, Any]]:
@@ -507,4 +509,5 @@ __all__ = [
     "stm32_mams_cut",
     "CH_I2C_SCAN",
     "shutil",
+    "note_failure",
 ]

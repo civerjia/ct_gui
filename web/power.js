@@ -13,6 +13,7 @@ import { postJ, sleep } from './net.js';
 import { state } from './state.js';
 import { beat } from './liveness.js';
 import { filamentToBoard, ringOfFid, userOfFid, onNumbers } from './numbering.js';
+import { noteFailure } from './failures.js';
 
 let pwTarget = 1;                       // selected controller (1 or 2) — boards/HV-grid
 // The STM32 (HV monitor/setpoints + ADC waveform/pulses) lives only on the MASTER
@@ -652,7 +653,7 @@ async function refreshBoards() {
   // (firmware 0x3D cache, no I2C, nothing sent while a run owns the board).
   // It already holds bitmap bits across a failed read, so this replaces the
   // cache wholesale -- no merging here, and no second request type.
-  try { j = await (await fetch(`/api/board-snapshot?controller=${target}`)).json(); } catch { return; }
+  try { j = await (await fetch(`/api/board-snapshot?controller=${target}`)).json(); } catch (e) { noteFailure('power: refreshBoards', e); return; }
   // Drop the response if a newer refresh started or the user switched controllers
   // mid-flight — otherwise stale (e.g. Power 1) data lands after the switch to Power 2.
   if (gen !== boardGen || target !== pwTarget) return;
@@ -1094,7 +1095,7 @@ let hvForcePending = 0;
 async function refreshHv(force) {
   if (!boardTargetConnected() || (!hvMonitorOn && !force)) { return; }
   if (!force && hvForcePending > 0) { return; }   // optimistic write in flight — skip
-  let j; try { j = await (await fetch(`/api/hv-snapshot?controller=${pwTarget}`)).json(); } catch { return; }
+  let j; try { j = await (await fetch(`/api/hv-snapshot?controller=${pwTarget}`)).json(); } catch (e) { noteFailure('power: refreshHv', e); return; }
   if (j.ok) { hvDesired = j.desired; hvFeedback = j.feedback; renderHvGrid(); }
 }
 function hvForceChecked() { const el = $p('hvForce'); return !!(el && el.checked); }
@@ -1472,7 +1473,7 @@ function wireHv() {
   let adsAutoOn = false;
   const adsLoop = async () => {
     if (!adsAutoOn) return;
-    try { await tick(); } catch { /* keep polling */ }
+    try { await tick(); } catch (e) { noteFailure('power: adsLoop', e); /* keep polling */ }
     if (adsAutoOn) adsTimer = setTimeout(adsLoop, state.scheduleRunning ? ADS_AUTO_RUN_MS : ADS_AUTO_MS);
   };
   const adsAutoApply = (on) => {
@@ -1794,7 +1795,7 @@ async function adsRead() {
     const warn = [j.ads1115_alert && 'ADS alert', j.amc3301_diag && 'AMC diag'].filter(Boolean).join(' · ');
     const s = $p('adsStatus'); if (s) { s.textContent = warn ? '⚠ ' + warn : 'ok'; s.className = 'summary' + (warn ? ' bad' : ''); }
   } catch (e) {
-    blankAds('monitor read error — link down?', 'bad');   // surface it; don't silently keep stale values
+    noteFailure('power: ADS monitor read', e); blankAds('monitor read error — link down?', 'bad');   // surface it; don't silently keep stale values
   } finally { adsBusy = false; }
 }
 
@@ -1857,7 +1858,7 @@ async function readHvStatus(syncButtons) {
   try {
     let j;
     try { j = await (await fetch(`/api/stm32/hv-status?controller=${masterId()}`)).json(); }
-    catch { blank(); return; }
+    catch (e) { noteFailure('power: blank', e); blank(); return; }
     const em = hvFix(j.ok ? j.emission_on : null), fo = hvFix(j.ok ? j.focus_on : null);
     setHvPin('hvEmStatus', em); setHvPin('hvFocStatus', fo);
     if (syncButtons) { setHvEnBtn('hvEnEm', 'Emission', em); setHvEnBtn('hvEnFoc', 'Focus', fo); }
@@ -2153,7 +2154,7 @@ function renderPulses() {
 }
 async function pulseTick() {
   if (!masterConnected()) { $p('pulseSummary').textContent = `master (Power ${masterId()}) not connected`; return; }
-  let j; try { j = await (await fetch(`/api/pulse-events-ma?since=${pulseSince}`)).json(); } catch { return; }
+  let j; try { j = await (await fetch(`/api/pulse-events-ma?since=${pulseSince}`)).json(); } catch (e) { noteFailure('power: pulseTick', e); return; }
   if (j && j.ok === false) { $p('pulseSummary').textContent = `pulse read failed — ${j.error || j.message || ''}`; return; }
   if (j.ok) {
     // Top-level (not per event). Absent → null, i.e. "this firmware doesn't
@@ -2278,7 +2279,7 @@ function wireShot() {
   // The mapping and the filament order arrive after start-up and can change:
   // recompute the label (local only, no request) instead of keeping the first one.
   setInterval(shotSite, 2000);
-  fetch('/api/defaults').then((r) => r.json()).then((d) => { if (d && d.idle_ma != null && !$p('shotIdle').value) $p('shotIdle').value = d.idle_ma; }).catch(() => {});
+  fetch('/api/defaults').then((r) => r.json()).then((d) => { if (d && d.idle_ma != null && !$p('shotIdle').value) $p('shotIdle').value = d.idle_ma; }).catch((e) => noteFailure('power: /api/defaults for the shot panel', e));
   $p('shotFire').onclick = async () => {
     const fid = +$p('shotFil').value, mode = $p('shotMode').value, heat = +$p('shotHeat').value;
     const idle = $p('shotIdle').value === '' ? null : +$p('shotIdle').value;
@@ -2296,7 +2297,7 @@ function wireShot() {
     $p('shotFire').disabled = true; $p('shotBody').innerHTML = '';
     clearInterval(shotTimer);
     shotTimer = setInterval(async () => {
-      let st; try { st = await (await fetch('/api/shot')).json(); } catch { return; }
+      let st; try { st = await (await fetch('/api/shot')).json(); } catch (e) { noteFailure('power: wireShot', e); return; }
       $p('shotStatus').textContent = shotSummary(st);
       if (!st.running) { clearInterval(shotTimer); shotTimer = null; $p('shotFire').disabled = false; renderShot(st.result); }
     }, 700);
@@ -2339,7 +2340,7 @@ function wireEmission() {
     try {
       const j = await (await fetch(`/api/pulse-events?controller=${masterId()}&since=2000000000`)).json();
       if (j && j.last_id != null) pulseSince = j.last_id;
-    } catch { /* keep current cursor */ }
+    } catch (e) { noteFailure('power: wireEmission', e); /* keep current cursor */ }
     renderPulses();
   };
   $p('pulseSlider').addEventListener('input', () => {
@@ -2390,7 +2391,7 @@ function wireEmission() {
         clearInterval(shvSimTimer); shvSimTimer = null;
         shvSimSetRunning(false);
       }
-    }).catch(() => {});
+    }).catch((e) => noteFailure('power: shot panel follow-up', e));
   }
   $p('shvSimStart').onclick = async () => {
     // Auto-fill count from table rows if the field hasn't been edited.
@@ -2454,7 +2455,7 @@ function wireEmission() {
 
 async function syncRefresh() {
   if (!boardTargetConnected()) { $p('syncLines').textContent = 'lines: not connected'; return; }
-  let d; try { d = await (await fetch(`/api/sync/status?controller=${pwTarget}`)).json(); } catch { return; }
+  let d; try { d = await (await fetch(`/api/sync/status?controller=${pwTarget}`)).json(); } catch (e) { noteFailure('power: syncRefresh', e); return; }
   const L = d.lines || d;
   $p('syncLines').textContent = d.ok === false ? `lines: ${d.error || '?'}`
     : `SyncOut ${L.sync_out} · SyncIn ${L.sync_in} · ReadyOut ${L.ready_out} · ReadyIn ${L.ready_in} · out ${d.sync_out_edge}/${d.sync_out_width_us}µs · ext ${d.ext_trig_edge}`;
@@ -2570,12 +2571,12 @@ function wireSupplyMonitor() {
       tick();
     };
   });
-  const loop = async () => { try { await tick(); } catch { /* keep polling */ } setTimeout(loop, 1000); };
+  const loop = async () => { try { await tick(); } catch (e) { noteFailure('power: loop', e); /* keep polling */ } setTimeout(loop, 1000); };
   loop();
 }
 
 const getSafety = async () => {
-  try { return await (await fetch('/api/safety')).json(); } catch { return null; }
+  try { return await (await fetch('/api/safety')).json(); } catch (e) { noteFailure('power: getSafety', e); return null; }
 };
 
 export function initPower() {
@@ -2621,7 +2622,7 @@ async function selectController(n, btn) {
     await readHvStatus(true);
     await readTpsRegs(true);
     await readStartupOcp();
-  } catch { /* keep last */ } finally { pollBusy = false; }
+  } catch (e) { noteFailure('power: selectController', e); /* keep last */ } finally { pollBusy = false; }
 }
 
 let pollBusy = false;
@@ -2666,7 +2667,7 @@ async function pollPower() {
     const phase = pollTick++ % POLL_PHASES;
     await refreshBoards();                     // backend monitor snapshot: no link traffic of its own
     if (phase === 2) await refreshHv();        // HV grid on its own tick (bits change on action, not continuously)
-  } catch { /* keep last */ } finally { pollBusy = false; }
+  } catch (e) { noteFailure('power: pollPower', e); /* keep last */ } finally { pollBusy = false; }
 }
 
 function updateTargetStatus() {

@@ -62,6 +62,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
+from ct.failures import note_failure  # noqa: E402
 
 REPO_DIR = Path(__file__).resolve().parents[1]   # the repository root (this file is ct/update.py)
 GITHUB_REPO = os.environ.get("CT_UPDATE_REPO", "civerjia/ct_gui")
@@ -278,7 +279,8 @@ def _ssl_context() -> ssl.SSLContext | None:
             if ders:
                 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)   # CERT_REQUIRED + check_hostname
                 ctx.load_verify_locations(cadata=b"".join(ders))
-        except Exception:
+        except Exception as exc:
+            note_failure("_ssl_context: ssl.enum_certificates", exc)
             ctx = None
     _SSL_CTX.append(ctx)
     return ctx

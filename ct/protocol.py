@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from html import unescape
 from queue import Empty, Queue
 from typing import Any
+from ct.failures import note_failure  # noqa: E402
 
 
 RP2350_SOF0 = 0xA5
@@ -448,14 +449,14 @@ class TcpProtocolClient:
         sock = self._socket
         self._socket = None
         if sock is not None:
-            with suppress(Exception):
+            with suppress(OSError):           # already closed / never connected
                 sock.shutdown(socket.SHUT_RDWR)
-            with suppress(Exception):
+            with suppress(OSError):
                 sock.close()
         self._pending.clear()
         thread = self._reader_thread
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
-            with suppress(Exception):
+            with suppress(RuntimeError):      # join() raises only that
                 thread.join(timeout=0.2)
         self._reader_thread = None
         self._host = None
@@ -660,7 +661,7 @@ class TcpProtocolClient:
                 self._transport_error = str(exc)
                 self._running = False
                 if self._socket is sock:
-                    with suppress(Exception):
+                    with suppress(OSError):   # the connection is already broken
                         sock.close()
                     self._socket = None
                 self._pending.clear()
@@ -670,7 +671,7 @@ class TcpProtocolClient:
                 self._transport_error = "bridge closed the connection"
                 self._running = False
                 if self._socket is sock:
-                    with suppress(Exception):
+                    with suppress(OSError):   # the connection is already broken
                         sock.close()
                     self._socket = None
                 self._pending.clear()
@@ -1906,8 +1907,8 @@ def _stm32_get_json(host: str, path: str, timeout: float = ADC_DEFAULT_HTTP_TIME
         detail = ""
         try:
             detail = exc.read().decode("utf-8", "replace").strip()
-        except Exception:
-            pass
+        except Exception as exc:
+            note_failure("_stm32_get_json: exc.read().decode('utf-8', 'replace').strip", exc)
         return {"ok": False, "status": exc.code,
                 "error": f"HTTP {exc.code}: {detail}" if detail else str(exc)}
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError,
@@ -2344,7 +2345,7 @@ class AdcUdpListener:
                 sock.settimeout(0.4)
             except OSError as exc:
                 if self._record_fp is not None:
-                    with suppress(Exception):
+                    with suppress(OSError):   # recording file: closing it can only fail with I/O
                         self._record_fp.close()
                     self._record_fp = None
                 return {"ok": False, "error": str(exc)}
@@ -2395,7 +2396,7 @@ class AdcUdpListener:
             self._thread.join(timeout=1.0)
             self._thread = None
         if self._record_fp is not None:   # rx thread has joined → safe to close
-            with suppress(Exception):
+            with suppress(OSError):           # recording file: I/O only
                 self._record_fp.flush()
                 self._record_fp.close()
             self._record_fp = None

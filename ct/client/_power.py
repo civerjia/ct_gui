@@ -15,6 +15,7 @@ _base.__all__) or, for CTClient itself, is bound in by _client.py.
 """
 from ._base import *  # noqa: F401,F403
 import re
+from ct.failures import note_failure  # noqa: E402
 
 
 
@@ -901,7 +902,8 @@ class PowerMixin:
                 return {}
             fid = int(self._fid_of(filament))
             return next((r for r in (b.get("boards") or []) if r.get("fid") == fid), {})
-        except Exception:
+        except Exception as exc:
+            note_failure("_board_output: self.filament_to_board", exc)
             return {}
 
     def _not_arrived(self, filament: int, peak: float, r: dict) -> dict:
@@ -1577,7 +1579,8 @@ class PowerMixin:
     def _connected_controllers(self) -> list[int]:
         try:
             st = self.status()
-        except Exception:
+        except Exception as exc:
+            note_failure("_connected_controllers: self.status", exc)
             return []
         return sorted(int(c) for c, row in (st.get("controllers") or {}).items()
                       if row.get("connected"))

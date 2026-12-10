@@ -1,3 +1,4 @@
+import { noteFailure } from './failures.js';
 /*
  * Sticky inputs — every field remembers the last value the user typed/picked.
  *
@@ -31,13 +32,13 @@ const restored = new WeakSet();
 
 function load() {
   try { store = JSON.parse(localStorage.getItem(STORE_KEY) || '{}') || {}; }
-  catch { store = {}; }
+  catch (e) { noteFailure('sticky: load', e); store = {}; }
 }
 
 function flush() {
   saveTimer = null;
   try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); }
-  catch { /* private mode / quota — sticky values are a convenience, never fatal */ }
+  catch (e) { noteFailure('sticky: flush', e); /* private mode / quota — sticky values are a convenience, never fatal */ }
 }
 
 function scheduleFlush() {
