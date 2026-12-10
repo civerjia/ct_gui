@@ -36,7 +36,7 @@ ct = CTClient(host="192.168.50.112", port=8770,
   (`ct.record_path` is today's file). This is the only place results computed
   here — `emission_ma`, pulse events, verdicts — are kept after the script
   exits; `backend.log` records only what was commanded. `record_dir` moves it,
-  `record=False` turns it off. See "Logs" in [README.md](../../README.md).
+  `record=False` turns it off. See "Logs" in [GUI_REFERENCE.md](../GUI_REFERENCE.md#logs).
 - `keepalive`: renew the backend's dead-man watchdog while this client has
   something energised — see `safety()`.
 
