@@ -29,6 +29,15 @@ export function setMsg(id, text, opts) {
 // setpoints, timeouts, sweep params, ...) would let through a value no
 // caller ever validates. Idempotent (safe to call again after a re-render)
 // via a data-clamped marker, since some cards re-render their own inputs.
+// Size a canvas to w x h CSS pixels drawn at device-pixel ratio dpr (the
+// backing store is w*dpr x h*dpr so lines stay sharp on HiDPI screens).
+export function sizeCanvas(canvas, w, h, dpr) {
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  canvas.style.width = w + 'px';
+  canvas.style.height = h + 'px';
+}
+
 export function clampNumberInputs(root) {
   if (!root) return;
   root.querySelectorAll('input[type="number"]').forEach((inp) => {

@@ -13,6 +13,7 @@ import { reloadNumbers, N, SLOTS_PER_CONTROLLER } from './numbering.js';
 import { noteFailure } from './failures.js';
 import { DEFAULT_GROUP_SIZE } from './shared_constants.js';
 import { DECIMAL_RADIX } from './ct/constants.js';
+import { $ } from './dom.js';
 
 
 
@@ -26,7 +27,7 @@ let mapGroupSize = DEFAULT_GROUP_SIZE;
 let mapRows = {};                            // last server slot/ch/pos detail per filament
 
 function renderMapGrid() {
-  const grid = document.getElementById('mapGrid'); if (!grid) return;
+  const grid = $('mapGrid'); if (!grid) return;
   grid.innerHTML = '';
   for (let f = 0; f < N; f++) {
     const c = mapAssign[f];
@@ -49,9 +50,9 @@ function updateMapCounts() {
   const p1 = mapAssign.filter((c) => c === 0).length;
   const p2 = mapAssign.filter((c) => c === 1).length;
   const none = mapAssign.filter((c) => c == null).length;
-  const el = document.getElementById('mapCounts');
+  const el = $('mapCounts');
   if (el) el.textContent = `P1 ${p1} · P2 ${p2}${none ? ' · ' + none + ' unassigned' : ''}`;
-  const st = document.getElementById('mapStatus');
+  const st = $('mapStatus');
   if (st && !st.dataset.busy) {
     const over = [p1 > SLOTS_PER_CONTROLLER ? 'P1>64' : '', p2 > SLOTS_PER_CONTROLLER ? 'P2>64' : ''].filter(Boolean);
     st.textContent = over.length ? `⚠ ${over.join(' ')} — exceeds 64 power slots; extra filaments can't fire.` : '';
@@ -62,7 +63,7 @@ function updateMapCounts() {
 function ingestMapping(meta) {
   if (!meta) return;
   mapGroupSize = meta.group_size || mapGroupSize;
-  const g = document.getElementById('mapGroup'); if (g) g.value = mapGroupSize;
+  const g = $('mapGroup'); if (g) g.value = mapGroupSize;
   mapAssign = new Array(N).fill(null);
   mapRows = {};
   (meta.filaments || []).forEach((r) => {
@@ -74,9 +75,9 @@ function ingestMapping(meta) {
 }
 
 export async function initMapping() {
-  const altBtn = document.getElementById('mapAltBtn');
-  const applyBtn = document.getElementById('mapApplyBtn');
-  const groupInp = document.getElementById('mapGroup');
+  const altBtn = $('mapAltBtn');
+  const applyBtn = $('mapApplyBtn');
+  const groupInp = $('mapGroup');
   if (altBtn) altBtn.addEventListener('click', () => {
     const g = Math.max(1, Math.min(N, parseInt(groupInp.value, DECIMAL_RADIX) || DEFAULT_GROUP_SIZE));
     mapGroupSize = g;
@@ -84,7 +85,7 @@ export async function initMapping() {
     mapRows = {}; renderMapGrid(); updateMapCounts();
   });
   if (applyBtn) applyBtn.addEventListener('click', async () => {
-    const st = document.getElementById('mapStatus');
+    const st = $('mapStatus');
     if (st) { st.dataset.busy = '1'; st.className = 'summary'; st.textContent = 'Applying + uploading active list…'; }
     let res;
     try { res = await mapPost({ assignment: mapAssign, group_size: mapGroupSize, upload: true }); }

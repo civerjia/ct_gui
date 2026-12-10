@@ -216,12 +216,16 @@ const chEnabled = (ch) => !!((state.channelMask >> ch) & 1);
 
 // Drop any selected boards (and move the single-board anchor off) channels the
 // mask just disabled, so batch ops never reach a masked-off channel.
+// Shared by the board and the HV-bit selections: `slot` names the anchor's
+// position within its channel (mux_port / bit). Returns the (moved) anchor.
+function pruneMasked(sel, primary, slot) {
+  for (const k of [...sel]) if (!chEnabled(keyTo(k).channel)) sel.delete(k);
+  if (chEnabled(primary.channel)) return primary;
+  let ch = 0; while (ch < MUX_CHANNELS && !chEnabled(ch)) ch++;
+  return { channel: ch < MUX_CHANNELS ? ch : 0, [slot]: 0 };
+}
 function pruneMaskedSelection() {
-  for (const k of [...boardSel]) if (!chEnabled(keyTo(k).channel)) boardSel.delete(k);
-  if (!chEnabled(boardPrimary.channel)) {
-    let ch = 0; while (ch < MUX_CHANNELS && !chEnabled(ch)) ch++;
-    boardPrimary = { channel: ch < MUX_CHANNELS ? ch : 0, mux_port: 0 };
-  }
+  boardPrimary = pruneMasked(boardSel, boardPrimary, 'mux_port');
 }
 
 // 8-bit channel-enable toggles. Rendered into the Boards card (#bmMaskBits),
@@ -802,6 +806,14 @@ function wireBoards() {
     const sel = boardCache.filter((b) => boardSel.has(bKey(b)));
     return { rows: sel.filter((b) => b.fid != null), unmapped: sel.filter((b) => b.fid == null).map((b) => b.label) };
   };
+  // Ask the operator (one line per board), then POST the dead-list change for
+  // those boards' FIDs. CANCELLED when they said no; otherwise postJ's reply.
+  const cancelled = Symbol('cancelled');
+  const confirmDeadChange = async (rows, body, line, question) => {
+    const fids = rows.map((b) => b.fid).sort((a, b) => a - b);
+    if (!confirm(question(fids.length, rows.map(line).join('\n')))) return cancelled;
+    return postJ('/api/dead-fids', { ...body, fids });
+  };
   const afterDeadChange = async () => {
     if (state.syncBackendDead) state.syncBackendDead();
     await refreshBoards();
@@ -811,11 +823,11 @@ function wireBoards() {
     if (!rows.length) { bmMsg('Mark dead: select one or more sub-boards first' + (unmapped.length ? ` (${unmapped.join(', ')} have no filament)` : '') + '.'); return; }
     const reason = $p('bmDeadReason').value.trim();
     if (!reason) { bmMsg('Mark dead: give a reason -- nothing clears a dead entry on its own, so it has to say why.'); return; }
-    const fids = rows.map((b) => b.fid).sort((a, b) => a - b);
-    const list = rows.map((b) => `${b.label} = FID ${b.fid}${b.dead ? ' (already dead)' : ''}`).join('\n');
-    if (!confirm(`Mark ${fids.length} filament(s) on P${pwTarget} DEAD?\n\n${list}\n\nReason: ${reason}\n\n`
-      + 'The backend refuses any power to them until they are cleared.')) return;
-    const r = await postJ('/api/dead-fids', { op: 'add', fids, reason });
+    const r = await confirmDeadChange(rows, { op: 'add', reason },
+      (b) => `${b.label} = FID ${b.fid}${b.dead ? ' (already dead)' : ''}`,
+      (n, list) => `Mark ${n} filament(s) on P${pwTarget} DEAD?\n\n${list}\n\nReason: ${reason}\n\n`
+        + 'The backend refuses any power to them until they are cleared.');
+    if (r === cancelled) return;
     bmMsg(r && r.ok
       ? `Marked dead: ${r.added && r.added.length ? 'FID ' + r.added.join(', ') : 'nothing new (already dead)'}. Dead list: ${(r.dead || []).join(', ')}`
         + (unmapped.length ? ` · skipped (no filament): ${unmapped.join(', ')}` : '')
@@ -827,11 +839,11 @@ function wireBoards() {
     const { rows } = selectedFids();
     const dead = rows.filter((b) => b.dead);
     if (!dead.length) { bmMsg('Clear dead: none of the selected sub-boards is marked dead.'); return; }
-    const fids = dead.map((b) => b.fid).sort((a, b) => a - b);
-    const list = dead.map((b) => `${b.label} = FID ${b.fid}: ${b.dead_reason || '(no reason recorded)'}`).join('\n');
-    if (!confirm(`Clear ${fids.length} filament(s) on P${pwTarget} from the dead list?\n\n${list}\n\n`
-      + 'Every script and this GUI may then power them again.')) return;
-    const r = await postJ('/api/dead-fids', { op: 'remove', fids });
+    const r = await confirmDeadChange(dead, { op: 'remove' },
+      (b) => `${b.label} = FID ${b.fid}: ${b.dead_reason || '(no reason recorded)'}`,
+      (n, list) => `Clear ${n} filament(s) on P${pwTarget} from the dead list?\n\n${list}\n\n`
+        + 'Every script and this GUI may then power them again.');
+    if (r === cancelled) return;
     bmMsg(r && r.ok
       ? `Cleared: ${r.removed && r.removed.length ? 'FID ' + r.removed.join(', ') : 'nothing (already clear)'}. Dead list: ${(r.dead || []).join(', ') || 'empty'}`
       : `Not cleared: ${(r && r.error) || 'no reply'}`);
@@ -931,11 +943,7 @@ let hvTestAbort = false;   // set by the Quit button to stop a running Toggle te
 const hvBit = (m, ch, b) => (m[ch] >> b) & 1;
 // Drop selected HV bits (and move the anchor off) channels the mask just disabled.
 function pruneHvMaskedSelection() {
-  for (const k of [...hvSel]) if (!chEnabled(keyTo(k).channel)) hvSel.delete(k);
-  if (!chEnabled(hvPrimary.channel)) {
-    let ch = 0; while (ch < MUX_CHANNELS && !chEnabled(ch)) ch++;
-    hvPrimary = { channel: ch < MUX_CHANNELS ? ch : 0, bit: 0 };
-  }
+  hvPrimary = pruneMasked(hvSel, hvPrimary, 'bit');
 }
 
 // Setpoint rows + enable buttons, rendered twice: the Direct Power Control HV

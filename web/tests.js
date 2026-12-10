@@ -579,16 +579,24 @@ async function runTest(fn, needHv) {
 // ---- plots ------------------------------------------------------------------
 /** Bar colours per classification (ok/short/open/leak/skip/none). source: design choice. unit: CSS colour */
 const BAR_COLOR = { ok: '#3fb6a0', short: '#ff5d5d', open: '#f2c14e', leak: '#b07ce8', skip: '#5a6470', none: '#2a343c' };
-function drawBars(canvasId, items, opt) {
-  const c = $t(canvasId); if (!c) return;
+// Size the plot canvas, clear it and draw the two axes; null when the canvas
+// is not on the page. Both plots below draw into this frame.
+function plotFrame(canvasId) {
+  const c = $t(canvasId); if (!c) return null;
   const wPx = c.width = c.clientWidth || PLOT_DEFAULT_W_PX, hPx = c.height = PLOT_H_PX, ctx = c.getContext('2d');
   ctx.clearRect(0, 0, wPx, hPx); ctx.fillStyle = '#070b0e'; ctx.fillRect(0, 0, wPx, hPx);
-  const padL = PLOT_PAD_LEFT_PX, padB = PLOT_PAD_BOTTOM_PX, padT = PLOT_PAD_TOP_PX;
+  const padT = PLOT_PAD_TOP_PX, x0 = PLOT_PAD_LEFT_PX, y0 = hPx - PLOT_PAD_BOTTOM_PX;
+  const plotW = wPx - PLOT_PAD_LEFT_PX - PLOT_PAD_RIGHT_PX, plotH = hPx - PLOT_PAD_BOTTOM_PX - padT;
+  ctx.strokeStyle = '#243038'; ctx.beginPath(); ctx.moveTo(x0, padT); ctx.lineTo(x0, y0); ctx.lineTo(wPx - 4, y0); ctx.stroke();
+  ctx.fillStyle = '#8b97a0'; ctx.font = '9px monospace';
+  return { ctx, wPx, hPx, padT, x0, y0, plotW, plotH };
+}
+function drawBars(canvasId, items, opt) {
+  const fr = plotFrame(canvasId); if (!fr) return;
+  const { ctx, wPx, hPx, padT, x0, y0, plotW, plotH } = fr;
   const finite = items.filter((b) => isFinite(b.value)).map((b) => b.value);
   const yMax = opt.yMax || Math.max(PLOT_MIN_SPAN, ...finite) * PLOT_Y_HEADROOM || 1;
-  const x0 = padL, y0 = hPx - padB, plotW = wPx - padL - PLOT_PAD_RIGHT_PX, plotH = hPx - padB - padT;
-  ctx.strokeStyle = '#243038'; ctx.beginPath(); ctx.moveTo(x0, padT); ctx.lineTo(x0, y0); ctx.lineTo(wPx - 4, y0); ctx.stroke();
-  ctx.fillStyle = '#8b97a0'; ctx.font = '9px monospace'; ctx.textAlign = 'right';
+  ctx.textAlign = 'right';
   for (let t = 0; t <= 2; t++) {
     const v = yMax * t / 2, y = y0 - (v / yMax) * plotH;
     ctx.fillText(opt.fmt ? opt.fmt(v) : v.toFixed(2), x0 - 3, y + 3);
@@ -607,15 +615,11 @@ function drawBars(canvasId, items, opt) {
 }
 // line plot for a live x/y curve (calibration: Ie vs heat A; impedance: V vs I)
 function drawCurve(canvasId, pts, opt) {
-  const c = $t(canvasId); if (!c) return;
-  const wPx = c.width = c.clientWidth || PLOT_DEFAULT_W_PX, hPx = c.height = PLOT_H_PX, ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, wPx, hPx); ctx.fillStyle = '#070b0e'; ctx.fillRect(0, 0, wPx, hPx);
-  const padL = PLOT_PAD_LEFT_PX, padB = PLOT_PAD_BOTTOM_PX, padT = PLOT_PAD_TOP_PX, x0 = padL, y0 = hPx - padB, plotW = wPx - padL - PLOT_PAD_RIGHT_PX, plotH = hPx - padB - padT;
+  const fr = plotFrame(canvasId); if (!fr) return;
+  const { ctx, wPx, hPx, padT, x0, y0, plotW, plotH } = fr;
   const xMin = opt.xMin || 0;
   const xMax = opt.xMax || Math.max(PLOT_MIN_SPAN, ...pts.map((p) => p.x)) * PLOT_X_HEADROOM;
   const yMax = Math.max(PLOT_MIN_SPAN, ...pts.map((p) => p.y)) * PLOT_Y_HEADROOM;
-  ctx.strokeStyle = '#243038'; ctx.beginPath(); ctx.moveTo(x0, padT); ctx.lineTo(x0, y0); ctx.lineTo(wPx - 4, y0); ctx.stroke();
-  ctx.fillStyle = '#8b97a0'; ctx.font = '9px monospace';
   ctx.textAlign = 'right'; ctx.fillText(yMax.toFixed(yMax < PLOT_Y_2DP_BELOW ? 2 : 0), x0 - 3, padT + PLOT_YTOP_LABEL_DY_PX); ctx.fillText('0', x0 - 3, y0);
   ctx.textAlign = 'left'; ctx.fillText(opt.yLabel || '', x0 + 2, padT + PLOT_LABEL_DY_PX);
   const xFmt = (v) => (xMax >= PLOT_X_INT_FROM ? v.toFixed(0) : v.toFixed(2));
@@ -851,20 +855,30 @@ async function test2() {
 // again after it: the focus reading at rest is not 0 V, so each filament is
 // judged by how far it moved focus from that baseline toward the emission
 // voltage -- leak if it covered at least `leak %` of the distance.
+// Before an HV test sets its own rails: refuse (message shown, null) when
+// emission -- or focus, with needFocusOff -- is already ON (never write a
+// setpoint over a rail someone else left live) or a schedule is running.
+// Otherwise {fmap, fils}: the filament map and the filaments on CONNECTED
+// controllers, sorted -- an unconnected one can only fail, slowly, and would
+// read as "inconclusive" for a reason unrelated to it.
+async function hvTestPreflight(needFocusOff) {
+  if (await hvIsOn('emission')) { tMsg('Emission is already ON — turn it off first; this test sets its own voltages.', 'bad'); return null; }
+  if (needFocusOff && await hvIsOn('focus')) { tMsg('Focus is ON — turn it off first; this test needs focus OFF.', 'bad'); return null; }
+  if (await anyRunning()) { tMsg('A schedule is running — not testing now.', 'bad'); return null; }
+  const st = await tGetJ('/api/status');
+  const conn = new Set(Object.entries((st && st.controllers) || {}).filter(([, c]) => c && c.connected).map(([k]) => +k));
+  const fmap = await loadFilMap();
+  return { fmap, fils: Object.keys(fmap).map(Number).filter((f) => conn.has(fmap[f].ctrl)).sort((a, b) => a - b) };
+}
 async function test3() {
   const emV = Math.abs(parseFloat($t('t3V').value) || T3_V_DEFAULT_V);
   const settleMs = Math.max(MIN_SETTLE_MS, parseInt($t('t3Width').value, DECIMAL_RADIX) || T3_SETTLE_DEFAULT_MS);
   const frac = Math.min(1, Math.max(T3_FRAC_MIN, (parseFloat($t('t3VThr').value) || T3_LEAK_THR_DEFAULT_PCT) / PERCENT));
   const limitMa = Math.max(1, parseFloat($t('t3Limit').value) || T3_LIMIT_DEFAULT_MA);
   if (emV > HV_FULL_V.emission) { tMsg(`emission ${emV} V is above the 350 V rail`, 'bad'); return; }
-  // Never write a setpoint over a rail someone else left live.
-  if (await hvIsOn('emission')) { tMsg('Emission is already ON — turn it off first; this test sets its own voltage.', 'bad'); return; }
-  if (await hvIsOn('focus')) { tMsg('Focus is ON — turn it off first; this test needs focus OFF.', 'bad'); return; }
-  if (await anyRunning()) { tMsg('A schedule is running — not testing now.', 'bad'); return; }
-  const st = await tGetJ('/api/status');
-  const conn = new Set(Object.entries((st && st.controllers) || {}).filter(([, c]) => c && c.connected).map(([k]) => +k));
-  const fmap = await loadFilMap();
-  let fils = Object.keys(fmap).map(Number).filter((f) => conn.has(fmap[f].ctrl)).sort((a, b) => a - b);
+  const pre = await hvTestPreflight(true); if (!pre) return;
+  const { fmap } = pre;
+  let { fils } = pre;
 
   const hvBit = (ctrl, ch, bit, val) =>
     tPostJ('/api/cmd', { controller: ctrl, command: 'HV_SET_BIT', channel: ch, bit, value: val, force: true });
@@ -995,15 +1009,9 @@ async function test4() {
   const tol = (parseFloat($t('t4Tol').value) || T4_TOL_DEFAULT_PCT) / PERCENT;
   const volts = Array.from({ length: nV }, (_, i) => vStart + i * vStep);
   if (volts[volts.length - 1] > HV_FULL_V.emission) { tMsg(`top voltage ${volts[volts.length - 1]} V is above the 350 V rail`, 'bad'); return; }
-  // Never write a setpoint over a rail someone else left live.
-  if (await hvIsOn('emission')) { tMsg('Emission is already ON — turn it off first; this test sets its own voltages.', 'bad'); return; }
-  if (await anyRunning()) { tMsg('A schedule is running — not testing now.', 'bad'); return; }
-  // Only filaments on CONNECTED controllers: an unconnected one can only fail,
-  // slowly, and would read as "inconclusive" for a reason unrelated to it.
-  const st = await tGetJ('/api/status');
-  const conn = new Set(Object.entries((st && st.controllers) || {}).filter(([, c]) => c && c.connected).map(([k]) => +k));
-  const fmap = await loadFilMap();
-  let fils = Object.keys(fmap).map(Number).filter((f) => conn.has(fmap[f].ctrl)).sort((a, b) => a - b);
+  const pre = await hvTestPreflight(false); if (!pre) return;
+  const { fmap } = pre;
+  let { fils } = pre;
   const pts = {}, railV = [];
   const items = [], cur = { id: await pulseCursor() };
   let prepped = [];
@@ -1092,6 +1100,24 @@ async function test4() {
 // =========================================================================
 // 5 — Emission current calibration (heat sweep per filament → curve → disk)
 // =========================================================================
+// Start a test the backend runs (POST `path` with `startBody`) and poll it
+// until it stops running; the Quit button sends one abort. onTick(j,
+// abortSent) draws each good poll. Returns the last poll reply, or null when
+// the test did not start (the reason is already shown).
+async function runBackendTest(path, startBody, name, startMsg, pollMs, onTick) {
+  const st = await tPostJ(path, startBody);
+  if (!st || !st.ok) { tMsg(`${name} not started: ` + ((st && st.error) || 'no reply'), 'bad'); return null; }
+  tMsg(startMsg);
+  let abortSent = false;
+  for (;;) {
+    await tSleep(pollMs);
+    if (abortFlag && !abortSent) { abortSent = true; await tPostJ(path, { action: 'abort' }); }
+    const j = await tGetJ(path);
+    if (!j || !j.ok) continue;
+    onTick(j, abortSent);
+    if (!j.running) return j;
+  }
+}
 async function test5() {
   if (!(await guard(false))) return;
   const num = (id) => { const v = $t(id).value.trim(); return v === '' ? null : Number(v); };
@@ -1109,17 +1135,9 @@ async function test5() {
     + `then ACTIVE ${body.end_ma} mA with ${body.pulses} pulses ${body.pulse_gap_ms} ms apart fired through the climb, `
     + `left at IDLE ${body.idle_ma} mA. Continue?`)) return;
   abortFlag = false; setRunning(true);
-  let abortSent = false;
   try {
-    const st = await tPostJ('/api/tests/emission-cal', body);
-    if (!st || !st.ok) { tMsg('Calibration not started: ' + ((st && st.error) || 'no reply'), 'bad'); return; }
-    tMsg('Calibration: emission rail coming up…');
-    let j = null;
-    for (;;) {
-      await tSleep(T5_POLL_MS);
-      if (abortFlag && !abortSent) { abortSent = true; await tPostJ('/api/tests/emission-cal', { action: 'abort' }); }
-      j = await tGetJ('/api/tests/emission-cal');
-      if (!j || !j.ok) continue;
+    const j = await runBackendTest('/api/tests/emission-cal', body, 'Calibration',
+      'Calibration: emission rail coming up…', T5_POLL_MS, (j, abortSent) => {
       const shots = j.shots || [];
       const f = shots.length ? shots[shots.length - 1].filament : null;
       if (f != null) {
@@ -1128,12 +1146,13 @@ async function test5() {
         drawCurve('t5Plot', pts, { xMin: Math.max(0, body.start_ma - T5_PLOT_MARGIN_MA), xMax: body.end_ma + T5_PLOT_MARGIN_MA, xUnit: 'mA',
           yLabel: `Ie (mA) · F${f}` });
       }
-      if (!j.running) break;
+      if (!j.running) return;
       const lastF = j.done[j.done.length - 1];
       tMsg(`Calibration: ${j.done.length} filament(s) done`
         + (lastF ? ` · F${lastF.filament}: ${lastF.fired || 0} pulses, ${lastF.active_s ?? '?'} s at ACTIVE, ${lastF.end}` : '')
         + (abortSent ? ' · aborting after this filament…' : ''));
-    }
+    });
+    if (!j) return;
     const res = (j && j.result) || {};
     const done = (j && j.done) || [];
     const bad = done.filter((d) => d.error);
@@ -1348,19 +1367,11 @@ async function test7() {
   if (!confirm(`Heat-short test: emission −${emV} V and focus −${foV} V ON, then every filament `
     + `heated one at a time at ${ma} mA for ${secs} s. Continue?`)) return;
   abortFlag = false; setRunning(true);
-  let abortSent = false;
   try {
-    const st = await tPostJ('/api/tests/heat-short', {
+    const j = await runBackendTest('/api/tests/heat-short', {
       action: 'start', heat_ma: ma, heat_s: secs, emission_v: emV, focus_v: foV,
-      limit_ma: parseFloat($t('t7Limit').value) || T7_LIMIT_DEFAULT_MA, stop_on_short: $t('t7Stop').checked });
-    if (!st || !st.ok) { tMsg('Heat-short test not started: ' + ((st && st.error) || 'no reply'), 'bad'); return; }
-    tMsg('Heat-short test: rails coming up…');
-    let j = null;
-    for (;;) {
-      await tSleep(T7_POLL_MS);
-      if (abortFlag && !abortSent) { abortSent = true; await tPostJ('/api/tests/heat-short', { action: 'abort' }); }
-      j = await tGetJ('/api/tests/heat-short');
-      if (!j || !j.ok) continue;
+      limit_ma: parseFloat($t('t7Limit').value) || T7_LIMIT_DEFAULT_MA, stop_on_short: $t('t7Stop').checked },
+    'Heat-short test', 'Heat-short test: rails coming up…', T7_POLL_MS, (j, abortSent) => {
       const rows = j.rows || [];
       drawBars('t7Plot', rows.map((r) => ({ f: r.filament, value: Math.abs(r.focus_v_min || 0),
         cls: r.verdict === 'short' ? 'short' : r.verdict === 'ok' ? 'ok' : 'skip' })),
@@ -1369,10 +1380,9 @@ async function test7() {
       if (j.running) {
         tMsg(`Heat-short: ${rows.length} done${last ? ` · last F${last.filament} ${last.verdict}` : ''}`
           + (abortSent ? ' · aborting after this filament…' : ''));
-        continue;
       }
-      break;
-    }
+    });
+    if (!j) return;
     const res = (j && j.result) || {};
     const counts = res.counts || {};
     const shorts = Object.entries(res.results || {}).filter(([, r]) => r.verdict === 'short')

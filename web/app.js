@@ -2012,15 +2012,21 @@ const SHV_STOP_NAME  = ['None', 'Complete', 'Mismatch(HC165)', 'InterPulseTimeou
 const SHV_REJECT = ['None (armed)', 'IndexOutOfWindow', 'WidthTooLarge', 'EmptyTable', 'TpsDisabled', 'TpsFault', 'IsoOff', 'NotReady', 'StateConflict'];
 // Scan interpolation: after each poll, rAF-drives the geometry playhead smoothly
 // between polls using the measured pulses/ms rate. Only active during a live scan.
+// The schedule row the run has reached after `pulses` global pulses (the
+// pulse cursor wraps every rotation of totalTriggers); -1 before the first row.
+function _scheduleRowAt(pulses) {
+  const rotPos = totalTriggers > 0 ? ((pulses - 1) % totalTriggers) + 1 : pulses;
+  let idx = -1;
+  for (let i = 0; i < schedule.length; i++) { if (schedule[i].trigger <= rotPos) idx = i; else break; }
+  return idx;
+}
 let _scanInterp = null; // { pulsesDone, pulsesTarget, pulsesPerMs, ts, raf }
 function _scanInterpFrame() {
   if (!_scanInterp) return;
   const elapsed = performance.now() - _scanInterp.ts;
   const est = Math.min(_scanInterp.pulsesTarget, Math.round(_scanInterp.pulsesDone + elapsed * _scanInterp.pulsesPerMs));
   if (viewMode === 'live' && schedule.length && est > 0) {
-    const rotPos = totalTriggers > 0 ? ((est - 1) % totalTriggers) + 1 : est;
-    let idx = -1;
-    for (let i = 0; i < schedule.length; i++) { if (schedule[i].trigger <= rotPos) idx = i; else break; }
+    const idx = _scheduleRowAt(est);
     if (idx >= 0 && idx !== liveSeq) { liveSeq = idx; sync(); }
   }
   _scanInterp.raf = requestAnimationFrame(_scanInterpFrame);
@@ -2098,9 +2104,7 @@ async function pollRunStatus() {
   // This advances SEQUENTIALLY with the run; do NOT jump to a firing filament's first
   // schedule occurrence (that yanks the ring around whenever a filament repeats).
   if (viewMode === 'live' && schedule.length && doneMax > 0) {
-    const rotPos = totalTriggers > 0 ? ((doneMax - 1) % totalTriggers) + 1 : doneMax;
-    let idx = -1;
-    for (let i = 0; i < schedule.length; i++) { if (schedule[i].trigger <= rotPos) idx = i; else break; }
+    const idx = _scheduleRowAt(doneMax);
     if (idx >= 0) { gotoSeq(idx, false); updateTableActive(); }
   }
   // Start/update rAF interpolation while running so geometry moves smoothly between polls.

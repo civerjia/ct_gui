@@ -16,6 +16,7 @@ import { drawDetectorRing, drawFOV, drawDetector } from './scene/detector.js';
 import { drawBeam } from './scene/beam.js';
 import { drawRotationCues } from './scene/cues.js';
 import { drawHud } from './scene/hud.js';
+import { sizeCanvas } from '../dom.js';
 
 /** Smallest canvas side. source: design choice. unit: px */
 const MIN_CANVAS_PX = 320;
@@ -61,10 +62,7 @@ export class CTGeometry {
   _resize() {
     const box = this.canvas.parentElement.getBoundingClientRect();
     const w = Math.max(MIN_CANVAS_PX, box.width), h = Math.max(MIN_CANVAS_PX, box.height);
-    this.canvas.width = Math.round(w * this.dpr);
-    this.canvas.height = Math.round(h * this.dpr);
-    this.canvas.style.width = w + 'px';
-    this.canvas.style.height = h + 'px';
+    sizeCanvas(this.canvas, w, h, this.dpr);
     this.cssW = w; this.cssH = h;
     const worldR = this._outerR() + WORLD_MARGIN_MM; // room for filament labels + gantry indicator + readout
     this.scale = Math.min(w, h) / (2 * worldR);
@@ -137,18 +135,34 @@ export class CTGeometry {
     ctx.strokeStyle = color; ctx.lineWidth = lw;
     ctx.beginPath(); ctx.arc(this._cx, this._cy, this._s(r), 0, 2 * Math.PI); ctx.stroke();
   }
-  _annulusStroke(r, d0, d1) {
+  // Closed path through world points [{x, y}, ...] (mm); the caller fills/strokes.
+  _polygonPath(pts) {
     const ctx = this.ctx;
     ctx.beginPath();
-    ctx.arc(this._cx, this._cy, this._s(r), -d0 * D2R, -d1 * D2R, true);
-    ctx.stroke();
-  }
-  _annulus(rIn, rOut, d0, d1) {
-    const ctx = this.ctx;
-    ctx.beginPath();
-    ctx.arc(this._cx, this._cy, this._s(rOut), -d0 * D2R, -d1 * D2R, true);
-    ctx.arc(this._cx, this._cy, this._s(rIn), -d1 * D2R, -d0 * D2R, false);
+    pts.forEach((p, i) => (i ? ctx.lineTo : ctx.moveTo).call(ctx, this._x(p.x), this._y(p.y)));
     ctx.closePath();
+  }
+  // Linear gradient between world points p0 -> p1 with stops [[offset, color], ...].
+  _linearGradient(p0, p1, stops) {
+    const g = this.ctx.createLinearGradient(this._x(p0.x), this._y(p0.y), this._x(p1.x), this._y(p1.y));
+    for (const [off, color] of stops) g.addColorStop(off, color);
+    return g;
+  }
+  // Arc of radius r (mm) from d0 to d1 degrees, counter-clockwise on screen.
+  _arcPath(r, d0, d1, ccw) {
+    this.ctx.arc(this._cx, this._cy, this._s(r), -d0 * D2R, -d1 * D2R, ccw);
+  }
+  _annulusStroke(r, d0, d1) {
+    this.ctx.beginPath();
+    this._arcPath(r, d0, d1, true);
+    this.ctx.stroke();
+  }
+  // Closed path of the ring sector rIn..rOut between d0 and d1 (caller fills).
+  _annulus(rIn, rOut, d0, d1) {
+    this.ctx.beginPath();
+    this._arcPath(rOut, d0, d1, true);
+    this._arcPath(rIn, d1, d0, false);
+    this.ctx.closePath();
   }
 
   // radial bar centered at tangential offset `off` (mm), r0->r1, optional glow

@@ -11,6 +11,7 @@
 import { state } from './state.js';
 import { noteFailure } from './failures.js';
 import { DECIMAL_RADIX } from './ct/constants.js';
+import { $ } from './dom.js';
 
 const api = async (path, opts) => (await fetch(path, opts)).json();
 const post = (path, body) => api(path, {
@@ -43,11 +44,11 @@ function hbClass(ageMs, everSeen) {
 }
 
 export function initControllers() {
-  const scanBtn = document.getElementById('scanBtn');
-  const scanHint = document.getElementById('scanHint');
-  const lockBadge = document.getElementById('apiLockBadge');
-  const dl1 = document.getElementById('bridgeHosts1');
-  const dl2 = document.getElementById('bridgeHosts2');
+  const scanBtn = $('scanBtn');
+  const scanHint = $('scanHint');
+  const lockBadge = $('apiLockBadge');
+  const dl1 = $('bridgeHosts1');
+  const dl2 = $('bridgeHosts2');
   const cards = [...document.querySelectorAll('.pc')];
   const connected = {};
 

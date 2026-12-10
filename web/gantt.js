@@ -9,6 +9,7 @@
  */
 
 import { CT } from './ct/constants.js';
+import { sizeCanvas } from './dom.js';
 /** Filaments on the ring (CT.N_FILAMENTS, ct/constants.js -- the GUI's one copy). unit: filaments. */
 const N = CT.N_FILAMENTS;
 
@@ -80,10 +81,7 @@ export class ScheduleGantt {
     const w = Math.max(CANVAS_MIN_WIDTH_PX, this.canvas.parentElement.getBoundingClientRect().width);
     const h = ScheduleGantt.HEIGHT;
     if (this.cssW === w && this.cssH === h) return;
-    this.canvas.width = Math.round(w * this.dpr);
-    this.canvas.height = Math.round(h * this.dpr);
-    this.canvas.style.width = w + 'px';
-    this.canvas.style.height = h + 'px';
+    sizeCanvas(this.canvas, w, h, this.dpr);
     this.cssW = w; this.cssH = h;
     this.draw();
   }

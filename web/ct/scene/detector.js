@@ -51,22 +51,14 @@ export function drawDetector(r) {
   const hwH = hw + 4, depth = HOUSING_DEPTH_MM;
   const h0 = { x: c.x - tx * hwH, y: c.y - ty * hwH }, h1 = { x: c.x + tx * hwH, y: c.y + ty * hwH };
   ctx.fillStyle = 'rgba(34,46,56,0.95)'; ctx.strokeStyle = 'rgba(120,150,165,0.4)'; ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(r._x(h0.x), r._y(h0.y)); ctx.lineTo(r._x(h1.x), r._y(h1.y));
-  ctx.lineTo(r._x(h1.x + nx * depth), r._y(h1.y + ny * depth));
-  ctx.lineTo(r._x(h0.x + nx * depth), r._y(h0.y + ny * depth));
-  ctx.closePath(); ctx.fill(); ctx.stroke();
+  r._polygonPath([h0, h1, { x: h1.x + nx * depth, y: h1.y + ny * depth }, { x: h0.x + nx * depth, y: h0.y + ny * depth }]);
+  ctx.fill(); ctx.stroke();
 
   // active PCD surface (faces source)
   const th = 3;
-  const grad = ctx.createLinearGradient(r._x(e0.x), r._y(e0.y), r._x(e1.x), r._y(e1.y));
-  grad.addColorStop(0, '#3f7fb8'); grad.addColorStop(0.5, '#6fb0e6'); grad.addColorStop(1, '#3f7fb8');
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.moveTo(r._x(e0.x), r._y(e0.y)); ctx.lineTo(r._x(e1.x), r._y(e1.y));
-  ctx.lineTo(r._x(e1.x + nx * th), r._y(e1.y + ny * th));
-  ctx.lineTo(r._x(e0.x + nx * th), r._y(e0.y + ny * th));
-  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = r._linearGradient(e0, e1, [[0, '#3f7fb8'], [0.5, '#6fb0e6'], [1, '#3f7fb8']]);
+  r._polygonPath([e0, e1, { x: e1.x + nx * th, y: e1.y + ny * th }, { x: e0.x + nx * th, y: e0.y + ny * th }]);
+  ctx.fill();
   ctx.lineWidth = 1; ctx.strokeStyle = '#bcdcf6'; ctx.stroke();
 
   if (r.opts.detGrid) {
