@@ -4901,7 +4901,13 @@ def _hv_guard_after_stm32_trip_(now: float) -> dict:
                               f"fault (165 read-back at the trip: {rec['read_back_165']}). Heating that "
                               f"was hot went to IDLE for the check.")
         elif run.get("filament"):
-            fired = sorted(run["filament"].items())
+            # Both controllers report the run's playhead: the same filament
+            # twice (19:10:14 2026-12-09 "FID 79, FID 79", counted 2).
+            seen_f, fired = set(), []
+            for c, f in sorted(run["filament"].items()):
+                if f not in seen_f:
+                    seen_f.add(f)
+                    fired.append((c, f))
             _HVG_IN_RUN_TRIPS[:] = [(t, f) for t, f in _HVG_IN_RUN_TRIPS
                                     if now - t <= HV_GUARD_IN_RUN_WINDOW_S]
             for _c, f in fired:

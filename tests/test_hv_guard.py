@@ -449,12 +449,13 @@ for k in (1, 2):
         S._HVG_IN_RUN_TRIPS.clear()
     rig.after = [11.61, 11.60, 11.62]
     rig.stm32 = {"ok": True, "flags": 24 | 32, "reason": 8}
-    S._run_firing_check = lambda: {"firing": [2], "states": {1: 2, 2: 2}, "filament": {2: 23}}
+    S._run_firing_check = lambda: {"firing": [1, 2], "states": {1: 2, 2: 2}, "filament": {1: 23, 2: 23}}
     r = S.hv_guard_tick(100.0 + k)
 check("trip during a run -> recovered, names the filament being fired", r and r["action"] == "recovered"
       and "FID 23" in r["message"] and "flipped" not in r["message"] and r["in_run_filaments"] == [23],
       r and r.get("message"))
-check("...counted per filament", "2 such trip(s)" in r["message"], r and r.get("message"))
+check("...counted per filament, named once though both controllers report it",
+      "2 such trip(s)" in r["message"] and r["message"].count("FID 23") == 1, r and r.get("message"))
 rig = Rig()
 setup(rig)
 rig.after = [11.61, 11.60, 11.62]
