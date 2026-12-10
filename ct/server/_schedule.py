@@ -76,7 +76,8 @@ from ._link import *  # noqa: F401,F403
 # During a scan the firmware PUSHES EVENT_TELEMETRY frames (cached currents, no
 # I2C) every ~50 ms. The host just receives them (client._events) and reads the
 # latest — no request round-trip, so the live view can update at ~20 fps.
-_LIVE_PUSH: set = set()               # controllers (1-based) with the push enabled
+_LIVE_PUSH: set = set()
+"""controllers (1-based) with the push enabled"""
 
 
 def _trigger_delay_one(link: "ControllerLink", delay_us=None) -> dict:
@@ -96,6 +97,7 @@ def _trigger_delay_one(link: "ControllerLink", delay_us=None) -> dict:
 # restart followed by an RP2350 reflash left the bench at 0 us for hours -- the
 # wanted value had died with the old process, and nothing could restore it.
 TRIGGER_DELAY_STATE_PATH = STATE_DIR / "trigger_delay.json"
+"""Saved trigger delay the rig is meant to run at."""
 
 
 def _trigger_delay_load():
@@ -116,6 +118,7 @@ def _trigger_delay_save() -> None:
 
 
 TRIGGER_DELAY_WANT: dict = {"us": _trigger_delay_load()}
+"""{"us": wanted trigger delay}; a dict so star-importing modules see updates."""
 
 
 def trigger_delay_all(delay_us=None) -> dict:
@@ -219,6 +222,7 @@ def trigger_delay_mismatch() -> str | None:
 # not entries). Deliberately NOT persisted -- it describes what is in the
 # firmware's RAM right now, and a backend restart is no evidence about that.
 LOADED_EMIT_FIDS: dict[int, set[int]] = {}
+"""Controller -> FIDs the last successful download put in its emission table."""
 
 
 # The wire plan last downloaded to each controller, and the table CRC the
@@ -232,15 +236,18 @@ LOADED_EMIT_FIDS: dict[int, set[int]] = {}
 # schedule must not slip past, and a reflash empties the table without telling
 # anyone here.
 LOADED_PLAN: dict[int, dict] = {}
+"""Controller -> the wire plan last downloaded to it."""
 
 
 LOADED_CRC: dict[int, int] = {}
+"""Controller -> the table CRC the hardware reported for LOADED_PLAN."""
 
 
 # Changes on every backend start. A client that cached an order can compare
 # this and know the backend forgot, rather than assuming its own snapshot is
 # still shared.
 ORDER_EPOCH: str = f"{int(time.time())}-{os.getpid()}"
+"""Changes on every backend start; a client that cached an order can tell the backend forgot."""
 
 
 def check_heating_plan(heating) -> list[str]:
@@ -275,9 +282,11 @@ def check_heating_plan(heating) -> list[str]:
 # it, so both controllers advance per pulse. The GUI reads schedule progress via
 # /api/run-status and fire progress via /api/sync/simulate-status.
 _SIM_STATE: dict = {"running": False, "fired": 0, "count": 0, "stop": False, "controller": None}
+"""State of the sync simulation run."""
 
 
 _SIM_LOCK = threading.Lock()
+"""Guards _SIM_STATE."""
 
 
 # Every name above, for `from ... import *` (underscore names included).
@@ -286,6 +295,8 @@ _SIM_LOCK = threading.Lock()
 # "not defined" -- goto definition stopped working. tests/test_star_exports.py
 # fails if this falls out of step with the module's globals.
 __all__ = [
+    "BOARDS_PER_CHANNEL", "BYTE_MASK", "CC_ARRIVAL_NAMES", "I2C_CHANNELS_PER_CONTROLLER", "DIAGNOSIS_TIMEOUT_S", "HTTP_HIST_LEN", "HV_GET_ALL_BYTES", "HV_REPLY_BYTES", "HV_SET_BIT", "HV_SET_MULTI_CHANNEL", "HV_VG_REPLY_BYTES", "LATENCY_P95_FRACTION", "LINK_QUALITY_WINDOW_S", "LOG_BACKUP_COUNT", "LOG_MAX_BYTES", "MS_PER_S", "PAGED_READ_ENTRIES", "PAGED_READ_MAX_PAGES", "PING_TIMEOUT_S", "PIPELINE_RETRY_TIMEOUT_S", "PIPELINE_WINDOW", "POLL_JOIN_TIMEOUT_S", "READ_TIMEOUT_S", "SECONDS_PER_HOUR", "TCA_CHIP_BYTES", "TCA_READ_REPLY_BYTES",
+    "CC_ARRIVAL_MASK", "CC_BASE_MASK", "CC_STALE", "CC_UNAVAILABLE", "TELEMETRY_INVALID_MIN",
     "DOWNLOAD_FRAME_TIMEOUTS_S",
     "DOWNLOAD_WINDOW",
     "DOWNLOAD_PARALLEL",
@@ -320,7 +331,7 @@ __all__ = [
     "_LIVE_PUSH", "_OCP_MA_PER_CODE", "_OCP_SENSE_RESISTOR_OHMS", "_ORDER_LOCK",
     "_SIM_LOCK", "_SIM_STATE", "_SINGLE_0X3A_TRUSTED", "_TPS_IOUT_LIMIT_REG",
     "_coerce_bytes", "_coerce_int", "_is_read_command", "_le", "_pipeline_reliable",
-    "_popcount", "_setup_logging", "_status_err", "_status_ok", "_suppress",
+    "_popcount", "_setup_logging", "_status_err", "_status_ok", "_Suppress",
     "TRIGGER_DELAY_WANT", "_restore_trigger_delay", "_trigger_delay_one", "_u16", "_u32", "_unpack_spi_shot", "adc_get_burst",
     "adc_pulse_arm", "adc_pulse_diag", "adc_pulse_disarm", "adc_ready_arm",
     "adc_ready_disarm", "adc_ready_renew", "adc_ready_status", "adc_ring_peek",

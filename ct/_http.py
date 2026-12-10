@@ -44,6 +44,14 @@ class exceptions:   # noqa: N801 -- mirrors requests.exceptions.RequestException
     Timeout = Timeout
 
 
+HTTP_ERROR_STATUS_MIN = 400
+"""First HTTP status code that is an error. source: RFC 9110 (4xx client error). unit: status code."""
+
+
+HTTP_DEFAULT_PORT = 80
+"""Port used when a URL names none. source: RFC 9110 (http scheme). unit: TCP port."""
+
+
 class Response:
     def __init__(self, status: int, reason: str, body: bytes, headers) -> None:
         self.status_code = status
@@ -53,7 +61,7 @@ class Response:
 
     @property
     def ok(self) -> bool:
-        return self.status_code < 400
+        return self.status_code < HTTP_ERROR_STATUS_MIN
 
     @property
     def text(self) -> str:
@@ -99,7 +107,7 @@ class Session:
         if params:
             url += ("&" if "?" in url else "?") + urlencode(params)
         u = urlsplit(url)
-        host, port = u.hostname or "localhost", u.port or 80
+        host, port = u.hostname or "localhost", u.port or HTTP_DEFAULT_PORT
         path = (u.path or "/") + (f"?{u.query}" if u.query else "")
         hdrs = {**self.headers, **(headers or {})}
         body = None

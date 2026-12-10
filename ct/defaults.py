@@ -16,8 +16,8 @@ def _int_env(name: str, default: int) -> int:
         return default
 
 
-#: IDLE heating current (mA) the GUI starts with (Heating "idle A", Idle all).
 IDLE_MA: int = _int_env("CT_IDLE_MA", 1200)
+"""IDLE heating current (mA) the GUI starts with (Heating "idle A", Idle all). source: bench practice, CT_IDLE_MA overrides. unit: mA."""
 
 HV_SETTLE_MS: int = 12
 """Host-side wait between force-writing an HV switch bit and reading the 165
@@ -26,10 +26,11 @@ latching, racing the switch's settling. Used by the client's HV switch test
 and the GUI's (served in GET /api/defaults). source: bench, switches settle
 within a few ms. unit: ms."""
 
-#: Values IDLE_MA had before. Per-filament GUI settings saved in a browser that
-#: still hold one of these held the DEFAULT, not a choice, and are moved to the
-#: current IDLE_MA when loaded. Append when IDLE_MA changes; never remove.
 RETIRED_IDLE_MA: tuple[int, ...] = (1500,)
+"""Values IDLE_MA had before. Per-filament GUI settings saved in a browser that
+still hold one of these held the DEFAULT, not a choice, and are moved to the
+current IDLE_MA when loaded. Append when IDLE_MA changes; never remove.
+source: history of IDLE_MA. unit: mA."""
 
 
 def as_dict() -> dict:

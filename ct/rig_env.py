@@ -36,15 +36,15 @@ try:
 except ModuleNotFoundError:  # Python < 3.11
     tomllib = None
 
-#: The settings file, relative to the repository root. source: this module.
 RIG_ENV_PATH = Path(__file__).resolve().parents[1] / "state" / "rig_env.toml"
+"""The settings file, relative to the repository root. source: this module."""
 
-#: Only environment names with this prefix are taken from the file.
-#: source: every ct_gui setting is a CT_* variable.
 ENV_PREFIX = "CT_"
+"""Only environment names with this prefix are taken from the file.
+source: every ct_gui setting is a CT_* variable."""
 
-#: What the last load() applied (name -> value), for the log and /api/version.
 APPLIED: dict[str, str] = {}
+"""What the last load() applied (name -> value), for the log and /api/version."""
 
 
 def load(path: Path = RIG_ENV_PATH) -> dict[str, str]:

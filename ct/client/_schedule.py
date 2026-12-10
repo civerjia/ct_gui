@@ -28,8 +28,7 @@ which boards are there. source: the monitor holds off a link MONITOR_YIELD_S
 SNAPSHOT_POLL_S = 0.25
 """Between board-snapshot reads while waiting for fresh data. source: design
 choice (16 reads in SNAPSHOT_FRESH_WAIT_S). unit: s."""
-US_PER_MS = 1000
-"""Microseconds per millisecond (event times are us, notes show ms). unit: us/ms."""
+from ct.units import US_PER_MS  # noqa: E402  (the one unit table)
 NOTE_MAX_LISTED = 5
 """A note lists at most this many unmatched events; the rest are counted. source: design choice. unit: events."""
 

@@ -80,9 +80,11 @@ from ct.failures import note_failure  # noqa: E402
 # Record's .csv just stopped growing). Reference-counted per host so the real
 # arm/disarm only happens on a 0->1 / 1->0 transition of the user set.
 _DETECTOR_USERS: dict[str, set[str]] = {}
+"""Detector name -> set of users; arm/disarm only on a 0->1 / 1->0 transition."""
 
 
 _DETECTOR_LOCK = threading.Lock()
+"""Guards _DETECTOR_USERS."""
 
 
 def _adc_window_autoarm(host: str, n: int) -> dict[str, Any]:
@@ -100,12 +102,12 @@ def _adc_window_autoarm(host: str, n: int) -> dict[str, Any]:
     r = stm32_adc_window(host, n)
     if r.get("ok") or "not streaming" not in str(r.get("error", "")):
         return r                                   # worked, or failed for another reason
-    arm = adc_pulse_arm(host, 1000000)
+    arm = adc_pulse_arm(host, DETECTOR_ARM_RATE_HZ)
     if not arm.get("ok"):
         return {"ok": False, "auto_arm": "failed",
                 "error": f"ADC was not streaming and arming it failed: "
                          f"{arm.get('error') or arm.get('message') or arm}"}
-    time.sleep(0.25)
+    time.sleep(DETECTOR_ARM_SETTLE_S)
     if not _detector_is_converting(host):
         return {"ok": False, "auto_arm": "accepted-but-not-converting",
                 "error": "ADC was not streaming; the STM32 ACCEPTED the arm but is "
@@ -117,6 +119,24 @@ def _adc_window_autoarm(host: str, n: int) -> dict[str, Any]:
     if isinstance(r, dict):
         r["auto_armed"] = True
     return r
+
+
+DETECTOR_ARM_RATE_HZ = 1000000
+"""Sample rate the detector ADC is armed at when a window read finds it not streaming.
+source: adc_pulse_arm default (1 MSPS). unit: Hz."""
+
+
+DETECTOR_ARM_SETTLE_S = 0.25
+"""Wait after arming the detector before checking it converts. source: design choice. unit: s."""
+
+
+DETECTOR_CONVERT_CHECK_S = 0.12
+"""Interval between the two samples_seen reads that prove the detector is converting.
+source: design choice. unit: s."""
+
+
+PULSE_POLL_S = 0.3
+"""Pulse recorder poll period. source: design choice. unit: s."""
 
 
 def _detector_is_converting(host: str) -> bool:
@@ -133,7 +153,7 @@ def _detector_is_converting(host: str) -> bool:
         s0 = ((a.get("stm32") or {}).get("samples_seen"))
         if s0 is None:
             return False
-        time.sleep(0.12)
+        time.sleep(DETECTOR_CONVERT_CHECK_S)
         b = adc_pulse_diag(host)
         st = (b.get("stm32") or {})
         if st.get("detector_continuous_active") is not True:
@@ -279,7 +299,7 @@ class MeasurementRecorder:
                                 self.pulse_no_bg += 1
                         if evs:
                             f.flush()
-                    self._pulse_stop.wait(0.3)
+                    self._pulse_stop.wait(PULSE_POLL_S)
         except Exception as exc:   # keep the session alive; surface in status
             self._last_error = f"pulse recorder: {exc}"
 
@@ -314,6 +334,16 @@ class MeasurementRecorder:
 
 
 RECORDER = MeasurementRecorder()
+"""The process-wide measurement recorder."""
+
+
+DEFAULT_ACTIVE_MA = 2900
+"""Active setpoint assumed when a run does not name one. source: design choice (bench ACTIVE current). unit: mA."""
+
+
+NO_PEAK = -1 << 30
+"""Peak current below any real reading, the starting point of a running maximum.
+source: design choice. unit: mA."""
 
 
 class RunRecorder:
@@ -323,8 +353,12 @@ class RunRecorder:
     extra bridge traffic); during a run those samples are the CC-loop CACHED
     currents (no I2C). A filament counts as CONFIRMED if its peak measured current
     came within CONFIRM_MARGIN_MA of the active setpoint it was commanded to."""
-    CONFIRM_MARGIN_MA = 150       # peak within this of the active target = confirmed
-    ACTIVE_MIN_TARGET_MA = 2000   # a commanded target >= this means "was driven ACTIVE"
+    CONFIRM_MARGIN_MA = 150
+    """peak within this of the active target = confirmed
+    source: design choice. unit: mA."""
+    ACTIVE_MIN_TARGET_MA = 2000
+    """a commanded target >= this means "was driven ACTIVE"
+    source: design choice (separates ACTIVE targets from IDLE ones). unit: mA."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -335,17 +369,17 @@ class RunRecorder:
         self.tgt: dict[int, int] = {}     # filament -> peak commanded target mA (= active setpoint)
         self.samples = 0
         self.expect: set[int] = set()
-        self.active_mA = 2900
+        self.active_mA = DEFAULT_ACTIVE_MA
         self.report: dict | None = None
 
-    def start(self, expect=None, active_mA: int = 2900) -> None:
+    def start(self, expect=None, active_mA: int = DEFAULT_ACTIVE_MA) -> None:
         with self._lock:
             self.active = True
             self.started = time.time()
             self.peak, self.last, self.tgt = {}, {}, {}
             self.samples = 0
             self.expect = set(int(x) for x in (expect or []))
-            self.active_mA = int(active_mA or 2900)
+            self.active_mA = int(active_mA or DEFAULT_ACTIVE_MA)
             self.report = None
 
     def observe(self, rows) -> None:
@@ -357,10 +391,10 @@ class RunRecorder:
                 fil = r.get("index")
                 if fil is None:
                     continue
-                mA = int(r.get("current_mA") or 0)
-                self.last[fil] = mA
-                if mA > self.peak.get(fil, -1 << 30):
-                    self.peak[fil] = mA
+                current_ma = int(r.get("current_mA") or 0)
+                self.last[fil] = current_ma
+                if current_ma > self.peak.get(fil, NO_PEAK):
+                    self.peak[fil] = current_ma
                 tg = int(r.get("target_mA") or 0)
                 if tg > self.tgt.get(fil, 0):
                     self.tgt[fil] = tg   # max target seen = the ACTIVE setpoint
@@ -406,6 +440,7 @@ class RunRecorder:
 
 
 RUN_RECORDER = RunRecorder()
+"""The process-wide run recorder."""
 
 
 def _write_run_report(report: dict | None) -> None:
@@ -458,6 +493,9 @@ def do_scan() -> list[dict[str, Any]]:
 # "not defined" -- goto definition stopped working. tests/test_star_exports.py
 # fails if this falls out of step with the module's globals.
 __all__ = [
+    "BOARDS_PER_CHANNEL", "BYTE_MASK", "CC_ARRIVAL_NAMES", "I2C_CHANNELS_PER_CONTROLLER", "DIAGNOSIS_TIMEOUT_S", "HV_GET_ALL_BYTES", "HV_REPLY_BYTES", "HV_SET_BIT", "HV_SET_MULTI_CHANNEL", "HV_VG_REPLY_BYTES", "LOG_BACKUP_COUNT", "LOG_MAX_BYTES", "MS_PER_S", "PAGED_READ_ENTRIES", "PAGED_READ_MAX_PAGES", "READ_TIMEOUT_S", "SECONDS_PER_HOUR", "TCA_CHIP_BYTES", "TCA_READ_REPLY_BYTES",
+    "DEFAULT_ACTIVE_MA", "DETECTOR_ARM_RATE_HZ", "DETECTOR_ARM_SETTLE_S", "DETECTOR_CONVERT_CHECK_S", "NO_PEAK", "PULSE_POLL_S",
+    "CC_ARRIVAL_MASK", "CC_BASE_MASK", "CC_STALE", "CC_UNAVAILABLE", "TELEMETRY_INVALID_MIN",
     "DOWNLOAD_FRAME_TIMEOUTS_S",
     "DOWNLOAD_WINDOW",
     "DOWNLOAD_PARALLEL",

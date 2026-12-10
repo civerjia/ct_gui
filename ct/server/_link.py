@@ -70,10 +70,38 @@ from ct.paths import WEB_DIR as STATIC_DIR  # noqa: E402
 
 from ._common import *  # noqa: F401,F403
 from ._wire import *  # noqa: F401,F403
+from ct.protocol import PIPELINE_WINDOW  # noqa: E402  (send_pipeline's default, one definition)
 from ct.failures import note_failure  # noqa: E402
 
 
-def _pipeline_reliable(link, reqs, window=8, timeout=2.5, retries=2, on_progress=None):
+
+
+PIPELINE_RETRY_TIMEOUT_S = 2.5
+"""Reply timeout of the serial re-send of a failed pipelined frame.
+source: design choice. unit: s."""
+
+
+HTTP_HIST_LEN = 240
+"""Recent ESP32 HTTP round trips kept for link_quality(). source: design choice. unit: samples."""
+
+
+POLL_JOIN_TIMEOUT_S = 0.4
+"""How long stopping a link waits for its poll thread. source: design choice. unit: s."""
+
+
+PING_TIMEOUT_S = 0.6
+"""Reply timeout of the background PING. source: design choice. unit: s."""
+
+
+LINK_QUALITY_WINDOW_S = 60.0
+"""Default look-back window of link_quality(). source: design choice. unit: s."""
+
+
+LATENCY_P95_FRACTION = 0.95
+"""Quantile reported as p95 latency. source: definition of the 95th percentile. unit: fraction."""
+
+
+def _pipeline_reliable(link, reqs, window=PIPELINE_WINDOW, timeout=PIPELINE_RETRY_TIMEOUT_S, retries=2, on_progress=None):
     """Pipeline `reqs` (fast when the link is fast), then SERIALLY retry any frame
     that failed/timed out. On a slow or variable link send_pipeline silently drops
     frames (per-frame deadlines expire while the ESP32 serializes the burst); the
@@ -93,13 +121,8 @@ def _pipeline_reliable(link, reqs, window=8, timeout=2.5, retries=2, on_progress
     return results
 
 
-#: Timeouts for successive tries of a request that is safe to repeat. A late
-#: reply is the normal failure on this link -- the master ESP32 has been seen
-#: holding an RP2350 reply for 0.72 s while it served STM32 HTTP traffic, and
-#: the RP2350 itself answers in >1 s while every board runs its CC loop -- so a
-#: single 1 s try turned a slow answer into "cannot confirm", "disarm failed"
-#: and failed downloads (2026-10-06, liuxing_api run: 9 + 7 + many).
 RETRY_TIMEOUTS_S = (1.0, 2.0, 3.0)
+"""Per-attempt reply timeouts of a control-link command. source: bench, liuxing_api run 2026-10-06. unit: s."""
 
 
 def request_retry(link, frame_type: int, payload: bytes = b"", flags: int = 0,
@@ -166,7 +189,7 @@ class ControllerLink:
         self._rssi_logged_at = 0.0
         self._rssi_recent: deque = deque(maxlen=self.RSSI_LOG_WINDOW)
         self._stm_seen: dict = {}
-        self._http_hist: deque = deque(maxlen=240)
+        self._http_hist: deque = deque(maxlen=HTTP_HIST_LEN)
         # monotonic time this link's bridge went down and stayed down (None =
         # up, or never connected). auto_connect replaces a host that has been
         # gone this long when another bridge appears (a swapped ESP32).
@@ -227,7 +250,7 @@ class ControllerLink:
     def disconnect(self) -> None:
         with self._lock:
             self._stop_poll()
-            with _suppress():
+            with _Suppress():
                 self.client.disconnect()
             self.host = None
             self.down_since = None
@@ -266,7 +289,7 @@ class ControllerLink:
         t = self._poll_thread
         self._poll_thread = None
         if t and t.is_alive() and t is not threading.current_thread():
-            t.join(timeout=0.4)
+            t.join(timeout=POLL_JOIN_TIMEOUT_S)
 
     def set_poll_paused(self, paused: bool) -> None:
         """Pause/resume the background PING. Held by exclusive bench ops (e.g. the
@@ -337,9 +360,9 @@ class ControllerLink:
             t0 = time.monotonic()
             if t0 >= self._poll_pause_until:
                 try:
-                    self.client.send_request(PING_TYPE, PING_PAYLOAD, timeout=0.6)
+                    self.client.send_request(PING_TYPE, PING_PAYLOAD, timeout=PING_TIMEOUT_S)
                     self.rp_last = time.time()
-                    self.rp_rtt_ms = (time.monotonic() - t0) * 1000.0
+                    self.rp_rtt_ms = (time.monotonic() - t0) * MS_PER_S
                 except Exception as exc:
                     note_failure("_poll: self.client.send_request", exc)
                 # A link that is "connected" but carries nothing: the TCP socket
@@ -383,7 +406,7 @@ class ControllerLink:
                 err = str(stm.get("error") or "")
                 failed = "timed out" in err or "refused" in err or "unreachable" in err.lower()
                 self._http_hist.append((time.monotonic(),
-                                        None if failed else (time.monotonic() - t_http) * 1000.0))
+                                        None if failed else (time.monotonic() - t_http) * MS_PER_S))
                 if time.monotonic() - self._wifi_at >= WIFI_DIAG_PERIOD_S:
                     self._wifi_at = time.monotonic()
                     w = fetch_wifi_diag(host)
@@ -396,6 +419,7 @@ class ControllerLink:
     # above the ESP32's own 5 s window, so a hiccup, an STM32 reset or its OTA
     # never does it -- only a board that is really gone.
     STM32_OFFLINE_S = 60.0
+    """An STM32 silent this long is really gone. source: design choice. unit: s."""
 
     def stm32_offline_reason(self) -> str | None:
         """Why this link's STM32 cannot answer, from the LAST GOOD status: a fetch
@@ -417,10 +441,10 @@ class ControllerLink:
         age = good.get("age_ms")
         if not isinstance(age, (int, float)):
             return None
-        silent = age / 1000.0 + since_read
+        silent = age / MS_PER_S + since_read
         if silent < self.STM32_OFFLINE_S:
             return None
-        span = f"{silent / 3600:.1f} h" if silent >= 3600 else f"{silent:.0f} s"
+        span = f"{silent / SECONDS_PER_HOUR:.1f} h" if silent >= SECONDS_PER_HOUR else f"{silent:.0f} s"
         return f"{self.name}'s STM32 has been silent for {span}"
 
     #: Called as hook(link) in a thread of its own after every STM32 restart
@@ -481,6 +505,7 @@ class ControllerLink:
     # measurements). hb_fails is logged when it grows.
     STM_LOGGED_FIELDS = ("stm_state", "stm_flags", "hv_feedback_lost", "link_alive",
                          "i2c_present_bits", "reset_flags", "fw_build")
+    """STM32 status fields whose changes are logged."""
 
     def _note_stm_changes(self, stm: dict) -> None:
         if not isinstance(stm, dict) or stm.get("error"):
@@ -507,8 +532,11 @@ class ControllerLink:
     # and at least once an hour. Single reads swing +-8 dB (2026-11-30: a 5 dB
     # step on raw reads logged a line every 10 s).
     RSSI_LOG_STEP_DB = 6
+    """A line is logged when the median RSSI moves this far from the last logged value. source: bench, 2026-11-30 (single reads swing +-8 dB). unit: dB."""
     RSSI_LOG_EVERY_S = 3600.0
+    """An RSSI line is logged at least this often. source: design choice. unit: s."""
     RSSI_LOG_WINDOW = 6
+    """Number of RSSI reads whose median is compared (~1 min). source: design choice. unit: reads."""
 
     def _log_rssi(self, w: dict) -> None:
         v = w.get("rssi")
@@ -531,7 +559,7 @@ class ControllerLink:
                     self.name, med, len(vals), vals[0], vals[-1], how, w.get("ap_bssid"), w.get("channel"))
             self._rssi_logged, self._rssi_logged_at = med, now
 
-    def link_quality(self, window_s: float = 60.0) -> dict[str, Any]:
+    def link_quality(self, window_s: float = LINK_QUALITY_WINDOW_S) -> dict[str, Any]:
         """WiFi signal and recent latency, the ESP32 alone and the RP2350
         behind it. None fields when there is nothing to report, never 0."""
         cut = time.monotonic() - window_s
@@ -547,7 +575,7 @@ class ControllerLink:
             "wifi_error": w.get("error"),
             "wifi_age_s": round(time.time() - w["at"], 1) if w.get("at") else None,
             "esp32_http_avg_ms": round(sum(ok) / len(ok), 1) if ok else None,
-            "esp32_http_p95_ms": round(ok[min(len(ok) - 1, int(0.95 * (len(ok) - 1) + 0.5))], 1) if ok else None,
+            "esp32_http_p95_ms": round(ok[min(len(ok) - 1, int(LATENCY_P95_FRACTION * (len(ok) - 1) + 0.5))], 1) if ok else None,
             "esp32_http_failed": sum(1 for ms in h if ms is None),
             "esp32_http_requests": len(h),
             "rp2350_avg_ms": (t.get("answer_ms") or {}).get("avg"),
@@ -558,7 +586,7 @@ class ControllerLink:
 
     def status(self) -> dict[str, Any]:
         now = time.time()
-        rp_age = None if self.rp_last == 0 else (now - self.rp_last) * 1000.0
+        rp_age = None if self.rp_last == 0 else (now - self.rp_last) * MS_PER_S
         stm = self.stm or {}
         return {
             "name": self.name,
@@ -586,7 +614,7 @@ class ControllerLink:
         }
 
 
-class _suppress:
+class _Suppress:
     def __enter__(self): return self
     def __exit__(self, *a): return True
 
@@ -595,6 +623,7 @@ CONTROLLERS: dict[int, ControllerLink] = {
     1: ControllerLink("Power 1"),
     2: ControllerLink("Power 2"),
 }
+"""The two power controllers by 1-based index."""
 
 
 # Every name above, for `from ... import *` (underscore names included).
@@ -603,6 +632,9 @@ CONTROLLERS: dict[int, ControllerLink] = {
 # "not defined" -- goto definition stopped working. tests/test_star_exports.py
 # fails if this falls out of step with the module's globals.
 __all__ = [
+    "BOARDS_PER_CHANNEL", "BYTE_MASK", "CC_ARRIVAL_NAMES", "I2C_CHANNELS_PER_CONTROLLER", "DIAGNOSIS_TIMEOUT_S", "HV_GET_ALL_BYTES", "HV_REPLY_BYTES", "HV_SET_BIT", "HV_SET_MULTI_CHANNEL", "HV_VG_REPLY_BYTES", "LOG_BACKUP_COUNT", "LOG_MAX_BYTES", "MS_PER_S", "PAGED_READ_ENTRIES", "PAGED_READ_MAX_PAGES", "READ_TIMEOUT_S", "SECONDS_PER_HOUR", "TCA_CHIP_BYTES", "TCA_READ_REPLY_BYTES",
+    "HTTP_HIST_LEN", "LATENCY_P95_FRACTION", "LINK_QUALITY_WINDOW_S", "PING_TIMEOUT_S", "PIPELINE_RETRY_TIMEOUT_S", "PIPELINE_WINDOW", "POLL_JOIN_TIMEOUT_S",
+    "CC_ARRIVAL_MASK", "CC_BASE_MASK", "CC_STALE", "CC_UNAVAILABLE", "TELEMETRY_INVALID_MIN",
     "DOWNLOAD_FRAME_TIMEOUTS_S",
     "DOWNLOAD_WINDOW",
     "DOWNLOAD_PARALLEL",
@@ -635,7 +667,7 @@ __all__ = [
     "_ORDER_LOCK", "_SINGLE_0X3A_TRUSTED", "_TPS_IOUT_LIMIT_REG", "_coerce_bytes",
     "_coerce_int", "_is_read_command", "_le", "_pipeline_reliable", "_popcount",
     "RETRY_TIMEOUTS_S", "request_retry", "shv_status_retry",
-    "_setup_logging", "_status_err", "_status_ok", "_suppress", "_u16", "_u32",
+    "_setup_logging", "_status_err", "_status_ok", "_Suppress", "_u16", "_u32",
     "_unpack_spi_shot", "adc_get_burst", "adc_pulse_arm", "adc_pulse_diag",
     "adc_pulse_disarm", "adc_ready_arm", "adc_ready_disarm", "adc_ready_renew",
     "adc_ready_status", "adc_ring_peek", "adc_ring_start", "adc_ring_stop",

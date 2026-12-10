@@ -81,6 +81,7 @@ BACKEND_VERSION: dict = {"commit": None, "dirty": False}
 # See SAFETY_* in the constants section for the rules. State, not constants, so
 # it lives here with the code that owns it.
 _SAFETY_LOCK = threading.Lock()
+"""Guards the dead-man safety state."""
 
 
 _SAFETY = {
@@ -89,10 +90,12 @@ _SAFETY = {
     "active_fallback": SAFETY_ACTIVE_FALLBACK,
     "hv_timeout_s": SAFETY_HV_TIMEOUT_S,
 }
+"""Dead-man safety settings (enabled flag and timeouts)."""
 
 
 # Last COMMAND that touched each thing, monotonic. Reads never write these.
 _SAFETY_TOUCH_FIL: dict[int, float] = {}
+"""FID -> monotonic time of the last COMMAND that touched it."""
 
 
 # What the backend last COMMANDED the rails to. The STM32 pin is the truth, but
@@ -103,11 +106,13 @@ _SAFETY_TOUCH_FIL: dict[int, float] = {}
 # confirmed). Not read back: the watchdog's clear-all is idempotent, so acting
 # on "maybe closed" costs nothing and missing a closed one costs a lot.
 _GRID_CLOSED: set[int] = set()
+"""FIDs whose grid MOSFET was last commanded closed (or whose open could not be confirmed)."""
 
 
 # What the watchdog has done, for /api/safety and the log. A count that never
 # moves is how you know it has never had to act.
 _SAFETY_EVENTS: list[dict] = []
+"""What the watchdog has done, for /api/safety and the log."""
 
 
 # FID -> monotonic time it was last hot (commanded ACTIVE/VOLTAGE, or commanded
@@ -133,13 +138,14 @@ def safety_touch_filaments(fids, when: float | None = None) -> None:
 # Set by the server: (kind, event) -> keeps the evidence around an incident
 # (see incident_note). Here only so _safety_record can call it.
 INCIDENT_HOOK: list = [None]
+"""Set by the server: (kind, event) -> keeps the evidence around an incident."""
 
 
 def _safety_record(kind: str, detail: dict) -> None:
     ev = {"kind": kind, "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), **detail}
     with _SAFETY_LOCK:
         _SAFETY_EVENTS.append(ev)
-        del _SAFETY_EVENTS[:-100]
+        del _SAFETY_EVENTS[:-SAFETY_EVENTS_KEPT]
     log.warning("safety-watchdog: %s %s", kind, detail)
     if INCIDENT_HOOK[0]:
         try:
@@ -148,25 +154,35 @@ def _safety_record(kind: str, detail: dict) -> None:
             log.warning("incident evidence not started for %s: %s", kind, exc)
 
 
-FORCE_OFF_DEADLINE_S = 15.0      # keep trying this long before reporting a switch stuck ON
+SAFETY_EVENTS_KEPT = 100
+"""Watchdog events kept for /api/safety. source: design choice. unit: events."""
+
+
+FORCE_OFF_RETRY_S = 0.2
+"""Pause between force-off rounds. source: design choice. unit: s."""
+
+
+FORCE_OFF_DEADLINE_S = 15.0
+"""keep trying this long before reporting a switch stuck ON
+source: design choice. unit: s."""
 
 
 def _hv_bytes(link: "ControllerLink") -> tuple[list[int], list[int]] | None:
     """(desired[8], feedback[8]) with feedback REALLY re-read from the 165s
     (0x14 mask 0xFF), desired from 0x13. None if either read fails."""
-    fb = link.request(HV_REFRESH_FEEDBACK, bytes([0xFF]), flags=0, timeout=2.0)
+    fb = link.request(HV_REFRESH_FEEDBACK, bytes([BYTE_MASK]), flags=0, timeout=2.0)
     fraw = fb.get("raw") if isinstance(fb, dict) else None
-    if not fraw or len(fraw) < 9 or fraw[0] != 0x00:
+    if not fraw or len(fraw) < HV_REPLY_BYTES or fraw[0] != 0x00:
         return None
     # RP2350 v3 (2026-11-24) appends 8 bytes: the second 165 = MOSFET Vg
     # feedback, read in the same shift. Kept on the link (hv_vg_of); only
     # controllers whose sub-boards really carry it are trusted (vg_trusted).
-    link.last_vg = (time.monotonic(), list(fraw[9:17])) if len(fraw) >= 17 else None
-    cur = link.request(0x13, b"", flags=0, timeout=2.0)
+    link.last_vg = (time.monotonic(), list(fraw[HV_REPLY_BYTES:HV_VG_REPLY_BYTES])) if len(fraw) >= HV_VG_REPLY_BYTES else None
+    cur = link.request(HV_GET_ALL_BYTES, b"", flags=0, timeout=2.0)
     craw = cur.get("raw") if isinstance(cur, dict) else None
-    if not craw or len(craw) < 9 or craw[0] != 0x00:
+    if not craw or len(craw) < HV_REPLY_BYTES or craw[0] != 0x00:
         return None
-    return list(craw[1:9]), list(fraw[1:9])
+    return list(craw[1:HV_REPLY_BYTES]), list(fraw[1:HV_REPLY_BYTES])
 
 
 #: Which controllers' sub-boards report MOSFET Vg on the second 165 (v3.1
@@ -196,9 +212,9 @@ def tca_vg_channel(link: "ControllerLink", ch: int) -> int | None:
         note_failure("tca_vg_channel: link.client.send_request", exc)
         return None
     raw = resp.get("raw") or []
-    if resp.get("status_code") != 0x00 or len(raw) < 22 or not raw[2 + 5 + 4]:
+    if resp.get("status_code") != 0x00 or len(raw) < TCA_READ_REPLY_BYTES or not raw[2 + TCA_CHIP_BYTES + 4]:
         return None
-    return int(raw[2 + 5 + 1])
+    return int(raw[2 + TCA_CHIP_BYTES + 1])
 
 
 def fitted_mask(controller: int, ch: int) -> int:
@@ -207,7 +223,7 @@ def fitted_mask(controller: int, ch: int) -> int:
     import sys
     srv = sys.modules.get("ct.server._server")
     try:
-        return sum(1 << pos for pos in range(8)
+        return sum(1 << pos for pos in range(BOARDS_PER_CHANNEL)
                    if srv.MAPPING.filament_for_board(int(controller) - 1, ch, pos) is not None)
     except Exception as exc:
         note_failure("fitted_mask: sum", exc)
@@ -224,7 +240,7 @@ def vg_mask(controller: int, ch: int) -> int:
     except Exception as exc:
         note_failure("vg_mask: srv.vg_ignored_mask", exc)
         ign = 0
-    return fitted_mask(controller, ch) & ~ign & 0xFF
+    return fitted_mask(controller, ch) & ~ign & BYTE_MASK
 
 
 def used_channel_mask(controller: int) -> int:
@@ -237,11 +253,11 @@ def used_channel_mask(controller: int) -> int:
     import sys
     srv = sys.modules.get("ct.server._server")
     try:
-        m = int(srv.MAPPING.channel_mask(int(controller) - 1)) & 0xFF if srv else 0
+        m = int(srv.MAPPING.channel_mask(int(controller) - 1)) & BYTE_MASK if srv else 0
     except Exception as exc:
         note_failure("used_channel_mask: int", exc)
         m = 0
-    return m or 0xFF
+    return m or BYTE_MASK
 
 
 def force_grid_off(link: "ControllerLink", controller: int, masks: dict[int, int] | None = None,
@@ -256,8 +272,9 @@ def force_grid_off(link: "ControllerLink", controller: int, masks: dict[int, int
     first -- the /SRCLR clear-all, which works even while the PIO owns the shift
     pins (when HV_SET_* is refused) -- and keeps going until FORCE_OFF_DEADLINE_S.
     Returns {ok, rounds, disarmed, still_on: {ch: mask}, error?}."""
-    want = {int(c): int(m) & 0xFF for c, m in (masks or {c: 0xFF for c in range(8)}).items()
-            if int(m) & 0xFF}
+    want = {int(c): int(m) & BYTE_MASK
+            for c, m in (masks or {c: BYTE_MASK for c in range(I2C_CHANNELS_PER_CONTROLLER)}).items()
+            if int(m) & BYTE_MASK}
     # What must READ open to call it done: everything written, except that a
     # whole-controller clear (masks=None) is judged only on the channels in
     # use. An unused channel has no boards, its 165 inputs float, and it reads
@@ -276,13 +293,14 @@ def force_grid_off(link: "ControllerLink", controller: int, masks: dict[int, int
             if rounds > 1:
                 link.request(SHV_DISARM, b"", flags=0, timeout=2.0)
                 disarmed = True
-            if set(want) == set(range(8)) and all(m == 0xFF for m in want.values()):
-                link.request(0x15, bytes([0xFF]) + bytes(8) + bytes([2]), flags=0, timeout=3.0)
+            if set(want) == set(range(I2C_CHANNELS_PER_CONTROLLER)) and all(m == BYTE_MASK for m in want.values()):
+                link.request(HV_SET_MULTI_CHANNEL, bytes([BYTE_MASK]) + bytes(I2C_CHANNELS_PER_CONTROLLER) + bytes([2]),
+                             flags=0, timeout=3.0)
             else:
                 for ch, m in want.items():
-                    for bit in range(8):
+                    for bit in range(BOARDS_PER_CHANNEL):
                         if m & (1 << bit):
-                            link.request(0x10, bytes([ch, bit, 0, 2]), flags=0, timeout=2.0)
+                            link.request(HV_SET_BIT, bytes([ch, bit, 0, 2]), flags=0, timeout=2.0)
             got = _hv_bytes(link)
             if got is None:
                 last_err = "read-back failed"
@@ -297,7 +315,7 @@ def force_grid_off(link: "ControllerLink", controller: int, masks: dict[int, int
             last_err = str(exc)
         if time.monotonic() >= deadline:
             break
-        time.sleep(0.2)
+        time.sleep(FORCE_OFF_RETRY_S)
     ok = not still_on and last_err is None
     out = {"ok": ok, "rounds": rounds, "disarmed": disarmed}
     # "Confirmed" above is the 595 read-back (upstream of the 33R). Where the
@@ -330,14 +348,14 @@ def force_grid_off(link: "ControllerLink", controller: int, masks: dict[int, int
 def _masks_text(masks: dict[int, int]) -> str:
     """{0: 0b1100} -> 'CH1.3, CH1.4' (1-based, as the GUI names them); a whole
     channel is 'CH2 (all)', every channel 'all switches'."""
-    if len(masks) == 8 and all(m & 0xFF == 0xFF for m in masks.values()):
+    if len(masks) == I2C_CHANNELS_PER_CONTROLLER and all(m & BYTE_MASK == BYTE_MASK for m in masks.values()):
         return "all switches"
     names = []
     for c, m in sorted(masks.items()):
-        if m & 0xFF == 0xFF:
+        if m & BYTE_MASK == BYTE_MASK:
             names.append(f"CH{c + 1} (all)")
         else:
-            names += [f"CH{c + 1}.{b + 1}" for b in range(8) if m & (1 << b)]
+            names += [f"CH{c + 1}.{b + 1}" for b in range(BOARDS_PER_CHANNEL) if m & (1 << b)]
     return ", ".join(names) or "none"
 
 
@@ -399,6 +417,7 @@ def _safety_schedule_running() -> tuple[bool, str | None]:
 # The IDLE current (mA) each FID was last commanded to -- what a timed ACTIVE
 # returns to when the caller does not name one.
 LAST_IDLE_MA: dict[int, int] = {}
+"""The IDLE current (mA) each FID was last commanded to -- what a timed ACTIVE returns to when the caller does not name one."""
 
 
 # ── IDLE in voltage mode (2026-11-02) ───────────────────────────────────────
@@ -412,29 +431,37 @@ class IdleMv(int):
     """An IDLE to go back to, in mV (voltage mode). A plain int is mA."""
 
 
-IDLE_VOLT_NOW: dict[int, int] = {}      # FID -> mV, while at voltage IDLE
+IDLE_VOLT_NOW: dict[int, int] = {}
+"""FID -> mV, while at voltage IDLE"""
 # Called (no lock held) whenever IDLE_VOLT_NOW changes: the server saves it, so
 # a restarted backend still knows which firmware VOLTAGE is an IDLE -- without
 # it every voltage IDLE read back as heating, and an HV guard trip would STOP
 # them all.
 IDLE_V_HOOK: list = [None]
+"""Set by the server: called (no lock held) whenever IDLE_VOLT_NOW changes, so it can be saved."""
 # What each FID was last idled at: int = mA (CC), IdleMv = mV. The default a
 # timed ACTIVE/VOLTAGE returns to.
 LAST_IDLE: dict[int, int] = {}
+"""What each FID was last idled at: int = mA (CC), IdleMv = mV. The default a timed ACTIVE/VOLTAGE returns to."""
 # Per-filament IDLE voltage: {FID: {"mV", "mA", "at_mA", "learned"}} -- learned
 # from the filament's own voltage at its CC IDLE, or set by hand. Loaded and
 # saved by the server (STATE_DIR/idle_voltage.json).
 IDLE_MV_TABLE: dict[int, dict] = {}
+"""Per-filament IDLE voltage {FID: {mV, mA, at_mA, learned}}, saved by the server (STATE_DIR/idle_voltage.json)."""
 # No IDLE voltage above this: an "IDLE" is not allowed to heat like ACTIVE.
 # The learned ones are 2.1-2.9 V at 1200 mA (2026-11-02).
 IDLE_V_CEILING_MV = 4000
+"""No IDLE voltage above this. source: bench, learned ones are 2.1-2.9 V at 1200 mA (2026-11-02). unit: mV."""
 # A voltage IDLE is warm when the voltage has arrived, it has been held this
 # long, and the current says the filament is there (an open filament's voltage
 # arrives too): at least IDLE_V_MIN_FRAC of the current it was learned at, or
 # IDLE_V_MIN_MA when that is not known.
 IDLE_V_WARM_HOLD_S = 10.0
+"""source: design choice. unit: s."""
 IDLE_V_MIN_FRAC = 0.5
+"""source: design choice. unit: fraction of the learned current."""
 IDLE_V_MIN_MA = 300
+"""source: design choice. unit: mA."""
 
 
 def is_idle(fid: int, st: int | None = None) -> bool:
@@ -457,6 +484,7 @@ def is_hot(fid: int, st: int | None = None) -> bool:
 # walks the filament back to IDLE when it passes. ANY later state command for
 # that FID clears it (note_power_state), so a STOP or a new IDLE always wins.
 ACTIVE_DEADLINES: dict[int, tuple[float, int]] = {}
+"""Timed ACTIVE: FID -> (monotonic deadline, IDLE mA to return to)."""
 
 
 # When each FID last LEFT ACTIVE (monotonic). A filament that was at firing
@@ -466,12 +494,15 @@ ACTIVE_DEADLINES: dict[int, tuple[float, int]] = {}
 # re-sent IDLE restarts its settle test, so a hot filament could be refused
 # ACTIVE for tens of seconds (2026-10-02 17:26, filament 16).
 LAST_ACTIVE_LEFT: dict[int, float] = {}
+"""When each FID last LEFT ACTIVE (monotonic)."""
 WARM_AFTER_ACTIVE_S = 30.0
+"""How long a filament that just left ACTIVE counts as warm. source: bench, 2026-10-02 17:26 filament 16. unit: s."""
 
 # When each FID ENTERED IDLE (monotonic) -- from another state, not on a
 # re-sent IDLE: the same IDLE again does not cool a filament, so it must not
 # restart the "held at IDLE long enough" clock the ACTIVE guard uses.
 IDLE_SINCE: dict[int, float] = {}
+"""When each FID ENTERED IDLE (monotonic), not on a re-sent IDLE."""
 
 
 def note_active_transition(fid: int, old_state, new_state: int, when: float,
@@ -503,7 +534,9 @@ def note_active_transition(fid: int, old_state, new_state: int, when: float,
 # combined_clients). The owner is the request's session (X-CT-Session, set by
 # backend-side remote sessions) or its X-CT-Client, captured per request thread.
 POWER_OWNER: dict[int, str] = {}
+"""FID -> who last commanded its power state."""
 _REQUEST_OWNER = threading.local()
+"""Per request thread: the client name captured from X-CT-Client."""
 
 
 def set_request_owner(owner: str | None) -> None:
@@ -579,8 +612,11 @@ def set_active_deadlines(fids, active_s: float, idle_ma: dict) -> None:
 # IDLE_WARM_TOL_MA (or IDLE_WARM_TOL_FRAC of target, whichever is larger) of its
 # target, IS warm even if the CC loop's arrival flag says "ramping".
 IDLE_WARM_HOLD_S = 10.0
+"""source: design choice. unit: s."""
 IDLE_WARM_TOL_MA = 100
+"""source: design choice. unit: mA."""
 IDLE_WARM_TOL_FRAC = 0.08
+"""source: design choice. unit: fraction of the target."""
 
 
 def ladder_blocks_active(fid: int, arrival: str | None = None,
@@ -698,6 +734,9 @@ def _with_dead_stopped(out: dict, stopped: dict) -> dict:
 # "not defined" -- goto definition stopped working. tests/test_star_exports.py
 # fails if this falls out of step with the module's globals.
 __all__ = [
+    "BOARDS_PER_CHANNEL", "BYTE_MASK", "CC_ARRIVAL_NAMES", "I2C_CHANNELS_PER_CONTROLLER", "DIAGNOSIS_TIMEOUT_S", "HTTP_HIST_LEN", "HV_GET_ALL_BYTES", "HV_REPLY_BYTES", "HV_SET_BIT", "HV_SET_MULTI_CHANNEL", "HV_VG_REPLY_BYTES", "LATENCY_P95_FRACTION", "LINK_QUALITY_WINDOW_S", "LOG_BACKUP_COUNT", "LOG_MAX_BYTES", "MS_PER_S", "PAGED_READ_ENTRIES", "PAGED_READ_MAX_PAGES", "PING_TIMEOUT_S", "PIPELINE_RETRY_TIMEOUT_S", "PIPELINE_WINDOW", "POLL_JOIN_TIMEOUT_S", "READ_TIMEOUT_S", "SECONDS_PER_HOUR", "TCA_CHIP_BYTES", "TCA_READ_REPLY_BYTES",
+    "FORCE_OFF_RETRY_S", "SAFETY_EVENTS_KEPT",
+    "CC_ARRIVAL_MASK", "CC_BASE_MASK", "CC_STALE", "CC_UNAVAILABLE", "TELEMETRY_INVALID_MIN",
     "DOWNLOAD_FRAME_TIMEOUTS_S",
     "DOWNLOAD_WINDOW",
     "DOWNLOAD_PARALLEL",
@@ -738,7 +777,7 @@ __all__ = [
     "_SAFETY_LOCK", "_SAFETY_TOUCH_FIL", "_SINGLE_0X3A_TRUSTED", "_TPS_IOUT_LIMIT_REG",
     "_coerce_bytes", "_coerce_int", "_is_read_command", "_le", "_pipeline_reliable",
     "_popcount", "_safety_open_grid", "FORCE_OFF_DEADLINE_S", "_hv_bytes", "vg_trusted", "hv_vg_of", "tca_vg_channel", "fitted_mask", "vg_mask", "force_grid_off", "used_channel_mask", "_masks_text", "_safety_record", "_safety_schedule_running",
-    "_setup_logging", "_status_err", "_status_ok", "_suppress", "_u16", "_u32",
+    "_setup_logging", "_status_err", "_status_ok", "_Suppress", "_u16", "_u32",
     "_unpack_spi_shot", "_with_dead_stopped", "adc_get_burst", "adc_pulse_arm",
     "adc_pulse_diag", "adc_pulse_disarm", "adc_ready_arm", "adc_ready_disarm",
     "adc_ready_renew", "adc_ready_status", "adc_ring_peek", "adc_ring_start",

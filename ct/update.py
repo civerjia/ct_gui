@@ -64,14 +64,40 @@ import zipfile
 from pathlib import Path
 from ct.failures import note_failure  # noqa: E402
 
-REPO_DIR = Path(__file__).resolve().parents[1]   # the repository root (this file is ct/update.py)
+REPO_DIR = Path(__file__).resolve().parents[1]
+"""the repository root (this file is ct/update.py)"""
+SHORT_SHA_LEN = 7
+"""Characters of a commit hash shown and compared. source: git's default abbreviation. unit: characters."""
+TREE_HASH_LEN = 10
+"""Characters of the tree hash reported by version(). source: design choice. unit: characters."""
+GIT_LS_TIMEOUT_S = 10.0
+"""Timeout of `git ls-files`. source: design choice. unit: s."""
+GIT_REV_TIMEOUT_S = 5.0
+"""Timeout of `git rev-parse`. source: design choice. unit: s."""
+EXIT_SIGINT = 130
+"""Exit status of a process ended by Ctrl-C. source: POSIX shells, 128 + SIGINT(2). unit: exit code."""
+PIP_TAIL_CHARS = 400
+"""Characters of pip's output kept in the failure message. source: design choice. unit: characters."""
+WRITE_ATTEMPTS = 10
+"""Tries to write one file while a sync client may hold it open. source: design choice. unit: tries."""
+WRITE_RETRY_S = 0.3
+"""Pause between write tries. source: design choice. unit: s."""
+BACKED_UP_SHOWN = 8
+"""Backed-up file names listed in the update message. source: design choice. unit: files."""
 GITHUB_REPO = os.environ.get("CT_UPDATE_REPO", "civerjia/ct_gui")
+"""GitHub repository the updater follows (CT_UPDATE_REPO overrides). source: the ct_gui public repository."""
 GITHUB_BRANCH = os.environ.get("CT_UPDATE_BRANCH", "main")
+"""Branch the updater follows (CT_UPDATE_BRANCH overrides). source: the ct_gui public repository."""
 FETCH_TIMEOUT_S = 5.0
+"""Timeout of a version-check request. source: design choice. unit: s."""
 DOWNLOAD_TIMEOUT_S = 60.0
+"""Timeout of the update download. source: design choice. unit: s."""
 MANIFEST = REPO_DIR / ".ct_version"
+"""File recording the installed version."""
 UPDATE_LOG = REPO_DIR / "logs" / "update.log"
+"""Log of update attempts."""
 BACKUP_DIR = REPO_DIR / "logs" / "update_backup"
+"""Where replaced files are backed up before an update."""
 
 
 def _record(msg: str) -> None:
@@ -93,8 +119,10 @@ def _record(msg: str) -> None:
 # backend.log (update runs before the backend's logging is set up), and the
 # reason the last update did NOT happen, for the GUI. An update that did not
 # apply must never be silent: console, update.log, backend.log and the GUI.
-RUN_MESSAGES: list[tuple[str, str]] = []      # (level "info"|"warning", text)
+RUN_MESSAGES: list[tuple[str, str]] = []
+"""(level "info"|"warning", text)"""
 LAST_UPDATE_PROBLEM: str | None = None
+"""The last update problem, if any."""
 
 
 def _warn(msg: str, level: str = "info") -> None:
@@ -136,7 +164,7 @@ def _git_files() -> list[str] | None:
     """The tracked files under this directory, via git -- the dev copy only."""
     try:
         r = subprocess.run(["git", "-C", str(REPO_DIR), "ls-files", "-z", "--", "."],
-                           capture_output=True, timeout=10.0)
+                           capture_output=True, timeout=GIT_LS_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError):
         return None
     if r.returncode != 0:
@@ -164,25 +192,29 @@ def version() -> dict:
         h.update(f"{rel}\0{fs}\n".encode())
         if m and m["files"].get(rel) != fs:
             dirty = True
-    commit = (m.get("commit") or "")[:7] or None
+    commit = (m.get("commit") or "")[:SHORT_SHA_LEN] or None
     if commit is None and _is_dev_copy():
         try:
             r = subprocess.run(["git", "-C", str(REPO_DIR), "rev-parse", "--short", "HEAD"],
-                               capture_output=True, text=True, timeout=5.0, encoding="utf-8", errors="replace")
+                               capture_output=True, text=True, timeout=GIT_REV_TIMEOUT_S, encoding="utf-8", errors="replace")
             commit = r.stdout.strip() or None
         except (OSError, subprocess.SubprocessError):
             pass
-    return {"commit": commit, "tree": h.hexdigest()[:10] if files else None, "dirty": dirty}
+    return {"commit": commit, "tree": h.hexdigest()[:TREE_HASH_LEN] if files else None, "dirty": dirty}
 
 
 # ---- restart ----------------------------------------------------------------
 
 _CHILD_ENV = "CT_RESTART_CHILD"
-_RESTART_CODE = 75   # a child exiting with this asks its parent to start it again
+"""Environment variable marking the restarted child process."""
+_RESTART_CODE = 75
+"""a child exiting with this asks its parent to start it again
+source: sysexits.h EX_TEMPFAIL. unit: process exit code."""
 # The child's CT_* environment for the next run (CT_RECONNECT, CT_UPDATED, ...),
 # handed to the parent that starts it: the parent's own environment is the one
 # from when the window was first started and must not be reused as it is.
 _RESTART_ENV = REPO_DIR / "logs" / ".restart_env.json"
+"""The child's CT_* environment saved for the next run, see the note above."""
 
 
 def _ct_env(env) -> dict:
@@ -239,7 +271,7 @@ def restart_in_place() -> None:
             try:
                 rc = subprocess.call(argv, env=env)
             except KeyboardInterrupt:
-                rc = 130
+                rc = EXIT_SIGINT
             if rc != _RESTART_CODE:
                 os._exit(rc)
             env = _next_child_env()
@@ -254,6 +286,7 @@ def _interactive() -> bool:
 # ---- GitHub -----------------------------------------------------------------
 
 _SSL_CTX: list = []
+"""Cached SSL context (one element once built)."""
 
 
 def _ssl_context() -> ssl.SSLContext | None:
@@ -322,6 +355,7 @@ def _download(sha: str) -> dict[str, bytes]:
 # current version keeps running and says why. Lines marked OPTIONAL are not
 # required. CT_NO_AUTO_INSTALL=1: check only, never install.
 PIP_TIMEOUT_S = 600.0
+"""Timeout of the dependency install. source: design choice. unit: s."""
 
 
 def required_specs(text: str | bytes | None) -> list[tuple[str, str]]:
@@ -368,7 +402,7 @@ def ensure_requirements(text, what: str) -> str | None:
     try:
         r = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
                             *missing], capture_output=True, text=True, timeout=PIP_TIMEOUT_S, encoding="utf-8", errors="replace")
-        ok, tail = r.returncode == 0, (r.stderr or r.stdout or "").strip()[-400:]
+        ok, tail = r.returncode == 0, (r.stderr or r.stdout or "").strip()[-PIP_TAIL_CHARS:]
     except (OSError, subprocess.SubprocessError) as exc:
         ok, tail = False, f"{type(exc).__name__}: {exc}"
     still = missing_specs(required_specs(text))
@@ -384,16 +418,16 @@ def ensure_requirements(text, what: str) -> str | None:
 def _write(path: Path, data: bytes) -> None:
     """Write, retrying briefly: a sync client (OneDrive) can hold a file open."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    for attempt in range(10):
+    for attempt in range(WRITE_ATTEMPTS):
         try:
             tmp = path.with_name(path.name + ".ct_update_tmp")
             tmp.write_bytes(data)
             os.replace(tmp, path)
             return
         except OSError:
-            if attempt == 9:
+            if attempt == WRITE_ATTEMPTS - 1:
                 raise
-            time.sleep(0.3)
+            time.sleep(WRITE_RETRY_S)
 
 
 def apply_update(sha: str, files: dict[str, bytes]) -> dict:
@@ -448,8 +482,8 @@ def remote_check(running_commit: str | None) -> dict:
         # meaningful to compare.
         return {"ok": True, "available": False, "dev_copy": True}
     sha = _latest_commit()
-    cur = (running_commit or "")[:7] or None
-    return {"ok": True, "latest": sha[:7], "current": cur,
+    cur = (running_commit or "")[:SHORT_SHA_LEN] or None
+    return {"ok": True, "latest": sha[:SHORT_SHA_LEN], "current": cur,
             "available": cur is None or not sha.startswith(cur),
             # Why the last update was NOT applied in this process (missing
             # package, download or write failure), so the GUI says so instead
@@ -482,40 +516,40 @@ def check_and_update() -> None:
     m = _manifest()
     ver = version()
     if m.get("commit") == sha and not ver["dirty"]:
-        print(f"[ct_update] up to date ({sha[:7]})", file=sys.stderr)   # not logged: every start
+        print(f"[ct_update] up to date ({sha[:SHORT_SHA_LEN]})", file=sys.stderr)   # not logged: every start
         return
     if just_updated_to == sha:
-        _fail(f"just updated to {sha[:7]} but the files here still do not match it -- "
+        _fail(f"just updated to {sha[:SHORT_SHA_LEN]} but the files here still do not match it -- "
               f"not updating again (check logs/update.log and the folder's permissions)")
         return
     try:
         files = _download(sha)
     except (OSError, ValueError, zipfile.BadZipFile, urllib.error.URLError) as exc:
-        _fail(f"update check found {sha[:7]} but the download failed ({type(exc).__name__}: {exc}) -- "
+        _fail(f"update check found {sha[:SHORT_SHA_LEN]} but the download failed ({type(exc).__name__}: {exc}) -- "
               f"carrying on with the code here")
         return
     # The NEW version's dependencies, before a single file of it is written.
-    why = ensure_requirements(files.get("requirements.txt"), f"version {sha[:7]}")
+    why = ensure_requirements(files.get("requirements.txt"), f"version {sha[:SHORT_SHA_LEN]}")
     if why:
-        _fail(f"update to {sha[:7]} NOT applied -- {why}. Carrying on with "
-              f"{(m.get('commit') or '')[:7] or 'the code here'}.")
+        _fail(f"update to {sha[:SHORT_SHA_LEN]} NOT applied -- {why}. Carrying on with "
+              f"{(m.get('commit') or '')[:SHORT_SHA_LEN] or 'the code here'}.")
         return
     try:
         res = apply_update(sha, files)
     except OSError as exc:
-        _fail(f"update to {sha[:7]} failed while writing files ({exc}) -- some files may be "
+        _fail(f"update to {sha[:SHORT_SHA_LEN]} failed while writing files ({exc}) -- some files may be "
               f"new and some old; run it again (restart) to finish")
         return
-    was = (m.get("commit") or "")[:7] or "an untracked copy"
+    was = (m.get("commit") or "")[:SHORT_SHA_LEN] or "an untracked copy"
     if not res["changed"] and not res["removed"]:
         # Content already matched; only the record was missing or stale.
-        print(f"[ct_update] up to date ({sha[:7]}); recorded", file=sys.stderr)
+        print(f"[ct_update] up to date ({sha[:SHORT_SHA_LEN]}); recorded", file=sys.stderr)
         return
-    lines = [f"updated {was} -> {sha[:7]}: {len(res['changed'])} file(s) written, "
+    lines = [f"updated {was} -> {sha[:SHORT_SHA_LEN]}: {len(res['changed'])} file(s) written, "
              f"{len(res['removed'])} removed"]
     if res["backed_up"]:
-        lines.append(f"local edits kept in {res['backup_dir']}: {', '.join(res['backed_up'][:8])}"
-                     + (" ..." if len(res["backed_up"]) > 8 else ""))
+        lines.append(f"local edits kept in {res['backup_dir']}: {', '.join(res['backed_up'][:BACKED_UP_SHOWN])}"
+                     + (" ..." if len(res["backed_up"]) > BACKED_UP_SHOWN else ""))
     _warn("\n".join(lines))
     if _interactive():
         _warn("interactive session: RESTART it to run the new code "

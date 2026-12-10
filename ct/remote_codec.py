@@ -17,6 +17,7 @@ from pathlib import PurePath
 from typing import Any, Callable
 
 TAG = "__ct__"
+"""Key marking a tagged (non-JSON-native) value in the wire encoding."""
 
 
 def encode(o: Any, self_obj: Any = None, register_cm: Callable[[Any], int] | None = None,

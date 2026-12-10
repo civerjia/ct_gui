@@ -31,14 +31,22 @@ from typing import Any
 from ct.remote_codec import decode, encode
 from ct.failures import note_failure  # noqa: E402
 
+from ._common import MS_PER_S
+
 log = logging.getLogger("ct_gui")
 
-SESSION_IDLE_S = 15.0          # no call and no ping for this long -> the script is gone
-SESSION_DEAD_CALL_S = 30.0     # a call running, no ping this long -> interrupt it (script died)
+SESSION_IDLE_S = 15.0
+"""no call and no ping for this long -> the script is gone
+source: design choice. unit: s."""
+SESSION_DEAD_CALL_S = 30.0
+"""a call running, no ping this long -> interrupt it (script died)
+source: design choice. unit: s."""
 REAPER_TICK_S = 2.0
+"""How often the reaper looks for dead sessions. source: design choice. unit: s."""
 # Constructor arguments a proxy may pass through. host/port are not among
 # them: the session always talks to THIS backend over loopback.
 _INIT_KEYS = ("timeout", "record", "keepalive")
+"""Constructor arguments a proxy may pass through."""
 
 
 class _Session:
@@ -91,13 +99,33 @@ class _Session:
 
 
 _SESS: dict[str, _Session] = {}
+"""Session id -> session."""
 _LOCK = threading.Lock()
+"""Guards _SESS and _REAPER."""
 _REAPER: dict[str, threading.Thread] = {}
+"""Session id -> its reaper thread."""
+
+
+SID_LOG_LEN = 8
+"""Leading characters of a session id shown in logs and listings. source: design choice. unit: characters."""
+
+
+CID_NAME_LEN = 6
+"""Leading characters of a call id in its thread name. source: design choice. unit: characters."""
+
+
+TRACE_LIMIT = 6
+"""Stack frames of a remote exception's traceback sent back to the script.
+source: design choice. unit: frames."""
+
+
+CALLBACK_ARGS_LOG_LEN = 80
+"""Characters of a callback's arguments written to the log. source: design choice. unit: characters."""
 
 
 def _exc(e: BaseException) -> dict:
     return {"ok": False, "exc": {"type": type(e).__name__, "message": str(e),
-                                 "trace": traceback.format_exc(limit=6)}}
+                                 "trace": traceback.format_exc(limit=TRACE_LIMIT)}}
 
 
 def _backend_version() -> dict:
@@ -179,7 +207,7 @@ def open_session(body: dict) -> dict:
     with _LOCK:
         _SESS[s.sid] = s
     _start_reaper()
-    log.info("remote session %s opened for %s", s.sid[:8], client_id)
+    log.info("remote session %s opened for %s", s.sid[:SID_LOG_LEN], client_id)
     if vc.get("why"):
         log.warning("remote client %s: %s -- %s", client_id, vc["why"], vc["action"])
     return {"ok": True, "sid": s.sid, "idle_s": SESSION_IDLE_S,
@@ -205,6 +233,7 @@ def _has_callback(v: Any) -> bool:
 
 _CALLBACK_EXC = {e.__name__: e for e in (KeyboardInterrupt, ValueError, TypeError, KeyError,
                                          RuntimeError, TimeoutError, OSError)}
+"""Exception name -> class, for re-raising a proxy callback's error."""
 
 
 class _CallJob:
@@ -222,7 +251,7 @@ class _CallJob:
         self.events: queue.Queue = queue.Queue()     # job -> HTTP: callback / done
         self.replies: queue.Queue = queue.Queue()    # HTTP -> job: a callback's result
         self.waiting = False                         # in the script, not here
-        self.thread = threading.Thread(target=self._main, name=f"remote_call_{self.cid[:6]}",
+        self.thread = threading.Thread(target=self._main, name=f"remote_call_{self.cid[:CID_NAME_LEN]}",
                                        daemon=True)
 
     def stub(self, fid: int):
@@ -240,7 +269,7 @@ class _CallJob:
             # #fid = WHICH function (on_armed is #1 every time); the args say which call.
             what = ", ".join([repr(a) for a in args] + [f"{k}={v!r}" for k, v in kwargs.items()])
             log.info("remote session %s (%s): %s -> callback #%d(%s) sent to the script",
-                     s.sid[:8], s.client_id, name, fid, what[:80])
+                     s.sid[:SID_LOG_LEN], s.client_id, name, fid, what[:CALLBACK_ARGS_LOG_LEN])
             slow_warned = False
             try:
                 while True:
@@ -250,19 +279,19 @@ class _CallJob:
                     except queue.Empty:
                         if s.closed:
                             log.warning("remote session %s (%s): %s -> callback #%d: the "
-                                        "script went away before answering", s.sid[:8],
+                                        "script went away before answering", s.sid[:SID_LOG_LEN],
                                         s.client_id, name, fid)
                             raise RuntimeError("remote script gone while its callback ran")
                         if not slow_warned and time.monotonic() - t0 > 2.0:
                             slow_warned = True
                             log.warning("remote session %s (%s): %s -> callback #%d: no "
-                                        "answer from the script after 2 s", s.sid[:8],
+                                        "answer from the script after 2 s", s.sid[:SID_LOG_LEN],
                                         s.client_id, name, fid)
             finally:
                 self.waiting = False
                 s.last = time.monotonic()
             log.info("remote session %s (%s): %s -> callback #%d(%s) answered in %.0f ms%s",
-                     s.sid[:8], s.client_id, name, fid, what[:80], (time.monotonic() - t0) * 1000,
+                     s.sid[:SID_LOG_LEN], s.client_id, name, fid, what[:CALLBACK_ARGS_LOG_LEN], (time.monotonic() - t0) * MS_PER_S,
                      f" (raised {r['exc'].get('type')}: {r['exc'].get('message')})"
                      if r.get("exc") else "")
             if r.get("exc"):
@@ -410,7 +439,7 @@ def cancel(body: dict) -> dict:
     n = ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(tid),
                                                    ctypes.py_object(KeyboardInterrupt))
     log.warning("remote session %s (%s): call interrupted by the script (Ctrl-C)",
-                s.sid[:8], s.client_id)
+                s.sid[:SID_LOG_LEN], s.client_id)
     return {"ok": n == 1, "running": True}
 
 
@@ -435,7 +464,7 @@ def _teardown(s: _Session, reason: str) -> None:
             try:
                 cm.__exit__(RuntimeError, err, None)
             except Exception as exc:
-                log.warning("remote session %s: exiting a with-block failed: %s", s.sid[:8], exc)
+                log.warning("remote session %s: exiting a with-block failed: %s", s.sid[:SID_LOG_LEN], exc)
         s.entered.clear()
         s.cms.clear()
         stop = getattr(s.ct, "_keepalive_stop", None)
@@ -445,7 +474,7 @@ def _teardown(s: _Session, reason: str) -> None:
             except Exception as exc:
                 note_failure("_teardown: stop", exc)
             s.ct._keepalive_stop = None
-    log.info("remote session %s (%s) closed: %s, %d call(s)", s.sid[:8], s.client_id,
+    log.info("remote session %s (%s) closed: %s, %d call(s)", s.sid[:SID_LOG_LEN], s.client_id,
              reason, s.calls)
 
 
@@ -476,13 +505,13 @@ def _reaper() -> None:
                 ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(tid),
                                                            ctypes.py_object(KeyboardInterrupt))
             log.warning("remote session %s (%s): no ping for %.0f s during a call -- "
-                        "the script is gone; its call was interrupted", s.sid[:8],
+                        "the script is gone; its call was interrupted", s.sid[:SID_LOG_LEN],
                         s.client_id, now - s.last)
         for s in gone:
             try:
                 _teardown(s, f"no ping for {SESSION_IDLE_S:g} s -- the script stopped")
             except Exception as exc:
-                log.warning("remote session %s: teardown failed: %s", s.sid[:8], exc)
+                log.warning("remote session %s: teardown failed: %s", s.sid[:SID_LOG_LEN], exc)
 
 
 def _start_reaper() -> None:
@@ -512,7 +541,7 @@ def sessions() -> list[dict]:
     now = time.monotonic()
     with _LOCK:
         live = list(_SESS.values())
-    return [{"sid": s.sid[:8], "client": s.client_id, "idle_s": round(now - s.last, 1),
+    return [{"sid": s.sid[:SID_LOG_LEN], "client": s.client_id, "idle_s": round(now - s.last, 1),
              "calls": s.calls, "open_with_blocks": len(s.entered),
              "version": s.version.get("commit") or s.version.get("tree"),
              "stale": version_check(s.version or None)["stale"]} for s in live]

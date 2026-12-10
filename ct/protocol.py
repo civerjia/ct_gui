@@ -34,6 +34,8 @@ from dataclasses import dataclass
 from html import unescape
 from queue import Empty, Queue
 from typing import Any
+
+from ct.units import MS_PER_S, MV_PER_V, US_PER_S  # noqa: F401  (the one unit table; also re-exported)
 from ct.failures import note_failure  # noqa: E402
 
 
@@ -85,10 +87,6 @@ FRAME_PREFIX_LEN = FRAME_SOF_LEN + FRAME_HEADER.size
 """SOF bytes plus header: the payload starts this far into a frame. source: RP2350 uart_protocol.md section 6. unit: bytes."""
 BRIDGE_PORT = 3333
 """TCP port of the ESP32 bridge that relays the RP2350 UART frames. source: ESP32 include/config.h kTcpPort. unit: TCP port."""
-MS_PER_S = 1000.0
-"""Milliseconds per second. source: SI. unit: ms/s."""
-US_PER_S = 1_000_000
-"""Microseconds per second. source: SI. unit: us/s."""
 
 
 TYPE_NAMES = {
@@ -1653,8 +1651,6 @@ SCAN_CONNECT_TIMEOUT_S = 0.25
 """TCP connect timeout of one host probe in a LAN scan. source: design choice (LAN round trips are sub-second). unit: s."""
 SCAN_MAX_WORKERS = 128
 """Parallel probes of a LAN scan. source: design choice. unit: threads."""
-MV_PER_V = 1000.0
-"""Millivolts per volt. source: SI. unit: mV/V."""
 BYTES_PER_KIB = 1024
 """Bytes per KiB. source: IEC 80000-13. unit: bytes/KiB."""
 ADC_WINDOW_SAMPLES_DEFAULT = 1000
