@@ -821,8 +821,8 @@ class EmissionMixin:
                            "error": f"exception: {type(exc).__name__}: {exc}"}
                     try:
                         self.stop_one(int(f))
-                    except Exception as exc:
-                        note_failure("emission_calibration: self.stop_one", exc)
+                    except Exception as stop_exc:
+                        note_failure("emission_calibration: self.stop_one", stop_exc)
                 out["results"][int(f)] = row
                 if callable(progress):
                     progress(int(f), row["points"], row)

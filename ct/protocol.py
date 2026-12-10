@@ -2002,25 +2002,11 @@ def _http_post_form(url: str, fields: dict[str, str], timeout: float) -> tuple[i
 
 
 def adc_get_snapshot(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc"
-    try:
-        status, body, _ = _http_get(url, timeout=timeout)
-        if status != HTTP_OK:
-            return {"ok": False, "error": f"HTTP {status}"}
-        return {"ok": True, "snapshot": json.loads(body.decode("utf-8"))}
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, json.JSONDecodeError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_get_json(host, "/adc", timeout, key="snapshot")
 
 
 def adc_get_stream_status(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/stream"
-    try:
-        status, body, _ = _http_get(url, timeout=timeout)
-        if status != HTTP_OK:
-            return {"ok": False, "error": f"HTTP {status}"}
-        return {"ok": True, "device_stream": json.loads(body.decode("utf-8"))}
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, json.JSONDecodeError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_get_json(host, "/adc/stream", timeout, key="device_stream")
 
 
 # -----------------------------------------------------------------------------
@@ -2041,17 +2027,14 @@ STM32_BRIDGE_PORT = 3335
 
 
 def fetch_stm32_status(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
-    """GET the STM32 heartbeat/link status from the device's /stm32 endpoint."""
+    """GET the STM32 heartbeat/link status from the device's /stm32 endpoint.
+    A failed read is "never seen" with the reason, never a stale-looking answer."""
     if not host:
         return {"ever_seen": False, "age_ms": 0, "error": "no host"}
-    try:
-        status, body, _ = _http_get(f"http://{host}:{BRIDGE_HTTP_PORT}/stm32", timeout)
-        if status != HTTP_OK:
-            return {"ever_seen": False, "age_ms": 0, "error": f"HTTP {status}"}
-        return json.loads(body.decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError,
-            json.JSONDecodeError) as exc:
-        return {"ever_seen": False, "age_ms": 0, "error": str(exc)}
+    got = _bridge_get_json(host, "/stm32", timeout, raw=True)
+    if isinstance(got, dict) and got.get("ok") is False and "ever_seen" not in got:
+        return {"ever_seen": False, "age_ms": 0, "error": got.get("error")}
+    return got
 
 
 def fetch_wifi_diag(host: str, timeout: float = 2.0) -> dict[str, Any]:
@@ -2120,29 +2103,83 @@ def _post_result(status: int, text: str) -> dict[str, Any]:
     return out
 
 
-def _stm32_get_json(host: str, path: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
+def _bridge_url(host: str, path: str) -> str:
+    """The ESP32 bridge's HTTP URL for `path` (starts with "/")."""
+    return f"http://{host}:{BRIDGE_HTTP_PORT}{path}"
+
+
+def _http_error_result(exc: urllib.error.HTTPError) -> dict[str, Any]:
+    """A 4xx/5xx from the bridge, with the device's own explanation: urllib
+    RAISES on those, and str(exc) is only "HTTP Error 409: Conflict" while the
+    body says what to do ("adc_window rejected (ADC not streaming? arm HSADC
+    first)")."""
     try:
-        status, body, _ = _http_get(f"http://{host}:{BRIDGE_HTTP_PORT}{path}", timeout)
-        if status != HTTP_OK:
-            return {"ok": False, "error": f"HTTP {status}: {body.decode('utf-8','replace').strip()}"}
-        return json.loads(body.decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        # urllib RAISES on 4xx/5xx, so the branch above never runs for them and
-        # str(exc) is only "HTTP Error 409: Conflict" -- the device's own
-        # explanation is sitting in the response body and was being thrown away.
-        # That cost real debugging time: the ESP32 replies "adc_window rejected
-        # (ADC not streaming? arm HSADC first)", which says exactly what to do,
-        # and the user saw a bare status name instead.
+        detail = exc.read().decode("utf-8", "replace").strip() if exc.fp else ""
+    except OSError as read_exc:
+        note_failure("bridge HTTP error body", read_exc)
         detail = ""
-        try:
-            detail = exc.read().decode("utf-8", "replace").strip()
-        except Exception as exc:
-            note_failure("_stm32_get_json: exc.read().decode('utf-8', 'replace').strip", exc)
-        return {"ok": False, "status": exc.code,
-                "error": f"HTTP {exc.code}: {detail}" if detail else str(exc)}
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError,
-            json.JSONDecodeError) as exc:
+    return {"ok": False, "status": exc.code, "error": f"HTTP {exc.code}: {detail}" if detail else str(exc)}
+
+
+def _bridge_get(host: str, path: str, timeout: float, accept_binary: bool = False):
+    """GET from the bridge: (status, body, headers), or an {"ok": False, ...}
+    result when the request itself failed (unreachable, timeout, 4xx/5xx)."""
+    try:
+        return _http_get(_bridge_url(host, path), timeout=timeout, accept_binary=accept_binary)
+    except urllib.error.HTTPError as exc:
+        return _http_error_result(exc)
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
+
+
+def _bridge_get_json(host: str, path: str, timeout: float, key: str | None = None,
+                     raw: bool = False) -> dict[str, Any]:
+    """GET a JSON answer from the bridge. {"ok": True, key: answer}, or the
+    answer's own fields merged in (key None), or the answer as it is (raw);
+    {"ok": False, "error", "status"?} when it failed. The one implementation
+    of what ~8 functions each wrote out until 2026-12-10."""
+    got = _bridge_get(host, path, timeout)
+    if isinstance(got, dict):
+        return got
+    status, body, _headers = got
+    if status != HTTP_OK:
+        return {"ok": False, "status": status,
+                "error": f"HTTP {status}: {body.decode('utf-8', errors='replace').strip()}"}
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        return {"ok": False, "error": f"not JSON: {exc}"}
+    if raw:
+        return data
+    return {"ok": True, key: data} if key else {"ok": True, **data}
+
+
+def _bridge_get_bytes(host: str, path: str, timeout: float) -> dict[str, Any]:
+    """GET raw bytes from the bridge: {"ok": True, "status", "bytes", "headers"}
+    (the X-* headers carry rate / bits / count), or {"ok": False, "error"}."""
+    got = _bridge_get(host, path, timeout, accept_binary=True)
+    if isinstance(got, dict):
+        return got
+    status, body, headers = got
+    if status != HTTP_OK:
+        return {"ok": False, "status": status, "error": body.decode("utf-8", errors="replace")}
+    return {"ok": True, "status": HTTP_OK, "bytes": body, "headers": headers}
+
+
+def _bridge_post(host: str, path: str, timeout: float, fields: dict[str, str] | None = None) -> dict[str, Any]:
+    """POST a form to the bridge: _post_result's dict, or {"ok": False, "error"}
+    when the request failed (the bridge's 4xx text is in the result already)."""
+    try:
+        status, text = _http_post_form(_bridge_url(host, path), fields or {}, timeout)
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
+    return _post_result(status, text)
+
+
+def _stm32_get_json(host: str, path: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
+    """The STM32 endpoint's JSON as it is, or {"ok": False, "status"?, "error"}
+    (a 4xx carries the device's explanation, see _http_error_result)."""
+    return _bridge_get_json(host, path, timeout, raw=True)
 
 
 def _stm32_post(host: str, path: str, fields: dict[str, str],
@@ -2294,13 +2331,7 @@ def stm32_connected() -> bool:
 # -----------------------------------------------------------------------------
 
 def sync_get_status(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
-    try:
-        status, body, _ = _http_get(f"http://{host}:{BRIDGE_HTTP_PORT}/sync/status", timeout)
-        if status != HTTP_OK:
-            return {"ok": False, "error": f"HTTP {status}"}
-        return {"ok": True, **json.loads(body.decode("utf-8"))}
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, json.JSONDecodeError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_get_json(host, "/sync/status", timeout)
 
 
 def sync_post_config(host: str, fields: dict[str, str],
@@ -2316,13 +2347,11 @@ def sync_post_config(host: str, fields: dict[str, str],
 
 
 def sync_post_fire(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
-    status, text = _http_post_form(f"http://{host}:{BRIDGE_HTTP_PORT}/sync/fire", {}, timeout)
-    return _post_result(status, text)
+    return _bridge_post(host, "/sync/fire", timeout)
 
 
 def sync_post_abort(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
-    status, text = _http_post_form(f"http://{host}:{BRIDGE_HTTP_PORT}/sync/abort", {}, timeout)
-    return _post_result(status, text)
+    return _bridge_post(host, "/sync/abort", timeout)
 
 
 _BURST_OLD_FW = "need count>0 & rate_hz>0"
@@ -2359,18 +2388,11 @@ def sync_post_burst(host: str, count: int, period_us: int,
 
 
 def sync_get_burst_status(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
-    try:
-        status, body, _ = _http_get(f"http://{host}:{BRIDGE_HTTP_PORT}/sync/burst/status", timeout)
-        if status != HTTP_OK:
-            return {"ok": False, "error": f"HTTP {status}"}
-        return {"ok": True, **json.loads(body.decode("utf-8"))}
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, json.JSONDecodeError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_get_json(host, "/sync/burst/status", timeout)
 
 
 def sync_post_burst_stop(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
-    status, text = _http_post_form(f"http://{host}:{BRIDGE_HTTP_PORT}/sync/burst/stop", {}, timeout)
-    return _post_result(status, text)
+    return _bridge_post(host, "/sync/burst/stop", timeout)
 
 
 def sync_post_capture(host: str, fields: dict[str, str],
@@ -2425,14 +2447,7 @@ def adc_get_burst(host: str, count: int,
     of count*2 bytes (little-endian u16); the response also carries
     X-ADC-Rate-Hz / X-ADC-Bits / X-ADC-Count headers we forward verbatim.
     """
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/burst?n={int(count)}"
-    try:
-        status, body, headers = _http_get(url, timeout=timeout, accept_binary=True)
-        if status != HTTP_OK:
-            return {"ok": False, "status": status, "error": body.decode("utf-8", errors="replace")}
-        return {"ok": True, "status": HTTP_OK, "bytes": body, "headers": headers}
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_get_bytes(host, f"/adc/burst?n={int(count)}", timeout)
 
 
 def adc_post_stream_start(host: str, dest_host: str, dest_port: int,
@@ -2458,12 +2473,7 @@ def adc_post_stream_start(host: str, dest_host: str, dest_port: int,
 
 
 def adc_post_stream_stop(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/stream/stop"
-    try:
-        status, text = _http_post_form(url, {}, timeout)
-        return _post_result(status, text)
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_post(host, "/adc/stream/stop", timeout)
 
 
 # -----------------------------------------------------------------------------
@@ -2828,14 +2838,7 @@ class AdcUdpListener:
 #   POST /adc/capture/clear           -> discard buffer, allow next arm
 
 def adc_capture_info(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/capture"
-    try:
-        status, body, _ = _http_get(url, timeout=timeout)
-        if status != HTTP_OK:
-            return {"ok": False, "error": f"HTTP {status}"}
-        return {"ok": True, "capture": json.loads(body.decode("utf-8"))}
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, json.JSONDecodeError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_get_json(host, "/adc/capture", timeout, key="capture")
 
 
 def adc_capture_arm(host: str, pre: int, post: int,
@@ -2866,15 +2869,7 @@ def adc_capture_arm(host: str, pre: int, post: int,
 
 
 def adc_capture_data(host: str, timeout: float = ADC_DATA_TIMEOUT_S) -> dict[str, Any]:
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/capture/data"
-    try:
-        status, body, headers = _http_get(url, timeout=timeout, accept_binary=True)
-        if status != HTTP_OK:
-            return {"ok": False, "status": status,
-                    "error": body.decode("utf-8", errors="replace")}
-        return {"ok": True, "status": HTTP_OK, "bytes": body, "headers": headers}
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_get_bytes(host, "/adc/capture/data", timeout)
 
 
 def pulse_events_get(host: str, since: int = 0,
@@ -2882,16 +2877,7 @@ def pulse_events_get(host: str, since: int = 0,
     """Fetch new STM32-measured pulse events with id > `since`. The host
     poll cursor lives in `last_id`; callers should persist it and pass it
     back as `since` to get only the delta on subsequent calls."""
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/pulse_events?since={int(since)}"
-    try:
-        status, body, _headers = _http_get(url, timeout=timeout)
-        if status != HTTP_OK:
-            return {"ok": False, "status": status,
-                    "error": body.decode("utf-8", errors="replace")}
-        return {"ok": True, **json.loads(body.decode("utf-8"))}
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError,
-            json.JSONDecodeError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_get_json(host, f"/pulse_events?since={int(since)}", timeout)
 
 
 def adc_spi_shot_arm(host: str, n_samples: int, rate_hz: int,
@@ -2917,15 +2903,7 @@ def adc_spi_shot_arm(host: str, n_samples: int, rate_hz: int,
 
 
 def adc_spi_shot_data(host: str, timeout: float = ADC_DATA_TIMEOUT_S) -> dict[str, Any]:
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/spi_shot_data"
-    try:
-        status, body, headers = _http_get(url, timeout=timeout, accept_binary=True)
-        if status != HTTP_OK:
-            return {"ok": False, "status": status,
-                    "error": body.decode("utf-8", errors="replace")}
-        return {"ok": True, "status": HTTP_OK, "bytes": body, "headers": headers}
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_get_bytes(host, "/adc/spi_shot_data", timeout)
 
 
 # ---- Continuous rolling-ring STM32 ADC capture (adc_spi.cpp ring_*) ----------
@@ -2935,57 +2913,28 @@ def adc_spi_shot_data(host: str, timeout: float = ADC_DATA_TIMEOUT_S) -> dict[st
 
 def adc_ring_start(host: str, rate_hz: int,
                    timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/ring/start?rate_hz={int(rate_hz)}"
-    try:
-        status, text = _http_post_form(url, {}, timeout)
-        return _post_result(status, text)
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_post(host, f"/adc/ring/start?rate_hz={int(rate_hz)}", timeout)
 
 
 def adc_ring_stop(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/ring/stop"
-    try:
-        status, text = _http_post_form(url, {}, timeout)
-        return _post_result(status, text)
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_post(host, "/adc/ring/stop", timeout)
 
 
 def adc_ring_peek(host: str, n: int,
                   timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
     """Newest `n` ring samples as raw u16 LE bytes + X-Ring-* headers."""
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/ring/peek?n={int(n)}"
-    try:
-        status, body, headers = _http_get(url, timeout=timeout, accept_binary=True)
-        if status != HTTP_OK:
-            return {"ok": False, "status": status,
-                    "error": body.decode("utf-8", errors="replace")}
-        return {"ok": True, "status": HTTP_OK, "bytes": body, "headers": headers}
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_get_bytes(host, f"/adc/ring/peek?n={int(n)}", timeout)
 
 
 def adc_ring_tap_start(host: str, dest_ip: str, port: int, decim: int = 1,
                        timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
     """Stream the running ring to dest_ip:port over the adc_stream TCP socket
     (decimated to fs/decim) for host-side recording of the raw ADC waveform."""
-    url = (f"http://{host}:{BRIDGE_HTTP_PORT}/adc/ring/tap_start"
-           f"?host={dest_ip}&port={int(port)}&decim={int(decim)}")
-    try:
-        status, text = _http_post_form(url, {}, timeout)
-        return _post_result(status, text)
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_post(host, "/adc/ring/tap_start", timeout)
 
 
 def adc_ring_tap_stop(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/ring/tap_stop"
-    try:
-        status, text = _http_post_form(url, {}, timeout)
-        return _post_result(status, text)
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_post(host, "/adc/ring/tap_stop", timeout)
 
 
 def adc_pulse_diag(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
@@ -3034,21 +2983,11 @@ def adc_ready_renew(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dic
     """Push the relay's auto-disarm deadline out by its TTL. For a run that
     legitimately outlasts it; an ordinary fire finishes well inside the
     default."""
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/ready_renew"
-    try:
-        status, text = _http_post_form(url, {}, timeout)
-        return _post_result(status, text)
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_post(host, "/adc/ready_renew", timeout)
 
 
 def adc_ready_disarm(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/ready_disarm"
-    try:
-        status, text = _http_post_form(url, {}, timeout)
-        return _post_result(status, text)
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_post(host, "/adc/ready_disarm", timeout)
 
 
 def adc_ready_status(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
@@ -3060,21 +2999,11 @@ def adc_pulse_arm(host: str, rate_hz: int = ADC_RATE_HZ_DEFAULT,
     """Arm the STM32 ADC for pulse-detect ONLY (EVT_PULSE over UART) — no ESP32
     continuous SPI read, so it won't load WiFi like the ring does. Use for
     per-pulse measurement/calibration."""
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/pulse_arm?rate_hz={int(rate_hz)}"
-    try:
-        status, text = _http_post_form(url, {}, timeout)
-        return _post_result(status, text)
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_post(host, f"/adc/pulse_arm?rate_hz={int(rate_hz)}", timeout)
 
 
 def adc_pulse_disarm(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/pulse_disarm"
-    try:
-        status, text = _http_post_form(url, {}, timeout)
-        return _post_result(status, text)
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_post(host, "/adc/pulse_disarm", timeout)
 
 
 def adc_ring_window(host: str, pre: int, post: int, src: str = "fire",
@@ -3105,14 +3034,7 @@ def adc_ring_window(host: str, pre: int, post: int, src: str = "fire",
 
 def adc_ring_window_data(host: str, timeout: float = ADC_RING_WINDOW_TIMEOUT_S) -> dict[str, Any]:
     """The last extracted window as raw u16 LE bytes + X-Win-* headers."""
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/ring/window_data"
-    try:
-        status, body, headers = _http_get(url, timeout=timeout, accept_binary=True)
-        if status != HTTP_OK:
-            return {"ok": False, "status": status, "error": body.decode("utf-8", errors="replace")}
-        return {"ok": True, "status": HTTP_OK, "bytes": body, "headers": headers}
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_get_bytes(host, "/adc/ring/window_data", timeout)
 
 
 def primary_local_ip() -> str | None:
@@ -3335,9 +3257,4 @@ class EspCmdClient:
 
 
 def adc_capture_clear(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/capture/clear"
-    try:
-        status, text = _http_post_form(url, {}, timeout)
-        return _post_result(status, text)
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_post(host, "/adc/capture/clear", timeout)
