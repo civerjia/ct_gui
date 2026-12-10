@@ -6,13 +6,13 @@
  * build_command_payload and proxied via POST /api/power-cmd {controller, command, …}.
  */
 
-import { calApi, liveRefV, setLiveRefV, setPulseFrontend, peakToMa } from './tests.js';
+import { calApi, liveRefV, setLiveRefV, setPulseFrontend, peakToMa, PULSE_ARM_RATE_HZ } from './tests.js';
+import { rigDefaults } from './defaults.js';
 import { $ as $p, setMsg, clampNumberInputs } from './dom.js';
 import { postJ, sleep } from './net.js';
 import { state } from './state.js';
 import { beat } from './liveness.js';
-import { filamentToBoard, ringOfFid } from './app.js';
-import { userOfFid, onNumbers } from './numbering.js';
+import { filamentToBoard, ringOfFid, userOfFid, onNumbers } from './numbering.js';
 
 let pwTarget = 1;                       // selected controller (1 or 2) — boards/HV-grid
 // The STM32 (HV monitor/setpoints + ADC waveform/pulses) lives only on the MASTER
@@ -1177,13 +1177,14 @@ async function powerCmdRetry(command, extra) {
 // tight stack), so we do it on the HOST: force-write the bit (write-mode 2 — no
 // firmware verify, no fault/clear), wait HV_SETTLE_MS, then force a FRESH 165
 // read and fetch the byte. Returns the read-back bit (0/1), or null on a
-// transport error (→ inconclusive).
-const PULSE_ARM_RATE_HZ = 1000000;   // detector sample rate this GUI arms at
-const HV_SETTLE_MS = 12;
+// transport error or when the settle time (ct/defaults.py HV_SETTLE_MS, via
+// /api/defaults) cannot be read (→ inconclusive).
 async function hvForceReadBit(c, b, value) {
+  const d = await rigDefaults();
+  if (!d || !Number.isFinite(d.hv_settle_ms)) return null;
   const w = await powerCmdRetry('HV_SET_BIT', { channel: c, bit: b, value, force: true });
   if (!w.ok) return null;
-  await sleep(HV_SETTLE_MS);                              // host-side settle the firmware lacks
+  await sleep(d.hv_settle_ms);                            // host-side settle the firmware lacks
   const rf = await powerCmdRetry('HV_REFRESH_FEEDBACK', { channel: c });  // fresh 165 read
   if (!rf.ok) return null;
   const g = await powerCmdRetry('HV_GET_ALL_BYTES', {});

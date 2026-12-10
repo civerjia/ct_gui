@@ -78,7 +78,6 @@ FILAMENTS_PER_CONTROLLER = 48     # nominal (alt-12 default: 4 groups of 12 / co
 SCOPE_PER_CONTROLLER = 64         # power slots per controller (8 channels x 8 positions)
 
 
-FILAMENT_COUNT = 96               # global filament indices 0..95
 
 
 POWER_SLOTS = 64                  # firmware kSimpleHvFilamentsPerController
@@ -248,38 +247,8 @@ TELEMETRY_MODE_CACHED = 2             # firmware kTelemetryModeCached
 SCAN_TELEMETRY_PERIOD_MS = 50         # ~20 fps push cadence
 
 
-class PowerState(enum.IntEnum):
-    """The power ladder, as an enum rather than six loose integers.
-
-    IntEnum, not Enum: every one of these already travels over the wire and
-    through JSON as a plain number, and an IntEnum member IS that number --
-    `PowerState.SLEEP == 2` is True and json.dumps emits `2`. So this is a
-    readability change with no protocol change, and the existing
-    POWER_STATE_* spellings below keep working unchanged.
-
-    Nothing here should be spelled as a bare digit again. A fallback state
-    written as `2` in a config, a log line or a docstring is one nobody can
-    check without going to find the table.
-    """
-    STOP = 1
-    SLEEP = 2
-    STANDBY = 3
-    IDLE = 4
-    ACTIVE = 5
-    VOLTAGE = 6
-
-    @property
-    def energising(self) -> bool:
-        """True if this state puts power ON the filament.
-
-        STANDBY counts: it enables the output at the firmware's 0.8 V floor
-        (~0.9 A into a real filament), so it is NOT a no-power state. STOP and
-        SLEEP leave the output off.
-        """
-        return self >= PowerState.STANDBY
-
-    def __str__(self) -> str:          # "SLEEP(2)" everywhere one is printed
-        return f"{self.name}({self.value})"
+from ct.power_state import (  # noqa: E402  (defined once, shared with the client)
+    ACTIVE_FLOOR_MA, FILAMENT_COUNT, IDLE_CEILING_MA, PowerState)
 
 
 # Long-standing spellings, kept so nothing downstream has to change at once.
@@ -309,19 +278,8 @@ ENERGISING_STATES = frozenset(s for s in PowerState if s.energising)
 POWER_STATE_NAMES = {int(s): s.name for s in PowerState}
 
 
-ACTIVE_FLOOR_MA = 1500
 
 
-# The RP2350's own IDLE ceiling (tps55289_board_constants.h kIdleMaxMilliamps).
-# Mirrored here to REFUSE, because the firmware CLAMPS: setPowerState() does
-#     if (state == Idle && targetMa > kIdleMaxMilliamps) targetMa = kIdleMax...
-# silently, so an IDLE 2500 mA request comes back ok, runs at 2000, and a
-# verify=True wait for 2500 never arrives with nothing anywhere saying why.
-# A refusal names the limit; a clamp hides it behind a legal-looking value.
-#
-# Note the two bounds are NOT a dividing line: 1500 is also the firmware's
-# kIdleCurrentMaDefault, so 1500-2000 mA is legal for IDLE and for ACTIVE both.
-IDLE_CEILING_MA = 2000
 
 
 UART_STATUS_NAMES = {0: "Ok", 1: "BadFrame", 2: "BadArgument", 3: "Busy",
@@ -660,4 +618,7 @@ __all__ = [
     "stm32_hv_set_target", "stm32_hv_status", "sync_get_burst_status",
     "sync_get_status", "sync_post_abort", "sync_post_burst", "sync_post_burst_stop",
     "sync_post_config", "sync_post_fire", "threading", "time",
-"stm32_mams_cut", "stm32_cut_pulse", ]
+"stm32_mams_cut", "stm32_cut_pulse",
+    "CH_I2C_SCAN",
+    "shutil",
+]

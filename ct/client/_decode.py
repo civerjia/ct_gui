@@ -8,13 +8,10 @@ use comes from _base (star-imported, underscore names included -- see
 _base.__all__) or, for CTClient itself, is bound in by _client.py.
 """
 from ._base import *  # noqa: F401,F403
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:   # editors only: at run time _client.py binds CTClient into this module
-    from ._client import CTClient
 
 
-class _DecodeMixin:
+
+class DecodeMixin:
     # ── Human-readable result decoding ────────────────────────────────────────
     # Every method above returns a plain dict -- convenient for scripting, but
     # not something you'd want to eyeball in a log. describe() turns any of

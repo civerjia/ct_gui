@@ -333,7 +333,7 @@ def load_saved(path) -> dict:
     for the CSV's sake; this puts them back together so the plotting code sees
     the same dict emission_vs_heating() returned.
     """
-    d = json.loads(Path(path).read_text())
+    d = json.loads(Path(path).read_text(encoding="utf-8"))
     out = {}
     for fil, curve in (d.get("curves") or {}).items():
         meta = (d.get("per_filament") or {}).get(fil) or {}

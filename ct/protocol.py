@@ -36,10 +36,13 @@ from queue import Empty, Queue
 from typing import Any
 
 
-SOF0 = 0xA5
-SOF1 = 0x5A
+RP2350_SOF0 = 0xA5
+"""First start-of-frame byte of the RP2350 UART frame. source: RP2350 uart_protocol.md (0xA5 for every MCU family). unit: byte."""
+RP2350_SOF1 = 0x5A
+"""Second start-of-frame byte: 0x5A = RP2350 (ESP32 native 0x5C, STM32 0x5B -- each family its own). source: RP2350 uart_protocol.md. unit: byte."""
 VERSION = 0x01
-MAX_PAYLOAD = 512
+RP2350_MAX_PAYLOAD = 512
+"""Largest payload of one RP2350 frame (firmware kUartMaxPayloadLength). source: RP2350 uart_protocol.md. unit: bytes."""
 TPS_OCP_SENSE_RESISTOR_OHMS = 0.015
 
 FLAG_ACK_REQUIRED = 1 << 0
@@ -269,7 +272,7 @@ class Frame:
             ]
         )
         crc = crc16_ccitt_false(header + self.payload)
-        return bytes([SOF0, SOF1]) + header + self.payload + crc.to_bytes(2, "little")
+        return bytes([RP2350_SOF0, RP2350_SOF1]) + header + self.payload + crc.to_bytes(2, "little")
 
 
 class FrameParser:
@@ -282,7 +285,7 @@ class FrameParser:
         while True:
             if len(self.buffer) < 8:
                 return frames
-            sof = self.buffer.find(bytes([SOF0, SOF1]))
+            sof = self.buffer.find(bytes([RP2350_SOF0, RP2350_SOF1]))
             if sof < 0:
                 self.buffer.clear()
                 return frames
@@ -295,7 +298,7 @@ class FrameParser:
             flags = self.buffer[4]
             seq = self.buffer[5]
             length = self.buffer[6] | (self.buffer[7] << 8)
-            if length > MAX_PAYLOAD:
+            if length > RP2350_MAX_PAYLOAD:
                 del self.buffer[:2]
                 continue
             total = 2 + 6 + length + 2
@@ -2231,11 +2234,6 @@ def adc_post_stream_stop(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -
         return _post_result(status, text)
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
-
-
-def primary_local_ip() -> str | None:
-    """Public re-export of `_primary_local_ip` for backend host inference."""
-    return _primary_local_ip()
 
 
 # -----------------------------------------------------------------------------

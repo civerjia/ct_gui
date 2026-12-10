@@ -116,9 +116,7 @@ async function hvAllOffOrWarn(ctrls, reason) {
 // event must use that EVENT's own rate_hz, not this -- the two can differ if
 // something else armed the detector, and a wrong rate rescales the result
 // silently rather than failing.
-const PULSE_ARM_RATE_HZ = 1000000;
-// RP2350 kIdleMaxMilliamps (backend IDLE_CEILING_MA): IDLE above this is clamped.
-const IDLE_CEILING_MA = 2000;
+export const PULSE_ARM_RATE_HZ = 1000000;   // detector sample rate the GUI arms at
 const pulseArm = () => tPostJ('/api/adc/pulse-arm', { rate: PULSE_ARM_RATE_HZ });
 const pulseDisarm = () => tPostJ('/api/adc/pulse-disarm', {});
 const hvEnable = (chan, on) => tPostJ('/api/stm32/hv-enable', { ch: chan, on });

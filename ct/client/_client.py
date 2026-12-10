@@ -174,36 +174,23 @@ Dependencies: none -- standard library only
 
 import os  # noqa: E402  (CTClient.__new__ reads CT_CLIENT_LOCAL)
 import re  # noqa: E402
+from ct import power_state  # noqa: E402
 
 _FIL_IN_TEXT = re.compile(r"\(filament (\d+)\)")   # see _reindex_response
 from ._base import *  # noqa: F401,F403 -- this module IS ct_simple_control:
 #   every shared name stays reachable here, as it was in the single file
-from ._power import _PowerMixin
-from ._hv import _HvMixin
-from ._schedule import _ScheduleMixin
-from ._measure import _MeasureMixin
-from ._emission import _EmissionMixin
-from ._diagnostics import _DiagnosticsMixin
-from ._decode import _DecodeMixin
+from ._power import PowerMixin
+from ._hv import HvMixin
+from ._schedule import ScheduleMixin
+from ._measure import MeasureMixin
+from ._emission import EmissionMixin
+from ._diagnostics import DiagnosticsMixin
+from ._decode import DecodeMixin
 
 
-def backend_base(host: str, port: int) -> str:
-    """The backend URL for CTClient(host, port). host may carry its own port
-    ("control2:8780", "http://192.168.8.118:8780"), so a program that passes
-    only a host string -- from a config box or an environment variable -- can
-    still reach a backend that is not on 8770. A port in host wins over the
-    port argument."""
-    h = str(host).strip()
-    if "://" in h:
-        h = h.split("://", 1)[1]
-    h = h.rstrip("/")
-    m = re.fullmatch(r"(\[[^\]]+\]|[^:\[\]]+):(\d{1,5})", h)
-    if m:
-        return f"http://{m.group(1)}:{int(m.group(2))}"
-    return f"http://{h}:{int(port)}"
 
 
-class CTClient(_PowerMixin, _HvMixin, _ScheduleMixin, _MeasureMixin, _EmissionMixin, _DiagnosticsMixin, _DecodeMixin):
+class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, DiagnosticsMixin, DecodeMixin):
     """Thin HTTP client for the CT backend. All hardware logic lives server-side.
 
     See the module-level "ERROR HANDLING" docstring above: methods here
@@ -251,7 +238,7 @@ class CTClient(_PowerMixin, _HvMixin, _ScheduleMixin, _MeasureMixin, _EmissionMi
                 or os.environ.get("CT_CLIENT_LOCAL") == "1"):
             return super().__new__(cls)
         from ._remote import RemoteCTClient
-        proxy = RemoteCTClient.open(*args, **kwargs)
+        proxy = RemoteCTClient.open(CTClient, *args, **kwargs)
         return proxy if proxy is not None else super().__new__(cls)
 
     def __init__(
@@ -1497,7 +1484,7 @@ class CTClient(_PowerMixin, _HvMixin, _ScheduleMixin, _MeasureMixin, _EmissionMi
     # Names are unchanged, including the leading underscores, so nothing that
     # referenced them had to move with them.
 
-    FILAMENT_COUNT = 96      # USER_INDEX filaments 0..95
+    FILAMENT_COUNT = power_state.FILAMENT_COUNT      # USER_INDEX filaments 0..95 (ct.power_state)
 
     # -- Wire limits. Exceeding these is rejected HERE rather than silently
     #    truncated on the wire: `int(x) & 0xFF` once turned a request for 300
@@ -1584,12 +1571,7 @@ class CTClient(_PowerMixin, _HvMixin, _ScheduleMixin, _MeasureMixin, _EmissionMi
     _T6_STEP_MV = 100
     _T6_DWELL_S = 1.5         # per step, for thermal equilibrium
     _T6_SHORT_OHM = 0.02      # fitted R0 below this = SHORT
-    _T6_MIN_FIT_POINTS = 3    # 2 unknowns (a, R0); fewer cannot be fitted
-    #    Above this, the I and I³ columns of the fit are too alike over the
-    #    sampled currents to split R₀ from the self-heating term -- see
-    #    fit_cold_resistance(). Sweeps that fit properly measure ~0.85; the
-    #    bench load that does not measures 0.9916.
-    _T6_MAX_COLLINEARITY = 0.95
+    # _T6_MIN_FIT_POINTS / _T6_MAX_COLLINEARITY: on DiagnosticsMixin (fit_cold_resistance).
     #    How far R at the sweep's opening voltage may drift by the time the
     #    sweep returns to it before R₀ stops being a COLD resistance. This is a
     #    repeatability bound, not a physical constant: 5% on R is well inside
@@ -2006,10 +1988,3 @@ del _seen, _cls
 del _name, _fn
 
 
-# A few methods in the mixins name CTClient itself (CTClient.identity_order(),
-# CTClient.heating_windows(), the fit constants). It is defined only here,
-# after them, so bind it into their modules; they look it up at call time.
-from . import _power, _hv, _schedule, _measure, _emission, _diagnostics, _decode  # noqa: E402
-for _m in (_power, _hv, _schedule, _measure, _emission, _diagnostics, _decode):
-    _m.CTClient = CTClient
-del _m

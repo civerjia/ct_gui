@@ -68,9 +68,9 @@ def run_once(check_fn):
         S.time.sleep = real
 
 
-S._BACKEND_VERSION["commit"] = "1234567"
+S.BACKEND_VERSION["commit"] = "1234567"
 run_once(lambda cur: {"ok": True, "latest": "abcdef1", "current": cur, "available": True})
-st = dict(S._UPDATE_STATUS)
+st = dict(S.UPDATE_STATUS)
 check("loop publishes an available update", st.get("available") and st.get("latest") == "abcdef1", str(st))
 
 
@@ -79,7 +79,7 @@ def boom(cur):
 
 
 run_once(boom)
-st = dict(S._UPDATE_STATUS)
+st = dict(S.UPDATE_STATUS)
 check("a failed check keeps the known update and adds the error",
       st.get("available") and "unreachable" in (st.get("error") or ""), str(st))
 

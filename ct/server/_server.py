@@ -133,7 +133,7 @@ from ._link import *  # noqa: F401,F403,E402
 from ._logfiles import *  # noqa: F401,F403,E402
 from ._mapping import *  # noqa: F401,F403,E402
 from ._monitor import *  # noqa: F401,F403,E402
-from ._safety import _LAST_HOT  # noqa: E402
+from ._safety import LAST_HOT, UPDATE_LOCK, UPDATE_STATUS  # noqa: E402
 from ._schedule import *  # noqa: F401,F403,E402
 from ._reads import *  # noqa: F401,F403,E402
 from ._recording import *  # noqa: F401,F403,E402
@@ -1554,7 +1554,7 @@ DEAD_FIDS: dict[int, dict] = {}
 def _dead_load() -> None:
     global DEAD_FIDS
     try:
-        raw = json.loads(DEAD_STATE_PATH.read_text())
+        raw = json.loads(DEAD_STATE_PATH.read_text(encoding="utf-8"))
         entries = raw.get("dead") if isinstance(raw, dict) else None
         if isinstance(entries, dict):
             DEAD_FIDS = {int(k): dict(v) for k, v in entries.items()
@@ -1579,7 +1579,7 @@ def _atomic_write(path, text: str, tries: int = 15, wait_s: float = 0.2) -> None
     as NOT made."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(text)
+    tmp.write_text(text, encoding="utf-8")
     for i in range(tries):
         try:
             tmp.replace(path)
@@ -1761,7 +1761,7 @@ def _order_load() -> None:
     An unreadable file or another wiring starts at identity, loudly."""
     global FILAMENT_ORDER, ORDER_SET_BY, ORDER_SAVED_FP
     try:
-        raw = json.loads(ORDER_STATE_PATH.read_text())
+        raw = json.loads(ORDER_STATE_PATH.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return
     except Exception as e:
@@ -2760,7 +2760,7 @@ def _lut_wiper_for_v(chan: str, mag_v: float) -> tuple[int, float, str]:
     lut = None
     if fp.is_file():
         try:
-            lut = json.loads(fp.read_text())
+            lut = json.loads(fp.read_text(encoding="utf-8"))
         except (ValueError, OSError):
             lut = None
     if lut and isinstance(lut.get("points"), list) and len(lut["points"]) >= 2:
@@ -3492,7 +3492,7 @@ def heat_short_start(body: dict) -> dict:
                 CALIB_DIR.mkdir(exist_ok=True)
                 ts = time.strftime("%Y%m%d_%H%M%S", time.localtime())
                 (CALIB_DIR / f"heat_short_test_{ts}.json").write_text(
-                    json.dumps(result, indent=2, default=str))
+                    json.dumps(result, indent=2, default=str), encoding="utf-8")
             except Exception as exc:
                 log.warning("heat-short test: result not saved: %s", exc)
             shorts = [f for f, r in (result.get("results") or {}).items()
@@ -4719,7 +4719,7 @@ def _hv_guard_stop_hot(now: float, recent_s: float = None) -> list[int]:
     with _SAFETY_LOCK:
         hot_now = {int(f) for f, (st, _w) in LAST_POWER_STATE.items()
                    if is_hot(f, st)}
-        recent = {f for f, t in _LAST_HOT.items() if now - t <= recent_s}
+        recent = {f for f, t in LAST_HOT.items() if now - t <= recent_s}
     stop = sorted(hot_now | recent)
     if stop:
         _safety_fallback_filaments(stop, POWER_STATE_STOP)
@@ -5085,7 +5085,7 @@ def _hv_guard_suspects(now: float) -> list[int]:
     with _SAFETY_LOCK:
         hot_now = sorted(int(f) for f, (st, _w) in LAST_POWER_STATE.items()
                          if is_hot(f, st))
-        hot = sorted(((t, f) for f, t in _LAST_HOT.items() if now - t <= HV_GUARD_HOT_RECENT_S),
+        hot = sorted(((t, f) for f, t in LAST_HOT.items() if now - t <= HV_GUARD_HOT_RECENT_S),
                      reverse=True)
     return hot_now + [f for _, f in hot if f not in hot_now]
 
@@ -5274,7 +5274,7 @@ STM32_TRIP_ARC_WINDOW_S = 3.0   # an STM32 trip this close after an arc is the a
 
 def _spellman_trip_sigma_load() -> float:
     try:
-        v = float(json.loads(SPELLMAN_GUARD_STATE_PATH.read_text()).get("spellman_trip_sigma"))
+        v = float(json.loads(SPELLMAN_GUARD_STATE_PATH.read_text(encoding="utf-8")).get("spellman_trip_sigma"))
         if SW.TRIP_SIGMA_RANGE[0] <= v <= SW.TRIP_SIGMA_RANGE[1]:
             return v
     except Exception:
@@ -5298,7 +5298,7 @@ def spellman_set_trip_sigma(value, who: str = "?") -> dict:
     old, _SPELL_WATCH.trip_sigma = _SPELL_WATCH.trip_sigma, v
     try:
         STATE_DIR.mkdir(exist_ok=True)
-        SPELLMAN_GUARD_STATE_PATH.write_text(json.dumps({"spellman_trip_sigma": v, "set_by": who}))
+        SPELLMAN_GUARD_STATE_PATH.write_text(json.dumps({"spellman_trip_sigma": v, "set_by": who}), encoding="utf-8")
     except OSError as exc:
         log.warning("spellman_trip_sigma not saved (%s)", exc)
     log.warning("Spellman over-current threshold mean + %g sigma -> + %g sigma (by %s)", old, v, who)
@@ -6189,7 +6189,7 @@ VACUUM_STATE_PATH = STATE_DIR / "vacuum.json"
 def _vacuum_limit_load() -> float:
     """The limit set from the GUI / API survives a restart; else the default."""
     try:
-        v = float(json.loads(VACUUM_STATE_PATH.read_text()).get("limit_torr"))
+        v = float(json.loads(VACUUM_STATE_PATH.read_text(encoding="utf-8")).get("limit_torr"))
         if VACUUM_LIMIT_RANGE[0] <= v <= VACUUM_LIMIT_RANGE[1]:
             return v
     except Exception:
@@ -6217,7 +6217,7 @@ def vacuum_set_limit(value, who: str = "?") -> dict:
     try:
         STATE_DIR.mkdir(exist_ok=True)
         VACUUM_STATE_PATH.write_text(json.dumps({"limit_torr": v, "set_by": who,
-                                                 "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}))
+                                                 "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}), encoding="utf-8")
         saved = True
     except OSError as exc:
         saved = False
@@ -6263,7 +6263,7 @@ VACUUM_DEBUG_PATH = STATE_DIR / "vacuum_debug.json"
 
 def _vacuum_debug_load() -> dict | None:
     try:
-        v = json.loads(VACUUM_DEBUG_PATH.read_text())
+        v = json.loads(VACUUM_DEBUG_PATH.read_text(encoding="utf-8"))
         return v if isinstance(v, dict) and v.get("on") else None
     except (OSError, ValueError):
         return None
@@ -6279,7 +6279,7 @@ def vacuum_set_debug(on, who: str) -> dict:
                      if on else None)
     try:
         VACUUM_DEBUG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        VACUUM_DEBUG_PATH.write_text(json.dumps(_VAC_DEBUG[0] or {}))
+        VACUUM_DEBUG_PATH.write_text(json.dumps(_VAC_DEBUG[0] or {}), encoding="utf-8")
         saved = True
     except OSError as exc:
         saved = False
@@ -6748,7 +6748,7 @@ VACUUM_LATCH_PATH = STATE_DIR / "vacuum_latch.json"
 
 def _vacuum_latch_load():
     try:
-        v = json.loads(VACUUM_LATCH_PATH.read_text())
+        v = json.loads(VACUUM_LATCH_PATH.read_text(encoding="utf-8"))
         return v if isinstance(v, dict) and v else None
     except (OSError, ValueError):
         return None
@@ -6760,7 +6760,7 @@ _VAC_LATCH = [_vacuum_latch_load()]
 def _vacuum_latch_save() -> None:
     try:
         VACUUM_LATCH_PATH.parent.mkdir(parents=True, exist_ok=True)
-        VACUUM_LATCH_PATH.write_text(json.dumps(_VAC_LATCH[0] or {}))
+        VACUUM_LATCH_PATH.write_text(json.dumps(_VAC_LATCH[0] or {}), encoding="utf-8")
     except OSError as exc:
         log.warning("vacuum latch not saved (%s) -- it holds until the backend restarts", exc)
 
@@ -8119,7 +8119,7 @@ class CtHandler(BaseHTTPRequestHandler):
             fp = _hv_lut_path(chan)
             if fp.is_file():
                 try:
-                    self._json({"ok": True, **json.loads(fp.read_text())})
+                    self._json({"ok": True, **json.loads(fp.read_text(encoding="utf-8"))})
                 except (ValueError, OSError) as exc:
                     self._json({"ok": False, "error": f"LUT read failed: {exc}"})
             else:
@@ -8319,12 +8319,12 @@ class CtHandler(BaseHTTPRequestHandler):
             # The commit this backend was started from (ct_update.version()),
             # so a client can tell it is talking to older or newer code, plus
             # the periodic GitHub check ("update", see _update_watch_loop).
-            with _UPDATE_LOCK:
-                upd = dict(_UPDATE_STATUS)
+            with UPDATE_LOCK:
+                upd = dict(UPDATE_STATUS)
             # rig_env: the CT_* settings state/rig_env.toml applied at start-up
             # (ct/rig_env.py) -- what this process actually runs with.
             from ct import rig_env as _rig_env
-            self._json({"ok": True, **_BACKEND_VERSION, "update": upd,
+            self._json({"ok": True, **BACKEND_VERSION, "update": upd,
                         "rig_env": dict(_rig_env.APPLIED)})
         elif path == "/api/run-status":
             # Poll ShvGetStatus (0x79) from each connected controller. totalPulsesDone
@@ -8542,9 +8542,9 @@ class CtHandler(BaseHTTPRequestHandler):
                 # version waits for a quiet rig from now on.
                 st = update_check_now()
                 _UPDATE_WAKE.set()
-                with _UPDATE_LOCK:
-                    waiting = _UPDATE_STATUS.get("auto_waiting")
-                self._json({"ok": bool(st.get("ok")), **_BACKEND_VERSION, "update": st,
+                with UPDATE_LOCK:
+                    waiting = UPDATE_STATUS.get("auto_waiting")
+                self._json({"ok": bool(st.get("ok")), **BACKEND_VERSION, "update": st,
                             "busy": _rig_busy(), "auto_waiting": waiting})
             elif path == "/api/restart":
                 # Restart this backend in place (and, on the way up, the same
@@ -8879,8 +8879,8 @@ class CtHandler(BaseHTTPRequestHandler):
                 if not ok:
                     # One readable reason per board -- this used to come back
                     # with no "error" at all, logged as "FAILED: failed".
-                    from ct.client._decode import _DecodeMixin
-                    names = _DecodeMixin._SHV_REJECT_NAMES
+                    from ct.client._decode import DecodeMixin
+                    names = DecodeMixin._SHV_REJECT_NAMES
                     why = []
                     for cid in order:
                         r = results.get(str(cid)) or {}
@@ -9631,7 +9631,7 @@ class CtHandler(BaseHTTPRequestHandler):
                 CALIB_DIR.mkdir(exist_ok=True)
                 ts = time.strftime("%Y%m%d_%H%M%S", time.localtime())
                 base = CALIB_DIR / f"{name}_{ts}"
-                base.with_suffix(".json").write_text(json.dumps(data, indent=2))
+                base.with_suffix(".json").write_text(json.dumps(data, indent=2), encoding="utf-8")
                 curves = data.get("curves") or {}
                 cols: list[str] = []        # union of point fields, in first-seen order
                 for curve in curves.values():
@@ -10402,9 +10402,9 @@ class CtHandler(BaseHTTPRequestHandler):
                        "max_mag": float(body.get("max_mag", 0)) or round(max(abs(p["v"]) for p in points), 1)}
                 CALIB_DIR.mkdir(exist_ok=True)
                 fp = _hv_lut_path(chan)
-                fp.write_text(json.dumps(rec, indent=2))
+                fp.write_text(json.dumps(rec, indent=2), encoding="utf-8")
                 stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
-                (CALIB_DIR / f"hv_lut_p{MASTER}_{chan}_{stamp}.json").write_text(json.dumps(rec, indent=2))
+                (CALIB_DIR / f"hv_lut_p{MASTER}_{chan}_{stamp}.json").write_text(json.dumps(rec, indent=2), encoding="utf-8")
                 self._json({"ok": True, "path": str(fp), **rec})
             elif path in ("/api/sync/config", "/api/sync/fire", "/api/sync/abort"):
                 # Three ESP32-hardware-trigger sub-endpoints for ONE controller
@@ -10910,7 +10910,7 @@ IDLE_LEARN_MIN_GOOD = 4          # in-band reads needed to learn a filament
 
 def _idle_mv_load() -> None:
     try:
-        d = json.loads(IDLE_MV_STATE_PATH.read_text())
+        d = json.loads(IDLE_MV_STATE_PATH.read_text(encoding="utf-8"))
         got = {int(f): dict(v) for f, v in (d.get("filaments") or {}).items()
                if isinstance(v, dict) and v.get("mV")}
         now_v = {int(f): int(mv) for f, mv in (d.get("at_voltage_idle") or {}).items()}
@@ -10934,7 +10934,7 @@ def _idle_mv_save() -> str | None:
         STATE_DIR.mkdir(exist_ok=True)
         with _IDLE_MV_SAVE_LOCK:
             tmp = IDLE_MV_STATE_PATH.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"filaments": d, "at_voltage_idle": now_v}, indent=1))
+            tmp.write_text(json.dumps({"filaments": d, "at_voltage_idle": now_v}, indent=1), encoding="utf-8")
             os.replace(tmp, IDLE_MV_STATE_PATH)
         return None
     except OSError as exc:
@@ -11073,7 +11073,7 @@ I2C_HZ_DEFAULT = 400000
 
 def _i2c_hz_load() -> dict:
     try:
-        d = json.loads(I2C_HZ_STATE_PATH.read_text())
+        d = json.loads(I2C_HZ_STATE_PATH.read_text(encoding="utf-8"))
         return {str(c): {str(ch): int(hz) for ch, hz in v.items()} for c, v in d.get("want", {}).items()}
     except (OSError, ValueError, AttributeError):
         return {}
@@ -11102,7 +11102,7 @@ def _i2c_hz_note_set(cid: int, body: dict, resp) -> None:
         want[str(got["channel"])] = got["hz"]
     try:
         STATE_DIR.mkdir(exist_ok=True)
-        I2C_HZ_STATE_PATH.write_text(json.dumps({"want": I2C_HZ_WANT}))
+        I2C_HZ_STATE_PATH.write_text(json.dumps({"want": I2C_HZ_WANT}), encoding="utf-8")
     except OSError as exc:
         log.warning("I2C clock setting not saved (%s) -- it holds until the backend restarts", exc)
     log.warning("Power %d CH%d I2C clock set to %d kHz -- kept from now on (re-applied after "
@@ -11142,7 +11142,7 @@ MAMS_CUT_STATE_PATH = STATE_DIR / "mams_cut.json"
 
 def _mams_cut_load() -> int:
     try:
-        v = json.loads(MAMS_CUT_STATE_PATH.read_text()).get("threshold")
+        v = json.loads(MAMS_CUT_STATE_PATH.read_text(encoding="utf-8")).get("threshold")
         return int(v) if v is not None and int(v) > 0 else 0
     except (OSError, ValueError, AttributeError, TypeError):
         return 0
@@ -11155,7 +11155,7 @@ def _mams_cut_remember(thr: int) -> None:
     MAMS_CUT_WANT["threshold"] = int(thr)
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
-        MAMS_CUT_STATE_PATH.write_text(json.dumps({"threshold": int(thr)}))
+        MAMS_CUT_STATE_PATH.write_text(json.dumps({"threshold": int(thr)}), encoding="utf-8")
     except OSError as exc:
         log.warning("mAms cut setting not saved (%s) -- it holds until the backend restarts", exc)
 
@@ -11471,32 +11471,30 @@ def _reconnect_from_env() -> None:
 # restart, which the GUI offers and /api/restart guards (no run, no lease).
 UPDATE_CHECK_S = float(os.environ.get("CT_UPDATE_CHECK_S", "420"))
 UPDATE_FIRST_CHECK_S = 60.0
-_UPDATE_LOCK = threading.Lock()
-_UPDATE_STATUS: dict = {"checked": False}
 _UPDATE_WAKE = threading.Event()        # "check now" from the GUI: the loop acts on it at once
 _UPDATE_CHECKED_AT = [0.0]              # monotonic time of the last check (any source)
 
 
 def update_check_now() -> dict:
-    """One GitHub check, stored in _UPDATE_STATUS; returns it. Used by the
+    """One GitHub check, stored in UPDATE_STATUS; returns it. Used by the
     periodic loop and by the GUI's "Check for updates" (POST /api/update-check)."""
     from ct import update as ct_update
     try:
-        st = ct_update.remote_check(_BACKEND_VERSION.get("commit"))
+        st = ct_update.remote_check(BACKEND_VERSION.get("commit"))
         st["error"] = None
     except Exception as exc:          # offline, rate-limited, GitHub down
         st = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     st["checked"] = True
     st["auto"] = AUTO_UPDATE
     st["checked_at"] = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
-    with _UPDATE_LOCK:
-        prev = dict(_UPDATE_STATUS)
+    with UPDATE_LOCK:
+        prev = dict(UPDATE_STATUS)
         # A failed check keeps the last answer (an update seen an hour ago
         # is still there) and only adds the error.
         if not st.get("ok") and prev.get("ok"):
             st = {**prev, "error": st["error"], "checked_at": st["checked_at"]}
-        _UPDATE_STATUS.clear()
-        _UPDATE_STATUS.update(st)
+        UPDATE_STATUS.clear()
+        UPDATE_STATUS.update(st)
     _UPDATE_CHECKED_AT[0] = time.monotonic()
     return dict(st)
 
@@ -11548,7 +11546,7 @@ def _auto_update_restart(latest: str) -> None:
             if link.client.connected and getattr(link, "host", None)}
     os.environ["CT_AUTOUPDATE_TRIED"] = str(latest)
     log.warning("auto-update: rig quiet, restarting to apply %s (running %s) -- reconnecting %s",
-                latest, _BACKEND_VERSION.get("commit"), keep or "nothing")
+                latest, BACKEND_VERSION.get("commit"), keep or "nothing")
     _restart_self(keep)
 
 
@@ -11688,8 +11686,8 @@ def _update_watch_loop() -> None:
     while not _STOPPING.is_set():
         _UPDATE_WAKE.clear()
         if time.monotonic() - _UPDATE_CHECKED_AT[0] < 15.0:      # the GUI just checked
-            with _UPDATE_LOCK:
-                st = dict(_UPDATE_STATUS)
+            with UPDATE_LOCK:
+                st = dict(UPDATE_STATUS)
         else:
             st = update_check_now()
         latest = st.get("latest")
@@ -11711,8 +11709,8 @@ def _update_watch_loop() -> None:
             reported = None
             while not _STOPPING.is_set() and time.monotonic() < deadline:
                 why = _rig_busy()
-                with _UPDATE_LOCK:
-                    _UPDATE_STATUS["auto_waiting"] = why
+                with UPDATE_LOCK:
+                    UPDATE_STATUS["auto_waiting"] = why
                 if not why:
                     _auto_update_restart(latest)
                     return
@@ -11777,7 +11775,7 @@ def main() -> None:
         raise SystemExit(1)
     from ct import update as ct_update
     ct_update.check_and_update()
-    _BACKEND_VERSION.update(ct_update.version())
+    BACKEND_VERSION.update(ct_update.version())
     # Inside the backend a CTClient is always the real, in-process one: a
     # remote proxy here would only call back into this same process.
     os.environ["CT_CLIENT_LOCAL"] = "1"
@@ -11808,7 +11806,7 @@ def main() -> None:
                 raise
             time.sleep(0.25)
     log.info("=== backend start — listening on http://%s:%d (%s) ===", host, port,
-             _BACKEND_VERSION.get("commit") or "unknown version")
+             BACKEND_VERSION.get("commit") or "unknown version")
     if not os.environ.get("CT_NO_AUTO_UPDATE"):
         threading.Thread(target=_update_watch_loop, name="update_watch", daemon=True).start()
     # The dead-man watchdog starts with the server and outlives every client.

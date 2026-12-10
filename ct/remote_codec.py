@@ -100,9 +100,9 @@ def decode(o: Any, self_obj: Any = None, make_cm: Callable[[int], Any] | None = 
         if tag == "ndarray":
             try:
                 import numpy as np
-                return np.array(v.get("v"), dtype=v.get("dtype"))
-            except Exception:
+            except ImportError:            # numpy is optional: the plain list then
                 return v.get("v")
+            return np.array(v.get("v"), dtype=v.get("dtype"))
         if tag == "cm" and make_cm is not None:
             return make_cm(int(v["id"]))
         if tag == "callback" and make_fn is not None:

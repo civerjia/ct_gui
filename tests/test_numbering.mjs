@@ -1,7 +1,7 @@
 // board <-> FID <-> user conversion (web/numbering.js), with the rig's real
 // non-identity order and mapping (2026-12-08).   node tests/test_numbering.mjs
 import assert from 'node:assert/strict';
-import { buildTable, parse, format, rowsBy } from '../web/numbering.js';
+import { buildTable, parse, format, rowsBy, reloadNumbers, fidOfRing, ringOfFid, orderKnown, orderChanges } from '../web/numbering.js';
 
 const r = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 const order = [16, 17, 19, 18, ...r(20, 23), ...r(8, 15), 0, 1, 3, 2, ...r(4, 7), ...r(24, 47),
@@ -38,4 +38,22 @@ assert.equal(buildTable(null, mapping), null);
 assert.equal(buildTable(order.map(() => 0), mapping), null);
 // an unmapped filament has no board
 assert.equal(buildTable(order, mapping.filter((m) => m.filament !== 5)).fid[5].board, null);
+// The ring <-> FID order: numbering.js is its one reader (app.js and power.js
+// use it). Identity before the read (drawing only), not "known".
+assert.equal(orderKnown(), false);
+assert.equal(fidOfRing(7), 7);
+let served = order;
+globalThis.fetch = async (path) => ({ json: async () => (path === '/api/filament-order'
+  ? { ok: true, order: served } : { ok: true, mapping: { filaments: mapping } }) });
+await reloadNumbers();
+assert.equal(orderKnown(), true);
+const c1 = orderChanges();
+for (let ring = 0; ring < 96; ring++) assert.equal(ringOfFid(fidOfRing(ring)), ring);
+assert.equal(fidOfRing(0), order[0]);
+await reloadNumbers();                       // same order again: no change
+assert.equal(orderChanges(), c1);
+served = [...order].reverse();               // a new order: one change, lookups follow it
+await reloadNumbers();
+assert.equal(orderChanges(), c1 + 1);
+assert.equal(fidOfRing(0), order[95]);
 console.log('ALL PASS');

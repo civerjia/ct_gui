@@ -118,7 +118,7 @@ srv.AUTO_UPDATE = False
 calls["n"] = 0
 srv._update_watch_loop()
 check("auto-update off -> never restarts", restarts == [], restarts)
-check("status says auto off", srv._UPDATE_STATUS.get("auto") is False, srv._UPDATE_STATUS)
+check("status says auto off", srv.UPDATE_STATUS.get("auto") is False, srv.UPDATE_STATUS)
 
 srv._rig_busy = real_busy
 srv.time = real_time

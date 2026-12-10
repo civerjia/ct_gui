@@ -9,8 +9,10 @@
 
 import { getJ, postJ } from './net.js';
 import { state } from './state.js';
+import { CT } from './ct/constants.js';
 
-const N = 96;
+/** Filaments on the ring (CT.N_FILAMENTS, ct/constants.js -- the GUI's one copy). unit: filaments. */
+const N = CT.N_FILAMENTS;
 const REFRESH_MS = 15000;     // a file read on the backend, no hardware
 
 let dead = {};                // fid -> {reason, by, at}

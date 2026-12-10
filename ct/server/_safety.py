@@ -72,7 +72,8 @@ from ._wire import *  # noqa: F401,F403
 from ._link import *  # noqa: F401,F403
 
 
-_BACKEND_VERSION: dict = {"commit": None, "dirty": False}   # set at start-up (main)
+BACKEND_VERSION: dict = {"commit": None, "dirty": False}
+"""The commit this backend runs ({"commit", "dirty", ...}); set at start-up (main)."""
 
 
 # ── Dead-man safety watchdog — state and machinery ──────────────────────────
@@ -111,7 +112,13 @@ _SAFETY_EVENTS: list[dict] = []
 # FID -> monotonic time it was last hot (commanded ACTIVE/VOLTAGE, or commanded
 # out of it). The HV guard names these as the suspects when a grid switch will
 # not turn off: a blown FET only shows while its filament is hot enough to emit.
-_LAST_HOT: dict[int, float] = {}
+LAST_HOT: dict[int, float] = {}
+"""fid -> monotonic time it was last seen hot (ACTIVE/VOLTAGE); the HV guard's suspects."""
+UPDATE_LOCK = threading.Lock()
+"""Guards UPDATE_STATUS (the backend's GitHub update check)."""
+UPDATE_STATUS: dict = {"checked": False}
+"""The last GitHub update check: {"checked", "latest", ...}. Here, not in
+_server.py, so _remote.py reads it without importing _server (import cycle)."""
 
 
 def safety_touch_filaments(fids, when: float | None = None) -> None:
@@ -527,7 +534,7 @@ def note_power_state(fids, state: int, args=None, idle_v: bool = False) -> None:
                                    old_idle_v=was_idle_v, new_idle_v=idle_v)
             if (not idle_v and int(state) in (POWER_STATE_ACTIVE, POWER_STATE_VOLTAGE)) or \
                     (prev and is_hot(int(f), prev[0])):
-                _LAST_HOT[int(f)] = now
+                LAST_HOT[int(f)] = now
             LAST_POWER_STATE[int(f)] = (int(state), now)
             ACTIVE_DEADLINES.pop(int(f), None)
             a = None
@@ -690,7 +697,7 @@ __all__ = [
     "DOWNLOAD_WINDOW",
     "DOWNLOAD_PARALLEL",
     "POWER_OWNER", "_REQUEST_OWNER", "set_request_owner", "request_owner", "owned_filaments",
-    "_LAST_HOT",
+    "LAST_HOT", "UPDATE_LOCK", "UPDATE_STATUS",
     "RETRY_TIMEOUTS_S", "request_retry", "shv_status_retry",
     "deque",
     "ACTIVE_FLOOR_MA", "ALL_BOARDS_MASK", "Any", "BRIDGE_DOWN_REMIND_S", "BRIDGE_PORT",
@@ -720,7 +727,7 @@ __all__ = [
     "SHV_SET_ACTIVE_LIST", "SHV_SET_CONFIG", "SHV_SET_ENTRIES", "SHV_TRIGGER_DELAY",
     "STATE_DIR", "STATIC_DIR", "TELEMETRY_MODE_CACHED", "TPS_STATUS_TIMEOUT_S",
     "TYPE_NAMES", "TcpProtocolClient", "ThreadingHTTPServer", "UART_STATUS_NAMES",
-    "_BACKEND_VERSION", "_DEAD_LOCK", "_DIAG_CHIPS", "_DailySizeRotatingHandler",
+    "BACKEND_VERSION", "_DEAD_LOCK", "_DIAG_CHIPS", "_DailySizeRotatingHandler",
     "EM_I_FULL_MA", "_GRID_CLOSED", "_HV_DS_CH", "_HV_FULL_V", "_OCP_MA_PER_CODE",
     "_OCP_SENSE_RESISTOR_OHMS", "_ORDER_LOCK", "_SAFETY", "_SAFETY_EVENTS",
     "_SAFETY_LOCK", "_SAFETY_TOUCH_FIL", "_SINGLE_0X3A_TRUSTED", "_TPS_IOUT_LIMIT_REG",
@@ -742,4 +749,11 @@ __all__ = [
     "stm32_hv_set_target", "stm32_hv_status", "sync_get_burst_status",
     "sync_get_status", "sync_post_abort", "sync_post_burst", "sync_post_burst_stop",
     "sync_post_config", "sync_post_fire", "threading", "time",
+    "DS3502_WIPER_MAX",
+    "NOTES_STATE_PATH",
+    "_NOTES_LOCK",
+    "stm32_cut_pulse",
+    "stm32_mams_cut",
+    "CH_I2C_SCAN",
+    "shutil",
 ]

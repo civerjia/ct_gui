@@ -12,7 +12,7 @@ import os
 os.environ.setdefault("CT_NO_AUTO_UPDATE", "1")
 
 from ct.server._reads import _cached_entry  # noqa: E402
-from ct.client._power import _PowerMixin  # noqa: E402
+from ct.client._power import PowerMixin  # noqa: E402
 
 FAILS = []
 
@@ -24,11 +24,11 @@ def check(name, cond, detail=""):
 
 
 e = _cached_entry(0, 0x10, 1751, 1200)
-c = _PowerMixin._entry(e, 0, "cached")
+c = PowerMixin._entry(e, 0, "cached")
 check("voltage mode, live, settled -> present, current kept, arrival settled",
       e["present"] and c["current_mA"] == 1751.0 and c["arrival"] == "settled" and c["cc_mode"] == 0, (e, c))
 e = _cached_entry(0, 0x80, 0, 0)
-c = _PowerMixin._entry(e, 0, "cached")
+c = PowerMixin._entry(e, 0, "cached")
 check("mode 0 + stale (STOP/SLEEP: output off) -> not present, current None",
       not e["present"] and c["current_mA"] is None, (e, c))
 e = _cached_entry(0, 0x40, 0, 0)

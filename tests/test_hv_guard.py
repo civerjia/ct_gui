@@ -131,8 +131,8 @@ check("...and no heating touched", rig.stopped == [], rig.stopped)
 # 2. A blown FET: still high with every switch open -> both rails off, latched, suspects named.
 rig = Rig()
 setup(rig)
-S._LAST_HOT.clear()
-S._LAST_HOT.update({3: 0.0, 20: 14.0})
+S.LAST_HOT.clear()
+S.LAST_HOT.update({3: 0.0, 20: 14.0})
 rig.fixable = False
 _, t = run(rig, 15, 0.0)
 rig.ma = 13.55
@@ -153,8 +153,8 @@ check("...latched: no further action while tripped", len(rig.rails) == n and rig
 # 2b. Only what is hot now or within 60 s is stopped; an old one is left alone.
 rig = Rig()
 setup(rig)
-S._LAST_HOT.clear()
-S._LAST_HOT.update({7: 0.0})                 # hot 100+ s before the trip
+S.LAST_HOT.clear()
+S.LAST_HOT.update({7: 0.0})                 # hot 100+ s before the trip
 S.LAST_POWER_STATE[33] = (int(S.POWER_STATE_VOLTAGE), 0.0)   # hot right now
 rig.fixable = False
 _, t = run(rig, 100, 0.0)
@@ -274,8 +274,8 @@ check("nothing armed, no sim -> quiet", QUIET(now))
 #     MOSFET nothing can open -> HV off again, STOP within 15 s, latched.
 rig = Rig()
 setup(rig)
-S._LAST_HOT.clear()
-S._LAST_HOT.update({20: 99.0, 16: 40.0})       # 16 was hot a minute ago: innocent (15:21 case)
+S.LAST_HOT.clear()
+S.LAST_HOT.update({20: 99.0, 16: 40.0})       # 16 was hot a minute ago: innocent (15:21 case)
 rig.stm32 = {"ok": True, "flags": 24 | 32, "reason": 8}
 r = S.hv_guard_tick(100.0)
 check("still over after force-open + HV back -> tripped, source stm32", r and r["action"] == "tripped"
@@ -293,8 +293,8 @@ check("...handled once: latched, nothing repeated", rig.forced == n)
 #     a 595 flip and it is fixed -> rails stay on, no heat touched, no latch.
 rig = Rig()
 setup(rig)
-S._LAST_HOT.clear()
-S._LAST_HOT.update({16: 95.0})
+S.LAST_HOT.clear()
+S.LAST_HOT.update({16: 95.0})
 rig.after = [11.61, 11.60, 11.62]
 rig.stm32 = {"ok": True, "flags": 24 | 32, "reason": 8}
 r = S.hv_guard_tick(100.0)

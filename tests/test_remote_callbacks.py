@@ -19,6 +19,7 @@ os.environ.setdefault("CT_NO_AUTO_UPDATE", "1")
 
 from ct.client import _remote as cr  # noqa: E402
 from ct.server import _remote as sr  # noqa: E402
+from ct.client._client import CTClient  # noqa: E402
 
 FAILS = []
 
@@ -64,7 +65,7 @@ def make(callbacks=True):
     s = sr._SESS[sess["sid"]]
     fake = Fake()
     s.ct = fake
-    p = cr.RemoteCTClient("http://127.0.0.1:1", "t", {}, sess["sid"])
+    p = cr.RemoteCTClient("http://127.0.0.1:1", "t", {}, sess["sid"], CTClient)
     p.__dict__["_rp_callbacks"] = callbacks and sess["callbacks"]
     p.__dict__["_rp_kinds"].update(fire="method", guarded="method", nested="method", ping="method")
 

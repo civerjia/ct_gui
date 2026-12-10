@@ -167,7 +167,7 @@ def version() -> dict:
     if commit is None and _is_dev_copy():
         try:
             r = subprocess.run(["git", "-C", str(REPO_DIR), "rev-parse", "--short", "HEAD"],
-                               capture_output=True, text=True, timeout=5.0)
+                               capture_output=True, text=True, timeout=5.0, encoding="utf-8", errors="replace")
             commit = r.stdout.strip() or None
         except (OSError, subprocess.SubprocessError):
             pass
@@ -365,7 +365,7 @@ def ensure_requirements(text, what: str) -> str | None:
     _warn(f"{what} needs {', '.join(missing)} -- installing with {sys.executable} -m pip")
     try:
         r = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
-                            *missing], capture_output=True, text=True, timeout=PIP_TIMEOUT_S)
+                            *missing], capture_output=True, text=True, timeout=PIP_TIMEOUT_S, encoding="utf-8", errors="replace")
         ok, tail = r.returncode == 0, (r.stderr or r.stdout or "").strip()[-400:]
     except (OSError, subprocess.SubprocessError) as exc:
         ok, tail = False, f"{type(exc).__name__}: {exc}"

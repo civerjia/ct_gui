@@ -118,13 +118,14 @@ class RemoteCTClient:
     against CTClient are the one visible difference."""
 
     @classmethod
-    def open(cls, *args, **kwargs) -> "RemoteCTClient | None":
-        """Build a proxy for CTClient(*args, **kwargs), or None when the backend
-        has no remote API (older backend) -- the caller then falls back to a
-        local client."""
-        from ._client import CTClient, backend_base
+    def open(cls, local_cls, *args, **kwargs) -> "RemoteCTClient | None":
+        """Build a proxy for local_cls(*args, **kwargs), or None when the
+        backend has no remote API (older backend) -- the caller then falls back
+        to a local client. local_cls is CTClient, handed in by CTClient.__new__
+        so that this module never imports _client (that was an import cycle)."""
+        backend_base = _base.backend_base
         try:
-            bound = inspect.signature(CTClient.__init__).bind(None, *args, **kwargs)
+            bound = inspect.signature(local_cls.__init__).bind(None, *args, **kwargs)
         except TypeError:
             return None                        # let the local constructor report it
         bound.apply_defaults()
@@ -149,16 +150,20 @@ class RemoteCTClient:
             # CTConnectionError as a local client's would.
             print(f"[ct remote] backend at {base} not reachable ({type(exc).__name__}); "
                   "the session opens at the first call", file=sys.stderr, flush=True)
-            return cls(base, a["client_id"], init, None)
+            return cls(base, a["client_id"], init, None, local_cls)
         except Exception:
             return None
         _warn_stale(a["client_id"], j)
-        p = cls(base, a["client_id"], init, sid)
+        p = cls(base, a["client_id"], init, sid, local_cls)
         p.__dict__["_rp_callbacks"] = bool(j.get("callbacks"))
         return p
 
-    def __init__(self, base: str, client_id: str, init: dict, sid: str) -> None:
+    def __init__(self, base: str, client_id: str, init: dict, sid: str, local_cls=None) -> None:
         d = self.__dict__
+        # The local client class (CTClient), for the calls that cannot be sent
+        # and for telling methods from properties. Absent (None) in tests that
+        # build a bare proxy; those calls then fail plainly.
+        d["_rp_local_cls"] = local_cls
         d["base"], d["client_id"] = base, client_id
         d["_rp_init"], d["_rp_sid"] = init, sid
         # One HTTP session per script thread: calls from different threads go
@@ -344,13 +349,19 @@ class RemoteCTClient:
             raise _base.CTError(j.get("error") or f"remote call failed: {j}")
         raise _base.CTConnectionError("remote session could not be reopened")
 
+    def _rp_cls(self):
+        """The local client class handed in at open()."""
+        cls = self.__dict__.get("_rp_local_cls")
+        if cls is None:
+            raise _base.CTError("this remote proxy was built without its local client class")
+        return cls
+
     def _rp_local(self):
         """A local client for the calls that cannot be sent (they carry a callable)."""
         c = self.__dict__["_rp_local_client"]
         if c is None:
-            from ._client import CTClient
             host, port = self.base.split("//", 1)[1].rsplit(":", 1)
-            c = CTClient(host, port=int(port), client_id=self.client_id, _local=True,
+            c = self._rp_cls()(host, port=int(port), client_id=self.client_id, _local=True,
                          **self._rp_init)
             self.__dict__["_rp_local_client"] = c
         return c
@@ -359,8 +370,7 @@ class RemoteCTClient:
         kinds = self.__dict__["_rp_kinds"]
         if name in kinds:
             return kinds[name]
-        from ._client import CTClient
-        static = inspect.getattr_static(CTClient, name, None)
+        static = inspect.getattr_static(self._rp_cls(), name, None)
         if isinstance(static, property):
             k = "property"
         elif isinstance(static, (staticmethod, classmethod)):
@@ -380,8 +390,7 @@ class RemoteCTClient:
             raise AttributeError(name)
         kind = self._rp_kind(name)
         if kind == "local":
-            from ._client import CTClient
-            return getattr(CTClient, name)
+            return getattr(self._rp_cls(), name)
         if kind in ("property", "value"):
             return self._rp_request({"kind": "get", "name": name})
         if kind == "missing":
@@ -427,5 +436,4 @@ class RemoteCTClient:
         return f"<CTClient {self.client_id!r} -- remote, runs in the backend at {self.base}>"
 
     def __dir__(self):
-        from ._client import CTClient
-        return sorted(set(dir(CTClient)) | set(self.__dict__))
+        return sorted(set(dir(self._rp_cls())) | set(self.__dict__))

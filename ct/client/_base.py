@@ -7,6 +7,7 @@ import functools
 import inspect
 import json
 import math
+import re
 import sys
 import textwrap
 import threading
@@ -614,35 +615,7 @@ SHV_FAULT    = 4
 
 # ── power state constants ─────────────────────────────────────────────────────
 
-class PowerState(enum.IntEnum):
-    """The power ladder, as an enum rather than six loose integers.
-
-    IntEnum, not Enum: these travel over the wire and through JSON as plain
-    numbers and an IntEnum member IS that number -- `PowerState.SLEEP == 2` is
-    True and json.dumps emits `2`. So the module-level STOP/SLEEP/... below are
-    these same members, every existing caller keeps working, and nothing on the
-    protocol changes.
-
-    Nothing should be spelled as a bare digit again. A state written as `2` in
-    a script, a config or a log line is one nobody can check without going to
-    find the table.
-    """
-    STOP = 1
-    SLEEP = 2
-    STANDBY = 3
-    IDLE = 4
-    ACTIVE = 5
-    VOLTAGE = 6
-
-    @property
-    def energising(self) -> bool:
-        """True if this state puts power ON the filament. STANDBY counts: it
-        enables the output at the firmware's 0.8 V floor (~0.9 A into a real
-        filament). STOP and SLEEP leave it off."""
-        return self >= PowerState.STANDBY
-
-    def __str__(self) -> str:
-        return f"{self.name}({self.value})"
+from ct.power_state import PowerState  # noqa: E402  (defined once, shared with the backend)
 
 
 STOP    = PowerState.STOP
@@ -666,11 +639,29 @@ _FAULT_NAMES = {0: "none", 1: "open", 2: "OCP/SCP"}
 # statically, and a computed one left every star-imported helper
 # "not defined" -- goto definition stopped working. tests/test_star_exports.py
 # fails if this falls out of step with the module's globals.
+
+def backend_base(host: str, port: int) -> str:
+    """The backend URL for CTClient(host, port). host may carry its own port
+    ("control2:8780", "http://192.168.8.118:8780"), so a program that passes
+    only a host string -- from a config box or an environment variable -- can
+    still reach a backend that is not on 8770. A port in host wins over the
+    port argument."""
+    h = str(host).strip()
+    if "://" in h:
+        h = h.split("://", 1)[1]
+    h = h.rstrip("/")
+    m = re.fullmatch(r"(\[[^\]]+\]|[^:\[\]]+):(\d{1,5})", h)
+    if m:
+        return f"http://{m.group(1)}:{int(m.group(2))}"
+    return f"http://{h}:{int(port)}"
+
 __all__ = [
+    "backend_base",
     "ACTIVE", "CLIENT_LOG_DIR", "CTConnectionError", "CTError", "CTLeaseError",
     "CTTimeoutError", "Fid", "IDLE", "NewType", "Path", "PowerState", "PulseLog",
     "Result", "SHV_ARMED", "SHV_COMPLETE", "SHV_FAULT", "SHV_IDLE", "SHV_RUNNING",
     "SHV_STATE_NAMES", "SHV_STOP_REASON_NAMES", "SLEEP", "STANDBY", "STOP", "VOLTAGE",
     "_FAULT_NAMES", "_STATE_NAMES", "contextmanager", "ct_update", "enum", "functools",
     "inspect", "json", "math", "requests", "sys", "textwrap", "threading", "time",
+    "re",
 ]

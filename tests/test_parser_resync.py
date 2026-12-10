@@ -29,7 +29,7 @@ def check(name, cond, detail=""):
         FAILS.append(name)
 
 
-MAX_PAYLOAD = 512   # kUartMaxPayloadLength
+RP2350_MAX_PAYLOAD = 512   # kUartMaxPayloadLength
 
 
 class FirmwareParser:
@@ -45,18 +45,18 @@ class FirmwareParser:
     def feed(self, b):
         """-> a complete, CRC-good (type, seq, payload) or None."""
         if self.state == "sof0":
-            if b == P.SOF0:
+            if b == P.RP2350_SOF0:
                 self.state = "sof1"
         elif self.state == "sof1":
-            if b == P.SOF1:
+            if b == P.RP2350_SOF1:
                 self.state, self.hdr = "hdr", bytearray()
-            elif b != P.SOF0:
+            elif b != P.RP2350_SOF0:
                 self.state = "sof0"
         elif self.state == "hdr":
             self.hdr.append(b)
             if len(self.hdr) == 6:
                 self.length = self.hdr[4] | (self.hdr[5] << 8)
-                if self.length > MAX_PAYLOAD:
+                if self.length > RP2350_MAX_PAYLOAD:
                     self.reset()
                 elif self.length == 0:
                     self.state, self.crc = "crc", bytearray()
@@ -97,7 +97,7 @@ class FakeRp:
             data = conn.recv(4096)
             if not data:
                 return
-            if self.damage_next and len(data) >= 8 and data[0] == P.SOF0:
+            if self.damage_next and len(data) >= 8 and data[0] == P.RP2350_SOF0:
                 # Length field hit (0x01FF = 511) and the rest of the frame lost:
                 # the parser now waits for 511 payload bytes.
                 data = bytes(data[:6]) + bytes([0xFF, 0x01])

@@ -8,7 +8,9 @@
  * trigger. Scroll to zoom (around the cursor), drag to pan, double-click resets.
  */
 
-const N = 96;
+import { CT } from './ct/constants.js';
+/** Filaments on the ring (CT.N_FILAMENTS, ct/constants.js -- the GUI's one copy). unit: filaments. */
+const N = CT.N_FILAMENTS;
 
 export class ScheduleGantt {
   static HEIGHT = 240; // fixed canvas height (css px)

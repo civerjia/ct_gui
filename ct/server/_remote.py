@@ -101,8 +101,8 @@ def _exc(e: BaseException) -> dict:
 
 def _backend_version() -> dict:
     try:
-        from ._safety import _BACKEND_VERSION
-        return dict(_BACKEND_VERSION)
+        from ._safety import BACKEND_VERSION
+        return dict(BACKEND_VERSION)
     except Exception:
         return {}
 
@@ -111,9 +111,9 @@ def _github_latest() -> str | None:
     """The newest commit on GitHub, from the backend's own update check (no
     network here). None until the first check has answered."""
     try:
-        from ._server import _UPDATE_LOCK, _UPDATE_STATUS
-        with _UPDATE_LOCK:
-            st = dict(_UPDATE_STATUS)
+        from ._safety import UPDATE_LOCK, UPDATE_STATUS
+        with UPDATE_LOCK:
+            st = dict(UPDATE_STATUS)
     except Exception:
         return None
     return st.get("latest") if st.get("ok") else None

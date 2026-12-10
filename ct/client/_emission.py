@@ -10,13 +10,11 @@ use comes from _base (star-imported, underscore names included -- see
 _base.__all__) or, for CTClient itself, is bound in by _client.py.
 """
 from ._base import *  # noqa: F401,F403
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:   # editors only: at run time _client.py binds CTClient into this module
-    from ._client import CTClient
+from ct import power_state  # noqa: E402
 
 
-class _EmissionMixin:
+
+class EmissionMixin:
     # ── emission vs heating current ───────────────────────────────────────────
     # How much a filament emits depends on how hot it is, so the useful curve is
     # net emission current against HEATING current. The x-axis has to be what
@@ -32,7 +30,7 @@ class _EmissionMixin:
     # current -- promoting to ACTIVE must not LOWER the current). Mirrored here
     # so a sweep whose whole range is under the floor says so before it heats
     # anything, rather than failing on the first point.
-    _ACTIVE_FLOOR_MA = 1500
+    _ACTIVE_FLOOR_MA = power_state.ACTIVE_FLOOR_MA
 
     # The IDLE ceiling, and the reason it needs mirroring MORE than the floor
     # does. The two bounds live in different places and behave differently:
@@ -44,7 +42,7 @@ class _EmissionMixin:
     #
     # Not a dividing line: 1500 is also the firmware's kIdleCurrentMaDefault,
     # so 1500-2000 mA is legal for IDLE and for ACTIVE both.
-    _IDLE_CEILING_MA = 2000
+    _IDLE_CEILING_MA = power_state.IDLE_CEILING_MA
 
     #: end_state values emission_vs_heating() will leave a filament in. ACTIVE
     #: is deliberately absent: the whole point of an end state is that the

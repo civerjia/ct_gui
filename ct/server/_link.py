@@ -647,4 +647,11 @@ __all__ = [
     "stm32_hv_status", "sync_get_burst_status", "sync_get_status", "sync_post_abort",
     "sync_post_burst", "sync_post_burst_stop", "sync_post_config", "sync_post_fire",
     "threading", "time",
+    "DS3502_WIPER_MAX",
+    "NOTES_STATE_PATH",
+    "_NOTES_LOCK",
+    "stm32_cut_pulse",
+    "stm32_mams_cut",
+    "CH_I2C_SCAN",
+    "shutil",
 ]

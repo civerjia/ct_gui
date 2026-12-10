@@ -100,7 +100,7 @@ TRIGGER_DELAY_STATE_PATH = STATE_DIR / "trigger_delay.json"
 
 def _trigger_delay_load():
     try:
-        v = json.loads(TRIGGER_DELAY_STATE_PATH.read_text()).get("us")
+        v = json.loads(TRIGGER_DELAY_STATE_PATH.read_text(encoding="utf-8")).get("us")
         return int(v) if v is not None else None
     except (OSError, ValueError, AttributeError, TypeError):
         return None
@@ -109,7 +109,7 @@ def _trigger_delay_load():
 def _trigger_delay_save() -> None:
     try:
         STATE_DIR.mkdir(exist_ok=True)
-        TRIGGER_DELAY_STATE_PATH.write_text(json.dumps({"us": TRIGGER_DELAY_WANT["us"]}))
+        TRIGGER_DELAY_STATE_PATH.write_text(json.dumps({"us": TRIGGER_DELAY_WANT["us"]}), encoding="utf-8")
     except OSError as exc:
         log.warning("trigger delay setting not saved (%s) -- it holds until the backend "
                     "restarts", exc)
@@ -335,4 +335,14 @@ __all__ = [
     "stm32_hv_status", "sync_get_burst_status", "sync_get_status", "sync_post_abort",
     "sync_post_burst", "sync_post_burst_stop", "sync_post_config", "sync_post_fire",
     "threading", "time", "trigger_delay_all", "trigger_delay_mismatch",
+    "DS3502_WIPER_MAX",
+    "NOTES_STATE_PATH",
+    "TRIGGER_DELAY_STATE_PATH",
+    "_NOTES_LOCK",
+    "_trigger_delay_load",
+    "_trigger_delay_save",
+    "stm32_cut_pulse",
+    "stm32_mams_cut",
+    "CH_I2C_SCAN",
+    "shutil",
 ]

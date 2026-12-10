@@ -223,7 +223,7 @@ class MeasurementRecorder:
 
     def _pulse_loop(self, host: str) -> None:
         try:
-            with open(self.pulse_path, "w") as f:
+            with open(self.pulse_path, "w", encoding="utf-8") as f:
                 # rate_hz is part of the row, not the header: on_us and integral
                 # are SAMPLE COUNTS, so without the rate each sample was taken
                 # at, a saved recording cannot be turned back into time or
@@ -429,7 +429,7 @@ def _write_run_report(report: dict | None) -> None:
             lines.append(f" {r['filament']:>3}  {('yes' if r['expected'] else '  -'):>8}  "
                          f"{r['peak_mA']:>7}  {r['last_mA']:>7}  {r['aim_mA']:>6}  "
                          f"{'OK' if r['confirmed'] else 'MISS !!'}")
-        (d / f"run_{ts}.txt").write_text("\n".join(lines) + "\n")
+        (d / f"run_{ts}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     except Exception:
         pass
 
@@ -500,4 +500,11 @@ __all__ = [
     "stm32_hv_get_target", "stm32_hv_set_target", "stm32_hv_status",
     "sync_get_burst_status", "sync_get_status", "sync_post_abort", "sync_post_burst",
     "sync_post_burst_stop", "sync_post_config", "sync_post_fire", "threading", "time",
+    "DS3502_WIPER_MAX",
+    "NOTES_STATE_PATH",
+    "_NOTES_LOCK",
+    "stm32_cut_pulse",
+    "stm32_mams_cut",
+    "CH_I2C_SCAN",
+    "shutil",
 ]

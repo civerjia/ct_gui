@@ -25,7 +25,7 @@ except ImportError:
     sys.exit(1)
 
 # ── Frame codec ───────────────────────────────────────────────────────────────
-SOF0, SOF1       = 0xA5, 0x5A
+RP2350_SOF0, RP2350_SOF1       = 0xA5, 0x5A
 VERSION          = 0x01
 FLAG_ACK_REQUIRED = 1 << 0
 FLAG_IS_RESPONSE  = 1 << 1
@@ -43,7 +43,7 @@ def encode_frame(ftype: int, payload: bytes, seq: int = 1) -> bytes:
     header = bytes([VERSION, ftype, flags, seq,
                     len(payload) & 0xFF, (len(payload) >> 8) & 0xFF])
     crc = _crc16(header + payload)
-    return bytes([SOF0, SOF1]) + header + payload + struct.pack("<H", crc)
+    return bytes([RP2350_SOF0, RP2350_SOF1]) + header + payload + struct.pack("<H", crc)
 
 def parse_frames(buf: bytearray) -> list:
     out = []
@@ -51,7 +51,7 @@ def parse_frames(buf: bytearray) -> list:
         if len(buf) < 8: break
         idx = -1
         for i in range(len(buf) - 1):
-            if buf[i] == SOF0 and buf[i+1] == SOF1:
+            if buf[i] == RP2350_SOF0 and buf[i+1] == RP2350_SOF1:
                 idx = i; break
         if idx < 0: buf.clear(); break
         if idx > 0: del buf[:idx]

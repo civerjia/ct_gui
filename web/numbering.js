@@ -10,8 +10,11 @@
  */
 
 import { getJ } from './net.js';
+import { CT } from './ct/constants.js';
+import { state as ctState } from './state.js';
 
-export const N = 96;
+/** Filaments on the ring (CT.N_FILAMENTS, ct/constants.js -- the GUI's one copy). unit: filaments. */
+export const N = CT.N_FILAMENTS;
 const REFRESH_MS = 10000;
 
 // -> {fid: [...], user: [...]}: the same 96 rows, indexed by FID and by user number
@@ -77,8 +80,53 @@ export const numbers = () => table;
 export const onNumbers = (fn) => listeners.push(fn);
 export const userOfFid = (f) => (table && table.fid[f] ? table.fid[f].user : null);
 
+// ---- ring position <-> FID, for drawing and for commanding -------------------
+// The filament order read below (order[ring position] = FID) -- this module is
+// its ONE reader; app.js and power.js used to keep their own copies. Until it
+// has been read, fidOfRing/ringOfFid answer the identity: good for DRAWING only.
+// Anything that commands hardware checks orderKnown() first (buildPlan does).
+let ringToFid = null, fidToRing = null, orderRead = false, orderSerial = 0;
+export const fidOfRing = (r) => (ringToFid ? ringToFid[r] : r);
+export const ringOfFid = (f) => (fidToRing && fidToRing[f] != null ? fidToRing[f] : f);
+export const orderKnown = () => orderRead;
+export const orderArray = () => ringToFid;
+// Goes up by one each time the order in force changes (the first read counts):
+// a listener compares it to the value it last saw.
+export const orderChanges = () => orderSerial;
+function takeOrder(order) {
+  const o = Array.isArray(order) && order.length === N ? order.map(Number) : null;   // null = natural order
+  if (orderRead && JSON.stringify(o) === JSON.stringify(ringToFid)) return;
+  ringToFid = o;
+  fidToRing = o ? Object.fromEntries(o.map((fid, ring) => [fid, ring])) : null;
+  orderRead = true;
+  orderSerial += 1;
+}
+
+// Filament -> board id via the live ACTIVE-LIST mapping (mapping.js), not fixed
+// wiring. Each controller packs its assigned filaments into slots 0-63 in
+// ascending filament order. Derived from the per-filament controller assignment
+// so it stays correct mid-edit (before Apply repopulates the server slot
+// detail). Returns null when unassigned or overflowing the 64 slots.
+/** Board positions on one channel. source: hardware (8-way mux per channel). unit: positions. */
+const POSITIONS_PER_CHANNEL = 8;
+/** Mux channels of one controller. source: hardware (RP2350 CH1-CH8). unit: channels. */
+const CHANNELS_PER_CONTROLLER = 8;
+/** Power slots of one controller. source: firmware active list. unit: slots. */
+const SLOTS_PER_CONTROLLER = CHANNELS_PER_CONTROLLER * POSITIONS_PER_CHANNEL;
+export function filamentToBoard(i) {
+  const get = ctState.filamentController;
+  if (!get) return null;
+  const c = get(i);
+  if (c !== 0 && c !== 1) return null;        // unassigned
+  let slot = 0;
+  for (let g = 0; g < i; g++) if (get(g) === c) slot++;
+  if (slot >= SLOTS_PER_CONTROLLER) return null;   // beyond the 64 power slots
+  return { controller: c + 1, channel: Math.floor(slot / POSITIONS_PER_CHANNEL), mux: slot % POSITIONS_PER_CHANNEL };
+}
+
 export async function reloadNumbers() {
   const [o, m] = await Promise.all([getJ('/api/filament-order'), getJ('/api/mapping')]);
+  if (o && o.ok) takeOrder(o.order);
   const t = o && o.ok && m && m.ok ? buildTable(o.order, m.mapping && m.mapping.filaments) : null;
   if (t) { table = t; meta = { read: true, error: null, setBy: o.set_by, mappingChanged: !!o.mapping_changed }; }
   else meta = { ...meta, error: (o && o.error) || (m && m.error) || 'the backend sent no usable order or mapping' };

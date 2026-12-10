@@ -275,7 +275,7 @@ def setup():
     S._hv_guard_quiet = lambda now: True
     S.LAST_POWER_STATE.clear()
     S.ACTIVE_DEADLINES.clear()
-    S._LAST_HOT.clear()
+    S.LAST_HOT.clear()
     S.ARC_LOG_PATH = S.Path(tempfile.mkdtemp()) / "arcs.jsonl"
     return rig
 
@@ -321,9 +321,9 @@ check("...latched: nothing repeated", len(rig["rails"]) == n)
 
 # Over-current: STOP for the recently hot, latched.
 rig = setup()
-S._LAST_HOT[33] = 0.0
+S.LAST_HOT[33] = 0.0
 t = msgs(0.0, [60.2] * 50, [0.02] * 50)
-S._LAST_HOT[33] = t
+S.LAST_HOT[33] = t
 t = msgs(t, [60.2] * 8, [0.6] * 8)
 r = S._spellman_tick(t)
 check("server: 0.6 mA held > 1 s with no pulse -> tripped", r and r["action"] == "tripped"

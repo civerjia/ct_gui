@@ -11,13 +11,18 @@ use comes from _base (star-imported, underscore names included -- see
 _base.__all__) or, for CTClient itself, is bound in by _client.py.
 """
 from ._base import *  # noqa: F401,F403
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:   # editors only: at run time _client.py binds CTClient into this module
-    from ._client import CTClient
+from ct import defaults as ct_defaults  # noqa: E402
 
 
-class _DiagnosticsMixin:
+
+class DiagnosticsMixin:
+    _T6_MIN_FIT_POINTS = 3
+    """fit_cold_resistance(): 2 unknowns (a, R0); fewer points cannot be fitted. unit: points."""
+    _T6_MAX_COLLINEARITY = 0.95
+    """Above this, the I and I^3 columns of the fit are too alike over the sampled
+    currents to split R0 from the self-heating term. source: sweeps that fit
+    properly measure ~0.85; the bench load that does not, 0.9916. unit: correlation."""
+
     # ── HV grid MOSFET test (via a real SHV pulse) ───────────────────────────
     # hv_switch_test() drives the switch and reads the 74HC165 sense back: it
     # proves the CONTROL path reached the gate. It cannot prove the MOSFET
@@ -1495,7 +1500,7 @@ class _DiagnosticsMixin:
 
     # ── HV switch toggle test ─────────────────────────────────────────────────
 
-    _HV_SETTLE_MS = 12          # host-side settle before reading the 165 back
+    _HV_SETTLE_MS = ct_defaults.HV_SETTLE_MS   # host-side settle before reading the 165 back (ct.defaults)
     _HV_RETRY_ATTEMPTS = 4      # transient-only retries
     _HV_RETRY_DELAY_S = 0.2
     _HV_POLLPAUSE_EVERY = 8     # re-arm the auto-expiring pause every N switches
@@ -2087,9 +2092,9 @@ class _DiagnosticsMixin:
         out = {"R0_ohm": None, "a": None, "points": len(pts),
                "collinearity": None, "r0_pinned": False,
                "rms_residual_frac": None, "reason": None}
-        if len(pts) < CTClient._T6_MIN_FIT_POINTS:
+        if len(pts) < DiagnosticsMixin._T6_MIN_FIT_POINTS:
             out["reason"] = (f"only {len(pts)} usable point(s), need "
-                             f"{CTClient._T6_MIN_FIT_POINTS}")
+                             f"{DiagnosticsMixin._T6_MIN_FIT_POINTS}")
             return out
         sI6 = sI4 = sI2 = sI3V = sIV = 0.0
         for p in pts:
@@ -2106,12 +2111,12 @@ class _DiagnosticsMixin:
         # are proportional over the sampled currents, i.e. when the sweep never
         # moved the current.
         out["collinearity"] = sI4 * sI4 / (sI6 * sI2)
-        if out["collinearity"] >= CTClient._T6_MAX_COLLINEARITY:
+        if out["collinearity"] >= DiagnosticsMixin._T6_MAX_COLLINEARITY:
             currents = [float(p["i"]) for p in pts]
             span = (max(currents) - min(currents)) / max(currents) * 100
             out["reason"] = (f"current moved only {span:.0f}% over the sweep "
                              f"(collinearity {out['collinearity']:.4f} ≥ "
-                             f"{CTClient._T6_MAX_COLLINEARITY}) — R₀ and the I² "
+                             f"{DiagnosticsMixin._T6_MAX_COLLINEARITY}) — R₀ and the I² "
                              f"term are not separable")
             return out
         a = (sI3V * sI2 - sI4 * sIV) / det

@@ -16,7 +16,6 @@ import concurrent.futures
 import datetime
 import logging
 import threading
-from typing import TYPE_CHECKING
 
 from ._pulse_match import match_rows
 
@@ -33,11 +32,9 @@ US_PER_MS = 1000
 NOTE_MAX_LISTED = 5
 """A note lists at most this many unmatched events; the rest are counted. source: design choice. unit: events."""
 
-if TYPE_CHECKING:   # editors only: at run time _client.py binds CTClient into this module
-    from ._client import CTClient
 
 
-class _ScheduleMixin:
+class ScheduleMixin:
     # ── SHV schedule — download (the real transfer path) ─────────────────────
     # This is the SAME reliable, pipelined download the GUI itself uses to get
     # a schedule onto the RP2350 — not a hand-assembled sequence of individual
@@ -610,7 +607,7 @@ class _ScheduleMixin:
         wraps: a filament promoted near the end of the timeline is ACTIVE
         through the wrap into the start.
         """
-        iv = CTClient.heating_windows(plan).get(int(filament))
+        iv = ScheduleMixin.heating_windows(plan).get(int(filament))
         if not iv:
             return False
         length = iv["length"]

@@ -18,6 +18,7 @@
 // First import: it installs the fetch wrapper that stamps this tab's client id
 // on every /api call, so no module can issue an unidentified request.
 import { lock } from './client.js';
+import { rigDefaults as fetchRigDefaults } from './defaults.js';
 import { CT, mod as ctMod, filamentBaseAngle as ctFilamentBaseAngle } from './ct/constants.js';
 import { CTGeometry } from './ct/renderer.js';
 import { initControllers } from './controllers.js';
@@ -28,7 +29,7 @@ import { initTrends } from './trends.js';
 import { initMapping } from './mapping.js';
 import { initTests } from './tests.js';
 import { initFilaments } from './filaments.js';
-import { initNumbering, numbers, onNumbers, reloadNumbers } from './numbering.js';
+import { initNumbering, numbers, onNumbers, reloadNumbers, fidOfRing, ringOfFid, orderKnown, orderArray, orderChanges, filamentToBoard } from './numbering.js';
 import { initBake } from './bake.js';
 import { initLiveness, beat } from './liveness.js';
 import { initSticky } from './sticky.js';
@@ -70,18 +71,14 @@ const CH_USED = 6;
 // (user, 2026-10-26). The live view draws by ring position; everything the
 // backend sends or takes is a FID, so it is translated at these edges.
 // Identity until the order is read (and when none is set).
-let ringToFid = null, fidToRing = null;
-const fidOfRing = (r) => (ringToFid ? ringToFid[r] : r);
-export const ringOfFid = (f) => (fidToRing && fidToRing[f] != null ? fidToRing[f] : f);
-async function syncBackendOrder() {
-  let j;
-  try { j = await (await fetch('/api/filament-order')).json(); } catch { return; }
-  if (!j || !j.ok) return;
-  const o = Array.isArray(j.order) && j.order.length === N ? j.order.map(Number) : null;
-  if (JSON.stringify(o) === JSON.stringify(ringToFid)) return;
-  const changed = ringToFid !== null;   // not the first read
-  ringToFid = o;
-  fidToRing = o ? Object.fromEntries(o.map((fid, ring) => [fid, ring])) : null;
+// The order and its lookups live in numbering.js, the one reader of
+// /api/filament-order (reloadNumbers). Here: what a CHANGE of it invalidates.
+let seenOrderChanges = 0;
+function onOrderChange() {
+  const n = orderChanges();
+  if (n === seenOrderChanges) return;
+  const changed = seenOrderChanges !== 0;   // not the first read
+  seenOrderChanges = n;
   // The firmware holds a table built under the OLD order: arming it would idle
   // and fire other boards. Make the user download again.
   if (changed && typeof invalidateRun === 'function') {
@@ -90,6 +87,7 @@ async function syncBackendOrder() {
   }
   if (typeof syncBackendDead === 'function') syncBackendDead();
 }
+const syncBackendOrder = () => reloadNumbers();
 // The board a RING POSITION's filament sits on, from the live mapping (the
 // same filamentToBoard the HUD and the backend use), or null when it has no
 // board. It used to assume fixed wiring (FID < 48 -> P1, channel = FID%48 / 8),
@@ -101,22 +99,7 @@ function filamentToHw(ring) {
   return { ...b, label: `P${b.controller} · CH${b.channel + 1}.${b.mux + 1}` };
 }
 
-// Filament -> board id via the live ACTIVE-LIST mapping (mapping.js), not the
-// fixed wiring above. Each controller packs its assigned filaments into slots
-// 0-63 in ascending filament order; slot k -> channel k>>3 (0-7), position k&7
-// (0-7). Derived from the per-filament controller assignment so it stays correct
-// mid-edit (before Apply repopulates the server slot detail). Returns null when
-// unassigned or overflowing the 64 slots (can't fire). Shape matches filamentToHw.
-export function filamentToBoard(i) {
-  const get = ctState.filamentController;
-  if (!get) return null;
-  const c = get(i);
-  if (c !== 0 && c !== 1) return null;        // unassigned
-  let slot = 0;
-  for (let g = 0; g < i; g++) if (get(g) === c) slot++;
-  if (slot > 63) return null;                 // beyond the 64 power slots
-  return { controller: c + 1, channel: slot >> 3, mux: slot & 7 };
-}
+// filamentToBoard: numbering.js (the live ACTIVE-LIST mapping).
 
 // ---- per-filament telemetry + per-filament pulse/heating plan ---------------
 const DEFAULT_PULSES = 1;
@@ -259,7 +242,7 @@ const MAX_ROWS = 8192;            // firmware schedule cap
 let schedule = [];
 let totalTriggers = 0;           // total SyncIn pulses in one rotation
 // (The GUI's own ring-position order is gone: the backend's filament order is
-// the one mapping, for scripts and GUI alike -- see ringToFid above.)
+// the one mapping, for scripts and GUI alike -- see numbering.js (fidOfRing / ringOfFid).)
 let liveSeq = 0;
 // the pulse-trigger position of the current scan row
 function currentTrigger() { return schedule[liveSeq] ? schedule[liveSeq].trigger : 0; }
@@ -1466,10 +1449,8 @@ function refreshFilList() {
 // the GUI carries no numbers of its own for them.
 let rigDefaults = null;
 async function loadRigDefaults() {
-  try {
-    const j = await (await fetch('/api/defaults')).json();
-    if (j && j.ok) rigDefaults = j;
-  } catch { /* backend unreachable: idleA stays unset, Idle all refuses */ }
+  // Backend unreachable: null -- idleA stays unset and Idle all refuses.
+  rigDefaults = await fetchRigDefaults();
   if (rigDefaults) {
     const idleA = rigDefaults.idle_ma / 1000;
     $('hsIdleA').value = idleA;
@@ -1612,7 +1593,9 @@ ctState.invalidateRun = () => { runState.hwChecked = false; invalidateRun(); };
 // the backend maps to global 0-127 + per-controller split).
 function buildPlan() {
   // The schedule is in RING positions; the hardware takes physical filaments
-  // (FID) -- through the backend's order, the one mapping there is.
+  // (FID) -- through the backend's order, the one mapping there is. Not read
+  // yet: refuse, never send ring positions as FIDs (10-08: heated 60, fired 61).
+  if (!orderKnown()) throw new Error('the filament order has not been read from the backend yet -- nothing sent; try again in a few seconds');
   const emission = schedule.map((r) => ({
     filament: fidOfRing(r.filament), numPulses: r.burstLen, widthUs: Math.round(r.duration),
   }));
@@ -2464,7 +2447,7 @@ function init() {
 
   // Filament order = the BACKEND's order (order[ring position] = physical
   // filament), shared with every script. Shown when opened; Apply/Reset write it.
-  const showOrder = () => { $('filOrderInput').value = ringToFid ? ringToFid.join(', ') : ''; };
+  const showOrder = () => { const o = orderArray(); $('filOrderInput').value = o ? o.join(', ') : ''; };
   $('filOrderDetails').addEventListener('toggle', (e) => { if (e.target.open) syncBackendOrder().then(showOrder); });
   const putOrder = async (order) => {
     const status = $('filOrderStatus');
@@ -2472,7 +2455,6 @@ function init() {
     try { j = await postJSON('/api/filament-order', { order }); } catch (err) { j = { ok: false, error: String(err) }; }
     if (!j || !j.ok) { status.textContent = `✗ ${(j && j.error) || 'not accepted'}`; return; }
     await syncBackendOrder();
-    reloadNumbers();
     showOrder();
     status.textContent = order ? '✓ Backend order set (scripts use it too).' : '✓ Backend order back to natural.';
     rebuildSchedule();
@@ -2625,7 +2607,8 @@ function init() {
   // Defaults first: restoring saved settings decides per filament against them.
   loadRigDefaults().then(() => { if (!loadFilSettings(true)) rebuildSchedule(); });
   setViewMode('live');  // start on real hardware — no simulated data until Plan is chosen
-  syncBackendOrder(); setInterval(syncBackendOrder, 10000);   // ring <-> FID (file read, no hardware)
+  onNumbers(onOrderChange);   // ring <-> FID: numbering.js reads it (initNumbering: every 10 s)
+  syncBackendOrder();
   syncBackendDead(); setInterval(syncBackendDead, 10000);   // file read on the backend, no hardware
   $('updateBadge').addEventListener('click', applyUpdate);
   $('updateCheckBtn').addEventListener('click', checkUpdateNow);
