@@ -214,18 +214,1001 @@ from ._shared import *  # noqa: F401,F403,E402
 # ---------------------------------------------------------------------------
 
 
-MAPPING = FilamentMapping()
+# ── Shared numbers: one name per quantity (codegate magic-number) ───────────
+# Wire layouts and unit conversions used below. Each constant says what it is,
+# where the number comes from and its unit.
 
-# Host-side I²C POLL set: which of the 8 channels the boards matrix actually reads
-# INA219 V/I from. The firmware ignores its own enable mask (it always scans all 8
-# and only stores/echoes the value), so THIS host mask — set by the GUI's "channels
-# enabled" control — is the real lever for what gets polled. Bit c = channel c.
-# Default 0x3F = CH1-6 (matches the historical channels_used default).
-SCAN_MASK = 0x3F
+CHANNELS_PER_CONTROLLER = len(ALL_BOARDS_MASK)
+"""Channels (CH1-8) on one RP2350 controller, and so the length of every
+per-channel mask the protocol carries (one byte per channel).
+source: RP2350b uart_protocol.md (masked replies, `u8 ..._mask[8]`); GEOMETRY
+channels. unit: channels."""
+
+POSITIONS_PER_CHANNEL = GEOMETRY["boards_per_channel"]
+"""Sub-board positions (mux ports) on one channel: one bit per position in
+every per-channel mask byte. source: RP2350b uart_protocol.md; GEOMETRY
+boards_per_channel. unit: positions."""
+
+BYTE_MASK = 0xFF
+"""All eight bits of one byte: a mask byte with every position set, or the mask
+that keeps the low byte of an int. source: byte width. unit: bit mask."""
+
+BITS_PER_BYTE = 8
+"""Bits in one byte, for little-endian shifts. source: byte width. unit: bits."""
+
+U32_MAX = (1 << 4 * BITS_PER_BYTE) - 1
+"""Largest u32: the firmware's 'never' for an age counter.
+source: RP2350b i2c-stats reply (uart_protocol_service.cpp handleChGetI2cStats_).
+unit: ms."""
+
+I16_RANGE = 0x10000
+"""Span of a 16-bit field, to turn an unsigned read into a signed one.
+source: two's complement. unit: counts."""
+
+I16_SIGN_BIT = 0x8000
+"""Smallest unsigned value that reads as negative in an int16, and (negated)
+the 'not dated' value of the pulse-log dt fields.
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG (-32768 = not dated).
+unit: counts."""
+
+DT_UNITS_PER_MS = 10.0
+"""Pulse-log heat_*_dt counts per millisecond (the field is in 0.1 ms).
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG. unit: counts per ms."""
+
+LINK_TIMEOUT_SHORT_S = 1.5
+"""Reply wait for a short controller request (one cached or single read).
+source: design choice. unit: s."""
+
+LINK_TIMEOUT_LONG_S = 5.0
+"""Reply wait for a controller request that may take a few seconds on the
+link (a reset, a capability measurement). source: design choice. unit: s."""
+
+HTTP_TIMEOUT_S = 5
+"""Reply wait for one HTTP request to an ESP32 / local endpoint.
+source: design choice. unit: s."""
+
+# Reply layout of CH_GET_PRESENT (status, targeted[8], then 7 present masks).
+PRESENT_MUX_OFF = 1 + CHANNELS_PER_CONTROLLER
+"""Byte offset of mux_present_mask[8] in a CH_GET_PRESENT reply (after the
+status byte and targeted_mask[8]). source: RP2350b uart_protocol.md
+CH_GET_PRESENT. unit: bytes."""
+
+PRESENT_TPS_OFF = PRESENT_MUX_OFF + CHANNELS_PER_CONTROLLER
+"""Byte offset of tps_present_mask[8] in a CH_GET_PRESENT reply.
+source: RP2350b uart_protocol.md CH_GET_PRESENT. unit: bytes."""
+
+PRESENT_INA_OFF = PRESENT_TPS_OFF + CHANNELS_PER_CONTROLLER
+"""Byte offset of ina_present_mask[8] in a CH_GET_PRESENT reply.
+source: RP2350b uart_protocol.md CH_GET_PRESENT. unit: bytes."""
+
+PRESENT_ENABLE_IO_OFF = PRESENT_INA_OFF + CHANNELS_PER_CONTROLLER
+"""Byte offset of enable_io_present_mask[8] in a CH_GET_PRESENT reply.
+source: RP2350b uart_protocol.md CH_GET_PRESENT. unit: bytes."""
+
+PRESENT_FAULT_IO_OFF = PRESENT_ENABLE_IO_OFF + CHANNELS_PER_CONTROLLER
+"""Byte offset of fault_io_present_mask[8] in a CH_GET_PRESENT reply.
+source: RP2350b uart_protocol.md CH_GET_PRESENT. unit: bytes."""
+
+PRESENT_ISO_IO_OFF = PRESENT_FAULT_IO_OFF + CHANNELS_PER_CONTROLLER
+"""Byte offset of iso_io_present_mask[8] in a CH_GET_PRESENT reply.
+source: RP2350b uart_protocol.md CH_GET_PRESENT. unit: bytes."""
+
+PRESENT_HV_IO_OFF = PRESENT_ISO_IO_OFF + CHANNELS_PER_CONTROLLER
+"""Byte offset of hv_io_present_mask[8] in a CH_GET_PRESENT reply.
+source: RP2350b uart_protocol.md CH_GET_PRESENT. unit: bytes."""
+
+PRESENT_END_OFF = PRESENT_HV_IO_OFF + CHANNELS_PER_CONTROLLER
+"""Length of a full CH_GET_PRESENT reply (one past the last mask).
+source: RP2350b uart_protocol.md CH_GET_PRESENT. unit: bytes."""
+
+# Reply layout of CH_GET_BOARD_BITMAPS (status, targeted[8], 4 values, 4 valid).
+BMP_ISO_EN_OFF = 1 + CHANNELS_PER_CONTROLLER
+"""Byte offset of iso_enable_mask[8] in a CH_GET_BOARD_BITMAPS reply.
+source: RP2350b uart_protocol.md CH_GET_BOARD_BITMAPS. unit: bytes."""
+
+BMP_TPS_EN_OFF = BMP_ISO_EN_OFF + CHANNELS_PER_CONTROLLER
+"""Byte offset of tps_enable_mask[8] in a CH_GET_BOARD_BITMAPS reply.
+source: RP2350b uart_protocol.md CH_GET_BOARD_BITMAPS. unit: bytes."""
+
+BMP_TPS_FAULT_OFF = BMP_TPS_EN_OFF + CHANNELS_PER_CONTROLLER
+"""Byte offset of tps_fault_mask[8] in a CH_GET_BOARD_BITMAPS reply.
+source: RP2350b uart_protocol.md CH_GET_BOARD_BITMAPS. unit: bytes."""
+
+BMP_HV_OC_OFF = BMP_TPS_FAULT_OFF + CHANNELS_PER_CONTROLLER
+"""Byte offset of hv_overcurrent_mask[8] in a CH_GET_BOARD_BITMAPS reply.
+source: RP2350b uart_protocol.md CH_GET_BOARD_BITMAPS. unit: bytes."""
+
+BMP_ISO_VALID_OFF = BMP_HV_OC_OFF + CHANNELS_PER_CONTROLLER
+"""Byte offset of iso_valid_mask[8] in a CH_GET_BOARD_BITMAPS reply.
+source: RP2350b uart_protocol.md CH_GET_BOARD_BITMAPS. unit: bytes."""
+
+BMP_TPS_VALID_OFF = BMP_ISO_VALID_OFF + CHANNELS_PER_CONTROLLER
+"""Byte offset of tps_valid_mask[8] in a CH_GET_BOARD_BITMAPS reply.
+source: RP2350b uart_protocol.md CH_GET_BOARD_BITMAPS. unit: bytes."""
+
+BMP_TPS_FAULT_VALID_OFF = BMP_TPS_VALID_OFF + CHANNELS_PER_CONTROLLER
+"""Byte offset of tps_fault_valid_mask[8] in a CH_GET_BOARD_BITMAPS reply.
+source: RP2350b uart_protocol.md CH_GET_BOARD_BITMAPS. unit: bytes."""
+
+BMP_HV_OC_VALID_OFF = BMP_TPS_FAULT_VALID_OFF + CHANNELS_PER_CONTROLLER
+"""Byte offset of hv_overcurrent_valid_mask[8] in a CH_GET_BOARD_BITMAPS reply.
+source: RP2350b uart_protocol.md CH_GET_BOARD_BITMAPS. unit: bytes."""
+
+ADOPTED_LOG_MAX_CHARS = 600
+"""Longest list of adopted power states written to one log line.
+source: design choice. unit: characters."""
+
+# Reply layout of CH_GET_I2C_STATS (0x3F): status, channel, flags, then u32 counters.
+I2C_STATS_REPLY_LEN = 54
+"""Shortest CH_GET_I2C_STATS reply the decoder accepts.
+source: RP2350b src/uart/uart_protocol_service.cpp handleChGetI2cStats_.
+unit: bytes."""
+
+I2CS_TIMEOUTS_OFF = 3
+"""Offset of the timeout counter (u32) in a CH_GET_I2C_STATS reply.
+source: RP2350b uart_protocol_service.cpp handleChGetI2cStats_. unit: bytes."""
+
+I2CS_NACKS_OFF = 7
+"""Offset of the NAK counter (u32) in a CH_GET_I2C_STATS reply.
+source: RP2350b uart_protocol_service.cpp handleChGetI2cStats_. unit: bytes."""
+
+I2CS_RECOVERIES_OFF = 11
+"""Offset of the recovery counter (u32) in a CH_GET_I2C_STATS reply.
+source: RP2350b uart_protocol_service.cpp handleChGetI2cStats_. unit: bytes."""
+
+I2CS_BUS_CLEARS_OFF = 15
+"""Offset of the bus-clear counter (u32) in a CH_GET_I2C_STATS reply.
+source: RP2350b uart_protocol_service.cpp handleChGetI2cStats_. unit: bytes."""
+
+I2CS_SDA_STUCK_OFF = 19
+"""Offset of the SDA-stuck counter (u32) in a CH_GET_I2C_STATS reply.
+source: RP2350b uart_protocol_service.cpp handleChGetI2cStats_. unit: bytes."""
+
+I2CS_RETRY_FAILS_OFF = 23
+"""Offset of the retry-failure counter (u32) in a CH_GET_I2C_STATS reply.
+source: RP2350b uart_protocol_service.cpp handleChGetI2cStats_. unit: bytes."""
+
+I2CS_LAST_TIMEOUT_ADDR_OFF = 31
+"""Offset of the address (u8) of the last timed-out device in a
+CH_GET_I2C_STATS reply. source: RP2350b uart_protocol_service.cpp
+handleChGetI2cStats_. unit: bytes."""
+
+I2CS_LAST_TIMEOUT_AGO_OFF = 34
+"""Offset of the age of the last timeout (u32) in a CH_GET_I2C_STATS reply.
+source: RP2350b uart_protocol_service.cpp handleChGetI2cStats_. unit: bytes."""
+
+I2CS_NAK_STREAK_OFF = 38
+"""Offset of the current NAK streak (u32) in a CH_GET_I2C_STATS reply.
+source: RP2350b uart_protocol_service.cpp handleChGetI2cStats_. unit: bytes."""
+
+I2CS_MAX_NAK_STREAK_OFF = 42
+"""Offset of the longest NAK streak (u32) in a CH_GET_I2C_STATS reply.
+source: RP2350b uart_protocol_service.cpp handleChGetI2cStats_. unit: bytes."""
+
+I2CS_LAST_OK_AGO_OFF = 46
+"""Offset of the age of the last good transfer (u32) in a CH_GET_I2C_STATS
+reply. source: RP2350b uart_protocol_service.cpp handleChGetI2cStats_.
+unit: bytes."""
+
+I2CS_BAD_INA_READS_OFF = 50
+"""Offset of the corrupted-INA219-read counter (u32) in a CH_GET_I2C_STATS
+reply. source: RP2350b uart_protocol_service.cpp handleChGetI2cStats_.
+unit: bytes."""
+
+ORPHAN_ON_MV = 300
+"""A directly read orphan board counts as ON above this bus voltage.
+source: design choice (well above the TPS 0.8 V floor reading noise).
+unit: mV."""
+
+ORPHAN_ON_MA = 20
+"""... or above this current. source: design choice. unit: mA."""
+
+MONITOR_MIN_SLEEP_S = 0.02
+"""Shortest sleep between two board-monitor ticks, so a slow tick cannot make
+the loop spin. source: design choice. unit: s."""
+
+CACHED_MODE_INVALID_BITS = 0xC0
+"""Bits of the CH_GET_CACHED_CURRENTS mode byte that mark the sample as not a
+live measurement (bit 7 = not live, bit 6 = no sample could be produced).
+source: RP2350b firmware CH_GET_CACHED_CURRENTS mode byte (fw 57c605b).
+unit: bit mask."""
+
+PUSH_TAIL_SLACK_S = 0.05
+"""A pushed-telemetry tail timer counts as 'newer' only if it ends more than
+this after the one that fired. source: design choice. unit: s."""
+
+TELEMETRY_INVALID_MIN = 0xFFF0
+"""Telemetry current/voltage values at or above this are sentinels (0xFFFF =
+none), never readings (~65 A is ~20x past what the boards draw).
+source: RP2350b EVENT_TELEMETRY entries. unit: mA or mV counts."""
+
+SHV_TABLE_INFO_LEN = 7
+"""Length of an SHV_GET_TABLE_INFO reply (status, u16 entryCount, u32 crc).
+source: RP2350b uart_protocol.md. unit: bytes."""
+
+SHV_HEAT_INFO_LEN = 5
+"""Length of an SHV_HEAT_GET_INFO reply (status, u16 heatCount, u16 max).
+source: RP2350b uart_protocol.md. unit: bytes."""
+
+SHV_CFG_INTER_PULSE_MS = 3000
+"""Default max wait for the next trigger while a schedule runs.
+source: RP2350b simple_hv_schedule_design.md (Inter-pulse 3000 ms). unit: ms."""
+
+SHV_CFG_MAX_ON_MS = 40
+"""Default longest time one filament's MOSFET may stay on.
+source: RP2350b firmware default for SHV_SET_CONFIG max_on_ms. unit: ms."""
+
+SHV_CFG_TOTAL_MS = 60000
+"""Default max wall-clock from first trigger to Complete.
+source: RP2350b simple_hv_schedule_design.md (Total execution 60000 ms).
+unit: ms."""
+
+SHV_CONFIG_LEN = 12
+"""Length of an SHV_GET_CONFIG reply (status, u32 inter, u16 maxOn, u32 total,
+u8 edge). source: RP2350b uart_protocol.md SHV_SET_CONFIG. unit: bytes."""
+
+SHV_CFG_MAX_ON_OFF = 5
+"""Offset of max_on_ms in an SHV_GET_CONFIG reply.
+source: RP2350b uart_protocol.md SHV_SET_CONFIG. unit: bytes."""
+
+SHV_CFG_TOTAL_OFF = 7
+"""Offset of total_ms in an SHV_GET_CONFIG reply.
+source: RP2350b uart_protocol.md SHV_SET_CONFIG. unit: bytes."""
+
+SHV_CFG_EDGE_OFF = 11
+"""Offset of trigger_edge in an SHV_GET_CONFIG reply.
+source: RP2350b uart_protocol.md SHV_SET_CONFIG. unit: bytes."""
+
+PULSE_LOG_HDR_LEN = 6
+"""Bytes before the first record of an SHV_GET_PULSE_LOG reply (status, u16
+log_count, u16 start_index, u8 returned). source: RP2350b uart_protocol.md
+SHV_GET_PULSE_LOG. unit: bytes."""
+
+PULSE_LOG_RETURNED_OFF = 5
+"""Offset of the `returned` count in an SHV_GET_PULSE_LOG reply.
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG. unit: bytes."""
+
+PULSE_REC_BASE_LEN = 16
+"""Pulse-log record size before fw 530b925 (no heating voltage).
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG. unit: bytes."""
+
+PULSE_REC_VOLT_LEN = 20
+"""Pulse-log record size with heat_bus_mv / heat_cmd_mv (fw 530b925+).
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG. unit: bytes."""
+
+PULSE_REC_TIMING_LEN = 24
+"""Pulse-log record size with heat_meas_dt / heat_bus_dt (feat/pulse-instant-heat).
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG. unit: bytes."""
+
+PULSE_REC_DURATION_OFF = 8
+"""Offset of duration_us in a pulse-log record.
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG. unit: bytes."""
+
+PULSE_REC_READ165_OFF = 10
+"""Offset of read165 in a pulse-log record.
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG. unit: bytes."""
+
+PULSE_REC_HEAT_MEAS_OFF = 12
+"""Offset of heat_meas_ma in a pulse-log record.
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG. unit: bytes."""
+
+PULSE_REC_HEAT_TARGET_OFF = 14
+"""Offset of heat_target_ma in a pulse-log record.
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG. unit: bytes."""
+
+PULSE_REC_HEAT_BUS_OFF = 16
+"""Offset of heat_bus_mv in a pulse-log record.
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG. unit: bytes."""
+
+PULSE_REC_HEAT_CMD_OFF = 18
+"""Offset of heat_cmd_mv in a pulse-log record.
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG. unit: bytes."""
+
+PULSE_REC_MEAS_DT_OFF = 20
+"""Offset of heat_meas_dt in a pulse-log record.
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG. unit: bytes."""
+
+PULSE_REC_BUS_DT_OFF = 22
+"""Offset of heat_bus_dt in a pulse-log record.
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG. unit: bytes."""
+
+PULSE_HEAT_SENTINEL_MIN = 0xFFF0
+"""Pulse-log heating values at or above this are sentinels, not readings.
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG. unit: mA or mV counts."""
+
+PULSE_HEAT_NO_ANSWER = 0xFFFF
+"""Heating sentinel: the board did not answer / is not present.
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG. unit: counts."""
+
+PULSE_HEAT_NO_LIVE_SAMPLE = 0xFFFD
+"""Heating sentinel: no live sample (never measured, or older than the
+firmware's 6 s freshness limit). source: RP2350b uart_protocol.md
+SHV_GET_PULSE_LOG. unit: counts."""
+
+PULSE_HEAT_STALE = 0xFFFE
+"""Heating-voltage sentinel: the cached reading is older than 10 s.
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG. unit: counts."""
+
+PULSE_HEAT_NOT_CURRENT_MODE = 0xFFFC
+"""Heating sentinel: the board is not current-regulated (no setpoint), or for
+a voltage the output is off. source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG.
+unit: counts."""
+
+PULSE_FLAG_FROM_CACHE = 0x10
+"""Pulse-log flags bit 4: the heating reading is from the CC loop / guardian
+cache, not the pulse watch. source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG.
+unit: bit mask."""
+
+PULSE_FLAG_TRIGGER_APPROX = 0x08
+"""Pulse-log flags bit 3: the trigger stamp was lost, the dt is against the
+accounting time. source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG.
+unit: bit mask."""
+
+PULSE_FLAG_SUPPRESSED_NOT_HOT = 0x20
+"""Pulse-log flags bit 5: gated run, the filament was not hot, nothing emitted.
+source: RP2350b uart_protocol.md (suppressed_not_hot, 0x20). unit: bit mask."""
+
+PULSE_READ165_UNVERIFIED = 0xEE
+"""read165 low byte meaning NO READING (flags bit 2 set).
+source: RP2350b uart_protocol.md SHV_GET_PULSE_LOG. unit: counts."""
+
+SHV_FAULT_POLICY_LEN = 15
+"""Length of an SHV_FAULT_POLICY reply (status, board, mismatch, u32 count,
+u64 slots). source: RP2350b uart_protocol.md SHV_FAULT_POLICY. unit: bytes."""
+
+SHV_FAULT_SLOTS_OFF = 7
+"""Offset of the faulted-slot bitmap (u64) in an SHV_FAULT_POLICY reply.
+source: RP2350b uart_protocol.md SHV_FAULT_POLICY. unit: bytes."""
+
+ATOMIC_WRITE_TRIES = 15
+"""Rename attempts of _atomic_write while a sync client holds the file.
+source: design choice (OneDrive on the rig). unit: attempts."""
+
+ATOMIC_WRITE_WAIT_S = 0.2
+"""Pause between two _atomic_write rename attempts.
+source: design choice. unit: s."""
+
+FINGERPRINT_CHARS = 12
+"""Hex characters kept of a SHA-1 fingerprint (mapping, order).
+source: design choice. unit: characters."""
+
+SAFETY_EVENTS_SHOWN = 20
+"""Newest safety events included in the safety status snapshot.
+source: design choice. unit: events."""
+
+U16_MAX = (1 << 2 * BITS_PER_BYTE) - 1
+"""Largest u16: the range check of a 16-bit wire field (threshold_ma etc.).
+source: u16 width. unit: counts."""
+
+U64_BYTES = 8
+"""Bytes of a u64 field in a reply. source: u64 width. unit: bytes."""
+
+MS_PER_S = 1000.0
+"""Milliseconds per second. source: SI. unit: ms/s."""
+
+US_PER_MS = MS_PER_S
+"""Microseconds per millisecond. source: SI. unit: us/ms."""
+
+MA_PER_A = 1000.0
+"""Milliamps per amp. source: SI. unit: mA/A."""
+
+HZ_PER_KHZ = 1000
+"""Hertz per kilohertz (integer, for // in log lines). source: SI. unit: Hz/kHz."""
+
+S_PER_MIN = 60
+"""Seconds per minute (integer). source: SI. unit: s/min."""
+
+PERCENT = 100.0
+"""Percent per unit fraction. source: definition. unit: %."""
+
+LONG_AGO_S = -1e9
+"""Monotonic time of 'never': far enough before any real reading that the
+test 'happened recently' is False. source: design choice. unit: s."""
+
+POLL_PAUSE_S = 0.1
+"""Pause between two polls of a condition in a short wait loop.
+source: design choice. unit: s."""
+
+SCAN_MASK_DEFAULT = 0x3F
+"""Default host poll set: channels CH1-6 (bit c = channel c).
+source: RP2350b include/project_config.h kI2CChannelEnableMaskDefault (this
+controller populates 6 of 8 channels). unit: bit mask."""
+
+LINK_TIMEOUT_MEDIUM_S = 2.5
+"""Reply wait for a raw command from the console endpoint.
+source: design choice. unit: s."""
+
+LOCAL_HTTP_TIMEOUT_S = 1.5
+"""Reply wait for an HTTP call to this backend's own port.
+source: design choice. unit: s."""
+
+WS_OPEN_TIMEOUT_S = 5
+"""Wait for a WebSocket handshake to the Spellman / gauge relays.
+source: design choice. unit: s."""
+
+LEASE_TTL_S = 60
+"""Lease time a backend-run job (heat-short, emission calibration, GUI shot)
+takes; the job renews it while it runs. source: design choice. unit: s."""
+
+BAKE_LEASE_TTL_S = 120
+"""Lease time of the bake-out job. source: design choice. unit: s."""
+
+MONITOR_YIELD_MARGIN_S = 5.0
+"""Extra time the board monitor is held off beyond MONITOR_YIELD_S while a
+schedule is downloaded. source: design choice. unit: s."""
+
+SIM_POLL_S = 0.3
+"""Pause before and between status polls of a started simulated pulse train.
+source: design choice. unit: s."""
+
+SIM_DEFAULT_PERIOD_US = 1000
+"""Pulse spacing used when none is given (1 ms). source: design choice
+(behaviour kept from before this was a constant). unit: us."""
+
+PRESENCE_SCAN_PAUSE_S = 0.4
+"""Pause after powering the boards to SLEEP before the presence scan.
+source: design choice. unit: s."""
+
+PRESENCE_SCAN_PASSES = 5
+"""Presence reads unioned during one scan (a slow link drops some).
+source: design choice. unit: reads."""
+
+MSG_BOARDS_SHOWN = 6
+"""Boards named in one refusal / summary message before '... and N more'.
+source: design choice. unit: boards."""
+
+MSG_FAILED_SHOWN = 8
+"""Failed boards named in one error message. source: design choice.
+unit: boards."""
+
+MSG_PROBLEMS_SHOWN = 12
+"""Problem lines in one summary message. source: design choice. unit: lines."""
+
+REPLY_BYTES_SHOWN = 12
+"""Reply bytes quoted in a log line. source: design choice. unit: bytes."""
+
+SESSION_ID_CHARS = 12
+"""Characters of a session id kept in the audit name. source: design choice.
+unit: characters."""
+
+CLIENT_ID_MAX_CHARS = 64
+"""Longest client id taken from a request. source: design choice.
+unit: characters."""
+
+ERROR_TEXT_MAX_CHARS = 200
+"""Longest error text stored in one job row. source: design choice.
+unit: characters."""
+
+ERROR_TEXT_LONG_MAX_CHARS = 300
+"""Longest combined error text stored in one job row. source: design choice.
+unit: characters."""
+
+DEAD_REASON_LOG_CHARS = 80
+"""Characters of a dead-filament reason echoed to the log.
+source: design choice. unit: characters."""
+
+# Replies of CH_SET_POWER_STATE (masked) and CH_GET_POWER_STATE.
+PSTATE_APPLIED_OFF = 1 + CHANNELS_PER_CONTROLLER
+"""Offset of the applied mask[8] in a masked CH_SET_POWER_STATE reply (after
+status and targeted_mask[8]). source: RP2350b uart_protocol.md
+CH_SET_POWER_STATE. unit: bytes."""
+
+PSTATE_FAILED_OFF = PSTATE_APPLIED_OFF + CHANNELS_PER_CONTROLLER
+"""Offset of the failed mask[8] in a masked CH_SET_POWER_STATE reply.
+source: RP2350b uart_protocol.md CH_SET_POWER_STATE. unit: bytes."""
+
+PSTATE_REPLY_LEN = PSTATE_FAILED_OFF + CHANNELS_PER_CONTROLLER
+"""Length of a masked CH_SET_POWER_STATE reply that carries both masks.
+source: RP2350b uart_protocol.md CH_SET_POWER_STATE. unit: bytes."""
+
+POWER_STATE_REPLY_LEN = 5
+"""Shortest CH_GET_POWER_STATE reply the GUI endpoint decodes.
+source: RP2350b uart_protocol.md CH_GET_POWER_STATE. unit: bytes."""
+
+# Reply of CH_GET_TPS_STATUS: status, then 8-byte masks.
+TPS_ST_PRESENT_OFF = 1 + CHANNELS_PER_CONTROLLER
+"""Offset of present_mask[8] in a CH_GET_TPS_STATUS reply (after status and
+targeted_mask[8]). source: RP2350b uart_protocol.md CH_GET_TPS_STATUS.
+unit: bytes."""
+
+TPS_ST_ENABLED_OFF = TPS_ST_PRESENT_OFF + CHANNELS_PER_CONTROLLER
+"""Offset of enabled_mask[8] in a CH_GET_TPS_STATUS reply.
+source: RP2350b uart_protocol.md CH_GET_TPS_STATUS. unit: bytes."""
+
+TPS_ST_FAULT_OFF = TPS_ST_ENABLED_OFF + CHANNELS_PER_CONTROLLER
+"""Offset of fault_active_mask[8] in a CH_GET_TPS_STATUS reply.
+source: RP2350b uart_protocol.md CH_GET_TPS_STATUS. unit: bytes."""
+
+TPS_ST_VALID_OFF = TPS_ST_FAULT_OFF + 2 * CHANNELS_PER_CONTROLLER
+"""Offset of valid_mask[8] in a CH_GET_TPS_STATUS reply (after the
+hv_overcurrent_mask[8] that follows the fault mask).
+source: RP2350b uart_protocol.md CH_GET_TPS_STATUS. unit: bytes."""
+
+TPS_ST_VALID_END = TPS_ST_VALID_OFF + CHANNELS_PER_CONTROLLER
+"""Length of a CH_GET_TPS_STATUS reply that includes valid_mask.
+source: RP2350b uart_protocol.md CH_GET_TPS_STATUS. unit: bytes."""
+
+TPS_ST_STRUGGLING_OFF = TPS_ST_VALID_END
+"""Offset of struggling_mask[8] in a CH_GET_TPS_STATUS reply.
+source: RP2350b uart_protocol.md CH_GET_TPS_STATUS. unit: bytes."""
+
+TPS_ST_STRUGGLING_END = TPS_ST_STRUGGLING_OFF + CHANNELS_PER_CONTROLLER
+"""Length of a CH_GET_TPS_STATUS reply that includes struggling_mask (57).
+source: RP2350b uart_protocol.md CH_GET_TPS_STATUS. unit: bytes."""
+
+TPS_ST_OE_OFF = TPS_ST_STRUGGLING_END
+"""Offset of oe_mask[8] (TPS55289 MODE bit 7) in a CH_GET_TPS_STATUS reply.
+source: RP2350b uart_protocol.md CH_GET_TPS_STATUS. unit: bytes."""
+
+TPS_ST_OE_VALID_OFF = TPS_ST_OE_OFF + CHANNELS_PER_CONTROLLER
+"""Offset of oe_valid_mask[8] in a CH_GET_TPS_STATUS reply.
+source: RP2350b uart_protocol.md CH_GET_TPS_STATUS. unit: bytes."""
+
+TPS_ST_OE_VALID_END = TPS_ST_OE_VALID_OFF + CHANNELS_PER_CONTROLLER
+"""Length of a CH_GET_TPS_STATUS reply that includes oe_valid_mask (73).
+source: RP2350b uart_protocol.md CH_GET_TPS_STATUS. unit: bytes."""
+
+SHV_HEAT_ENTRY_BYTES = 8
+"""Bytes of one heating-table entry (u16 triggerIndex, channel, position,
+state, 0, u16 milliamps). source: RP2350b uart_protocol.md SHV_HEAT_SET_ENTRIES.
+unit: bytes."""
+
+HV_GET_ALL_BYTES = 0x13
+"""Opcode HV_GET_ALL_BYTES: the cached desired[8] + feedback[8] copy (a cache,
+never a confirmation). source: RP2350b uart_protocol.md. unit: opcode."""
+
+CH_READ_TPS_REGISTER = 0x29
+"""Opcode CH_READ_TPS_REGISTER. source: RP2350b uart_protocol.md. unit: opcode."""
+
+CH_STARTUP_OCP = 0x37
+"""Opcode CH_STARTUP_OCP (get / set the two-stage OCP floor).
+source: RP2350b uart_protocol.md. unit: opcode."""
+
+HV_DIAG_165 = 0x7F
+"""Opcode HV_DIAG_165 (raw 74HC165 read-back diagnostic).
+source: RP2350b uart_protocol.md 17A.4. unit: opcode."""
+
+HV_SET_FEEDBACK_OFF = 12
+"""Offset of the 165 read-back feedback[8] in the reply of a grid set command.
+source: RP2350b uart_protocol.md HV_SET_* replies. unit: bytes."""
+
+HV_SET_REPLY_LEN = HV_SET_FEEDBACK_OFF + CHANNELS_PER_CONTROLLER
+"""Length of a grid set reply that carries the feedback bytes.
+source: RP2350b uart_protocol.md HV_SET_* replies. unit: bytes."""
+
+TPS_REG_REPLY_LEN = 6
+"""Shortest CH_READ_TPS_REGISTER reply carrying a 1-byte value.
+source: RP2350b uart_protocol.md CH_READ_TPS_REGISTER. unit: bytes."""
+
+TPS_REG_VALUE_OFF = 5
+"""Offset of the register value (low byte) in a CH_READ_TPS_REGISTER reply.
+source: RP2350b uart_protocol.md CH_READ_TPS_REGISTER. unit: bytes."""
+
+TPS_IOUT_LIMIT_ENABLE = 0x80
+"""IOUT_LIMIT register bit that enables the limit (kIoutLimitEnable).
+source: RP2350b include/devices/tps55289_registers.h. unit: bit mask."""
+
+TPS_IOUT_LIMIT_CODE_MASK = 0x7F
+"""IOUT_LIMIT register bits that hold the limit code.
+source: TPS55289 datasheet, IOUT_LIMIT register (7-bit code). unit: bit mask."""
+
+STARTUP_OCP_REPLY_LEN = 5
+"""Length of a CH_STARTUP_OCP reply (status, u16 startup, u16 steady).
+source: RP2350b uart_protocol.md CH_STARTUP_OCP. unit: bytes."""
+
+HVDIAG_R2_OFF = 5
+"""Offset of r2 (repeat read) in an HV_DIAG_165 reply.
+source: RP2350b uart_protocol.md 17A.4. unit: bytes."""
+
+HVDIAG_R3_OFF = 6
+"""Offset of r3 (after the final clearAll) in an HV_DIAG_165 reply.
+source: RP2350b uart_protocol.md 17A.4. unit: bytes."""
+
+HVDIAG_VG_OFF = 7
+"""Offset of the appended Vg bytes in an HV_DIAG_165 reply (v3 boards).
+source: RP2350b firmware HV_DIAG_165 reply tail. unit: bytes."""
+
+HVDIAG_VG_END = HVDIAG_VG_OFF + 4
+"""Length of an HV_DIAG_165 reply that carries the 4 Vg bytes.
+source: RP2350b firmware HV_DIAG_165 reply tail. unit: bytes."""
+
+HV_DIAG_TEST_BYTE = 0x55
+"""Default 595 test pattern of the HV_DIAG_165 diagnostic (alternating bits).
+source: design choice. unit: bit pattern."""
+
+HV_DIAG_SETTLE_MS = 5
+"""Default settle time per step of HV_DIAG_165. source: design choice.
+unit: ms."""
+
+HV_DIAG_SETTLE_MS_MAX = 100
+"""Largest HV_DIAG_165 settle time (the firmware clamps to it).
+source: RP2350b uart_protocol.md 17A.4. unit: ms."""
+
+I2C_SCAN_BITMAP_OFF = 3
+"""Offset of the 128-bit address bitmap in a CH_I2C_SCAN reply.
+source: RP2350b firmware CH_I2C_SCAN (fw d34d343+). unit: bytes."""
+
+I2C_ADDRESS_COUNT = 128
+"""7-bit I2C addresses, 0-127. source: I2C specification. unit: addresses."""
+
+I2C_SCAN_REPLY_LEN = I2C_SCAN_BITMAP_OFF + I2C_ADDRESS_COUNT // BITS_PER_BYTE
+"""Length of a CH_I2C_SCAN reply (status, channel, port, 16-byte bitmap).
+source: RP2350b firmware CH_I2C_SCAN (fw d34d343+). unit: bytes."""
+
+BIT_IN_BYTE_MASK = 7
+"""Mask that gives the bit index within a byte. source: byte width.
+unit: bit mask."""
+
+HV_SHIFT_HZ_MIN = 100
+"""Lowest 165 read-back shift clock the firmware accepts.
+source: RP2350b uart_protocol.md 17A.5. unit: Hz."""
+
+HV_SHIFT_HZ_MAX = 2_000_000
+"""Highest 165 read-back shift clock the firmware accepts.
+source: RP2350b uart_protocol.md 17A.5. unit: Hz."""
+
+SHIFT_HZ_REPLY_LEN = 5
+"""Length of an HV_SET_SHIFT_HZ reply (status, u32 actual_hz).
+source: RP2350b uart_protocol.md 17A.5. unit: bytes."""
+
+SLEW_REPLY_LEN = 7
+"""Length of a CH_SLEW_RATE reply (status, three u16).
+source: RP2350b uart_protocol.md CH_SLEW_RATE. unit: bytes."""
+
+SLEW_WARM_OFF = 5
+"""Offset of warm_mV_per_s in a CH_SLEW_RATE reply.
+source: RP2350b uart_protocol.md CH_SLEW_RATE. unit: bytes."""
+
+SLEW_CEILING_REPLY_LEN = 5
+"""Length of the output-voltage-cap reply (status, u16 mv, u16 ceiling_mv).
+source: RP2350b firmware voltage-cap command. unit: bytes."""
+
+SLEW_PCT_MIN = 10.0
+"""Lowest slew percentage the backend sets. source: design choice.
+unit: % of the ceiling."""
+
+SLEW_PCT_MAX = 100.0
+"""Highest slew percentage the backend sets (the ceiling itself).
+source: RP2350b uart_protocol.md CH_SLEW_RATE (ceilings). unit: % of the
+ceiling."""
+
+I2C_HZ_REPLY_LEN = 10
+"""Length of a CH_GET_I2C_HZ / CH_SET_I2C_HZ reply.
+source: RP2350b uart_protocol.md 15.6. unit: bytes."""
+
+I2C_HZ_VALUE_OFF = 2
+"""Offset of the clock hz (u32) in a CH_GET_I2C_HZ reply.
+source: RP2350b uart_protocol.md 15.6. unit: bytes."""
+
+I2C_HZ_DEFAULT_OFF = 6
+"""Offset of default_hz (u32) in a CH_GET_I2C_HZ reply.
+source: RP2350b uart_protocol.md 15.6. unit: bytes."""
+
+HVG_CFG_LEN = 11
+"""Length of an HV_GUARD_CONFIG reply (status, u16 period_us, 8 x vg_trust).
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_CFG_TRUST_OFF = 3
+"""Offset of vg_trust[8] in an HV_GUARD_CONFIG reply.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_ST_SEQ_OFF = 5
+"""Offset of seq (u32) in an HV_GUARD_STATUS reply.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_ST_GLITCHES_OFF = 9
+"""Offset of read_glitches (u32) in an HV_GUARD_STATUS reply.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_ST_MAX_GAP_OFF = 13
+"""Offset of max_gap_us (u32) in an HV_GUARD_STATUS reply.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_ST_CORRECTIONS_OFF = 17
+"""Offset of corrections[8] (u16 each) in an HV_GUARD_STATUS reply.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_ST_VG_MISMATCH_OFF = 33
+"""Offset of vg_write_mismatch[8] (u16 each) in an HV_GUARD_STATUS reply.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_ST_N_OFF = 49
+"""Offset of the event count n in an HV_GUARD_STATUS reply.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_ST_EVENTS_OFF = 50
+"""Offset of the first event in an HV_GUARD_STATUS reply.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_ST_MIN_LEN = 50
+"""Shortest HV_GUARD_STATUS reply the decoder accepts.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_PAGE_EVENTS = 8
+"""Most events one HV_GUARD_STATUS reply carries.
+source: RP2350b uart_protocol.md 17A.1h (n <= 8). unit: events."""
+
+HVG_MAX_BACKLOG = 32
+"""Corrections behind the newest that one poll still reads (4 pages); more
+and the poll skips to the newest. source: design choice. unit: events."""
+
+HVG_EV_LEN = 28
+"""Bytes of one HV_GUARD_STATUS event record.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_EV_T_MS_OFF = 4
+"""Offset of t_ms (u32) in an HV_GUARD_STATUS event.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_EV_CHANNEL_OFF = 8
+"""Offset of channel in an HV_GUARD_STATUS event.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_EV_DESIRED_OFF = 9
+"""Offset of desired in an HV_GUARD_STATUS event.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_EV_READ_BACK_OFF = 10
+"""Offset of read_back in an HV_GUARD_STATUS event.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_EV_VG_OFF = 11
+"""Offset of vg in an HV_GUARD_STATUS event.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_EV_STRAY_OFF = 12
+"""Offset of stray in an HV_GUARD_STATUS event.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_EV_AFTER_OFF = 13
+"""Offset of after in an HV_GUARD_STATUS event.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_EV_LAST_READ_CH_OFF = 14
+"""Offset of last_read_channel in an HV_GUARD_STATUS event.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_EV_SINCE_WRITE_OFF = 16
+"""Offset of since_write_us (u32) in an HV_GUARD_STATUS event.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_EV_SINCE_LATCH_OFF = 20
+"""Offset of since_latch_us (u32) in an HV_GUARD_STATUS event.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+HVG_EV_SINCE_READ_OFF = 24
+"""Offset of since_read_us (u32) in an HV_GUARD_STATUS event.
+source: RP2350b uart_protocol.md 17A.1h. unit: bytes."""
+
+U32_NEVER_US = 4_000_000_000
+"""An HV_GUARD_STATUS age above this is the firmware's 'never' (near u32 max).
+source: RP2350b firmware (0xFFFFFFFF = never). unit: us."""
+
+
+STM32_TRIP_MEAN_SCALE = 16.0
+"""The STM32 guard reports trip means as x16 fixed point.
+source: STM32G431ADC include/hv_guard.h (trip_mean_x16). unit: fixed-point steps per ADC count."""
+
+HV_GUARD_RAIL_OFF_V = 5.0
+"""Emission rail magnitude below which the rail counts as off, so the ADS
+reading is the offset to learn. source: design choice. unit: V."""
+
+HV_GUARD_OFFSET_KEEP = 31
+"""Offset samples kept for the median ADS zero. source: design choice.
+unit: samples."""
+
+HV_GUARD_PRE_WINDOW_S = 10.0
+"""History kept before a trip for the pre-trip emission current.
+source: design choice. unit: s."""
+
+SPELLMAN_PRE_WINDOW_S = 6.0
+"""History kept before a trip for the pre-trip Spellman current.
+source: design choice. unit: s."""
+
+SPELLMAN_MA_HISTORY_KEEP = 500
+"""Spellman current samples kept in memory. source: design choice.
+unit: samples."""
+
+VAC_OVER_RETRY_S = 10.0
+"""A vacuum-over-limit SLEEP that was not confirmed is retried this often.
+source: design choice. unit: s."""
+
+SERIES_ENV_SLACK = 360
+"""Envelope buckets allowed beyond the keep window before an hourly trim.
+source: design choice (~once an hour at SERIES_ENV_S). unit: buckets."""
+
+SERIES_HOUR_CACHE_MAX = 6
+"""Hour files held in the in-memory cache. source: design choice.
+unit: files."""
+
+SERIES_BUCKETS_DEFAULT = 1000
+"""Default number of buckets of a range query. source: design choice.
+unit: buckets."""
+
+SERIES_BUCKETS_MIN = 10
+"""Fewest buckets of a range query. source: design choice. unit: buckets."""
+
+SERIES_BUCKETS_MAX = 5000
+"""Most buckets of a range query. source: design choice. unit: buckets."""
+
+SERIES_MAX_POINTS_DEFAULT = 4000
+"""Default most points returned per series. source: design choice.
+unit: points."""
+
+SERIES_POINTS_MIN = 10
+"""Fewest points a series query may ask for. source: design choice.
+unit: points."""
+
+SERIES_POINTS_MAX = 50_000
+"""Most points a series query may ask for. source: design choice.
+unit: points."""
+
+SERIES_STEM_DATE = slice(4, 14)
+"""Where the YYYY-MM-DD date sits in an hourly series file stem.
+source: series file naming (_series_path). unit: character slice."""
+
+POWER_NAME_HOUR = slice(6, 19)
+"""Where the YYYY-MM-DDTHH stamp sits in a power_*.csv file name.
+source: power file naming (POWER_DIR). unit: character slice."""
+
+GZIP_LEVEL = 6
+"""gzip level for rotated power files. source: design choice (zlib default
+trade-off). unit: level 1-9."""
+
+LOG_STAMP_CHARS = 19
+"""Characters of the 'YYYY-MM-DD HH:MM:SS' stamp that starts a backend.log
+line. source: log format of _setup_logging. unit: characters."""
+
+ISO_STAMP_CHARS = 29
+"""Characters of an ISO-8601 stamp with microseconds and offset, as quoted in
+JSON event lines. source: datetime.isoformat. unit: characters."""
+
+INCIDENT_KINDS_NAME_CHARS = 80
+"""Characters of the incident kinds kept in a capture directory name.
+source: design choice. unit: characters."""
+
+INCIDENT_POLL_S = 5.0
+"""Idle wake interval of the incident writer. source: design choice. unit: s."""
+
+PRESSURE_MIN_TORR = 1e-9
+"""Lowest pressure a bake-out threshold may be set to.
+source: design choice (below the gauge's range). unit: Torr."""
+
+BAKE_MV_DEFAULT = 5000
+"""Default voltage of one bake-out turn. source: design choice. unit: mV."""
+
+BAKE_MV_MAX = 15000
+"""Highest voltage a bake-out turn may use. source: design choice. unit: mV."""
+
+BAKE_HOLD_S_DEFAULT = 5.0
+"""Default hold time of one bake-out turn. source: design choice. unit: s."""
+
+BAKE_HOLD_S_MAX = 60.0
+"""Longest hold time of one bake-out turn. source: design choice. unit: s."""
+
+BAKE_GAP_S_MAX = 30.0
+"""Longest gap between two bake-out turns. source: design choice. unit: s."""
+
+BAKE_IDLE_MA_DEFAULT = 1000
+"""Default IDLE current the other filaments rest at during the bake-out.
+source: design choice. unit: mA."""
+
+BAKE_IDLE_MA_MIN = 100
+"""Lowest IDLE current a bake-out may rest at. source: design choice.
+unit: mA."""
+
+BAKE_CYCLES_MAX = 100000
+"""Most cycles a bake-out may be asked for (0 = until stopped).
+source: design choice. unit: cycles."""
+
+BAKE_GASSY_SHOWN = 5
+"""Filaments listed as the gassiest in one cycle summary.
+source: design choice. unit: filaments."""
+
+BAKE_RECENT_SHOWN = 50
+"""Newest turn rows included in a /api/bake answer. source: design choice.
+unit: rows."""
+
+ADC_BITS_DEFAULT = 12
+"""ADC resolution assumed when the device omits the header.
+source: STM32G431 ADC (12-bit). unit: bits."""
+
+ADC_RATE_DEFAULT_SPS = 1000000
+"""Default ADC sample rate asked of the sampler.
+source: design choice (the sampler's nominal 1 MSPS). unit: samples/s."""
+
+ADC_READY_SAMPLES_DEFAULT = 2000
+"""Default samples per ready-armed capture. source: design choice.
+unit: samples."""
+
+ADC_RING_PRE_DEFAULT = 256
+"""Default samples kept before the trigger in a ring window.
+source: design choice. unit: samples."""
+
+ADC_RING_POST_DEFAULT = 2048
+"""Default samples kept after the trigger in a ring window.
+source: design choice. unit: samples."""
+
+ADC_GP40_TIMEOUT_MS = 5000
+"""Wait for an external edge on GP40 before the window read gives up.
+source: design choice. unit: ms."""
+
+ADC_WINDOW_TIMEOUT_MS = 1000
+"""Wait for the fire edge before the window read gives up.
+source: design choice. unit: ms."""
+
+ADC_WINDOW_BUDGET_MIN_S = 6.0
+"""Shortest HTTP wait for a window read. source: design choice. unit: s."""
+
+ADC_ARM_THRESH_DEFAULT = 100
+"""Default trigger threshold of the pulse arm. source: design choice.
+unit: ADC counts."""
+
+SPI_SHOT_BUDGET_MIN_S = 5.0
+"""Shortest HTTP wait for an SPI shot. source: design choice. unit: s."""
+
+BG_WINDOW_MAX = 1024
+"""Largest background window. source: STM32 firmware raw-sample history.
+unit: samples."""
+
+BG_GAP_MAX = 3072
+"""Largest gap between the background window and the pulse.
+source: STM32 firmware raw-sample history. unit: samples."""
+
+BG_HISTORY_SAMPLES = 4096
+"""Raw-sample history per side: gap + window must fit in it.
+source: STM32 firmware raw-sample history. unit: samples."""
+
+CUT_PULSE_US_MAX = 10000
+"""Longest PA2 wiring-test pulse. source: design choice. unit: us."""
+
+WIPER_UNKNOWN = 999
+"""Wiper value assumed when the DS3502 read has none (counts as above any
+limit). source: design choice. unit: wiper counts."""
+
+RECORDER_ACTIVE_MA_DEFAULT = 2900
+"""active_mA the run recorder assumes when the request gives none.
+source: design choice (the rig's daily firing current). unit: mA."""
+
+SCHEDULE_ROWS_MAX = 8192
+"""Most rows one staged schedule may hold. source: design choice. unit: rows."""
+
+AUTO_LOCK_TIMEOUT_S = 30.0
+"""Wait for the auto-connect lock. source: design choice. unit: s."""
+
+UPDATE_RECHECK_MIN_S = 15.0
+"""A GUI update check within this of the last one reuses its answer.
+source: design choice. unit: s."""
+
+UPDATE_DEADLINE_MIN_S = 60.0
+"""Shortest window the update watcher waits for a quiet moment (and so the
+shortest time to the next check). source: design choice. unit: s."""
+
+UPDATE_POLL_S = 5.0
+"""Wake interval of the update watcher. source: design choice. unit: s."""
+
+BIND_ATTEMPTS = 40
+"""Tries to bind the HTTP port after an in-place restart.
+source: design choice. unit: attempts."""
+
+BIND_RETRY_S = 0.25
+"""Pause between two bind attempts. source: design choice. unit: s."""
+
+
+MAPPING = FilamentMapping()
+"""The filament mapping of this rig: global filament <-> (controller, channel, position) through each controller's active list. source: FilamentMapping, restored from the saved order state."""
+
+SCAN_MASK = SCAN_MASK_DEFAULT
+"""Host-side I²C POLL set: which of the 8 channels the boards matrix actually reads
+INA219 V/I from. The firmware ignores its own enable mask (it always scans all 8
+and only stores/echoes the value), so THIS host mask — set by the GUI's "channels
+enabled" control — is the real lever for what gets polled. Bit c = channel c.
+source: SCAN_MASK_DEFAULT (CH1-6, the historical channels_used default).
+unit: bit mask."""
 
 
 def _scan_channels() -> list:
-    return [c for c in range(8) if SCAN_MASK & (1 << c)]
+    return [c for c in range(CHANNELS_PER_CONTROLLER) if SCAN_MASK & (1 << c)]
 
 
 def filament_to_board(filament: int, channels=None):
@@ -235,7 +1218,7 @@ def filament_to_board(filament: int, channels=None):
     if b is None:
         return None, None, None, None
     c, ch, pos = b
-    return c, ch, pos, ch * 8 + pos
+    return c, ch, pos, ch * POSITIONS_PER_CHANNEL + pos
 
 
                                  # channels in one frame). 0x13 HV_GET_ALL_BYTES is a
@@ -259,20 +1242,20 @@ def run_chip_health(link: "ControllerLink") -> dict:
         out["present_error"] = err
         return out
     raw = resp.get("raw") or []          # status, mask[8], then 7×present[8]
-    pc = lambda sl: sum(bin(b & 0xFF).count("1") for b in sl)
-    s8 = lambda start: [int(raw[start + i]) & 0xFF if start + i < len(raw) else 0 for i in range(8)]
+    pc = lambda sl: sum(bin(b & BYTE_MASK).count("1") for b in sl)
+    s8 = lambda start: [int(raw[start + i]) & BYTE_MASK if start + i < len(raw) else 0 for i in range(CHANNELS_PER_CONTROLLER)]
     out["present_hex"] = resp.get("payload_hex")
     out["present_counts"] = {
-        "mux": pc(raw[9:17]), "tps": pc(raw[17:25]), "ina": pc(raw[25:33]),
-        "enable_io": pc(raw[33:41]), "fault_io": pc(raw[41:49]),
-        "iso_io": pc(raw[49:57]), "hv_io": pc(raw[57:65]),
+        "mux": pc(raw[PRESENT_MUX_OFF:PRESENT_TPS_OFF]), "tps": pc(raw[PRESENT_TPS_OFF:PRESENT_INA_OFF]), "ina": pc(raw[PRESENT_INA_OFF:PRESENT_ENABLE_IO_OFF]),
+        "enable_io": pc(raw[PRESENT_ENABLE_IO_OFF:PRESENT_FAULT_IO_OFF]), "fault_io": pc(raw[PRESENT_FAULT_IO_OFF:PRESENT_ISO_IO_OFF]),
+        "iso_io": pc(raw[PRESENT_ISO_IO_OFF:PRESENT_HV_IO_OFF]), "hv_io": pc(raw[PRESENT_HV_IO_OFF:PRESENT_END_OFF]),
     }
     # Raw per-channel masks (8 bytes each, bit N = mux port N) for the chip-health
     # table — field names match the wifi_gui renderer so the JS ports verbatim.
     out["present_masks"] = {
-        "mux_present_mask": s8(9), "tps_present_mask": s8(17), "ina_present_mask": s8(25),
-        "enable_io_present_mask": s8(33), "fault_io_present_mask": s8(41),
-        "iso_io_present_mask": s8(49), "hv_io_present_mask": s8(57),
+        "mux_present_mask": s8(PRESENT_MUX_OFF), "tps_present_mask": s8(PRESENT_TPS_OFF), "ina_present_mask": s8(PRESENT_INA_OFF),
+        "enable_io_present_mask": s8(PRESENT_ENABLE_IO_OFF), "fault_io_present_mask": s8(PRESENT_FAULT_IO_OFF),
+        "iso_io_present_mask": s8(PRESENT_ISO_IO_OFF), "hv_io_present_mask": s8(PRESENT_HV_IO_OFF),
     }
     return out
 
@@ -281,7 +1264,7 @@ def _read_bitmaps(link: "ControllerLink") -> dict | None:
     """CH_GET_BOARD_BITMAPS -> {(ch, mux): {field: value or None}}; None on failure."""
     # Scan channels only (CH1-6 by default): CH7/CH8 are never used.
     used = set(_scan_channels())
-    mask = bytes(0xFF if c in used else 0 for c in range(8))
+    mask = bytes(BYTE_MASK if c in used else 0 for c in range(CHANNELS_PER_CONTROLLER))
     resp = link.client.send_request(CH_GET_BOARD_BITMAPS, mask, timeout=3.0)
     if resp.get("status_code") != 0x00:
         return None
@@ -289,12 +1272,12 @@ def _read_bitmaps(link: "ControllerLink") -> dict | None:
     out: dict[tuple, dict] = {}
 
     def bit(start, ch, mux):
-        return bool(raw[start + ch] & (1 << mux)) if len(raw) >= start + 8 else None
-    for ch in range(8):
-        for mux in range(8):
+        return bool(raw[start + ch] & (1 << mux)) if len(raw) >= start + CHANNELS_PER_CONTROLLER else None
+    for ch in range(CHANNELS_PER_CONTROLLER):
+        for mux in range(POSITIONS_PER_CHANNEL):
             row = {}
-            for name, vstart, validstart in (("iso_enabled", 9, 41), ("tps_enabled", 17, 49),
-                                             ("tps_fault", 25, 57), ("hv_overcurrent", 33, 65)):
+            for name, vstart, validstart in (("iso_enabled", BMP_ISO_EN_OFF, BMP_ISO_VALID_OFF), ("tps_enabled", BMP_TPS_EN_OFF, BMP_TPS_VALID_OFF),
+                                             ("tps_fault", BMP_TPS_FAULT_OFF, BMP_TPS_FAULT_VALID_OFF), ("hv_overcurrent", BMP_HV_OC_OFF, BMP_HV_OC_VALID_OFF)):
                 valid = bit(validstart, ch, mux)
                 row[name] = bit(vstart, ch, mux) if valid else None
             out[(ch, mux)] = row
@@ -316,7 +1299,7 @@ def _adopt_firmware_power_states(c0: int, cache: dict, read_at: float) -> list:
     with _SAFETY_LOCK:
         for (ch, mux), b in (cache or {}).items():
             st = b.get("power_state")
-            if not b.get("known") or st is None or not (1 <= int(st) <= 6):
+            if not b.get("known") or st is None or not (PowerState.STOP <= int(st) <= PowerState.VOLTAGE):
                 continue
             fid = MAPPING.filament_for_board(c0, int(ch), int(mux))
             if fid is None:
@@ -343,7 +1326,7 @@ def _adopt_firmware_power_states(c0: int, cache: dict, read_at: float) -> list:
             log.info("power state taken from controller %d's firmware for %d filament(s) "
                      "this backend had no record of: %s", c0 + 1, len(new),
                      ", ".join(f"{f}={power_state_name(st)}" for f, st, was in adopted
-                               if was is None)[:600])
+                               if was is None)[:ADOPTED_LOG_MAX_CHARS])
         for f, st, was in adopted:
             if was is not None:
                 log.debug("power state of %d changed in firmware: %s -> %s", f,
@@ -351,10 +1334,12 @@ def _adopt_firmware_power_states(c0: int, cache: dict, read_at: float) -> list:
     return adopted
 
 
-# Below this output the TPS has not come up at all: its own floor is 0.8 V.
 COLD_OUTPUT_MV = 800
-# A board at least this far up that still draws less than this is open.
+"""Below this output the TPS has not come up at all: its own floor is 0.8 V.
+source: TPS55289 output floor (RP2350 bc::kTpsMinOutputMv). unit: mV."""
 COLD_OPEN_MA = 50
+"""A board at least COLD_OUTPUT_MV up that still draws less than this is open.
+source: design choice. unit: mA."""
 
 
 def _board_reading_text(fid: int, board: dict | None) -> str:
@@ -421,32 +1406,33 @@ def _cold_board_cause(fid: int) -> tuple[dict | None, str]:
     return board, ""
 
 
-# ORPHANS: a board the firmware lists ABSENT while its output may be ON. Seen
-# 2026-11-24 on P1 CH5.4: the firmware cache said "not present" (so no V/I and
-# no CC regulation), but a direct INA219 read gave 4.42 V / 1640 mA at IDLE
-# 1200 mA -- a filament heated unregulated all night while the GUI showed it
-# as gone. Such a board is read DIRECTLY (one INA219 read each) every
-# ORPHAN_READ_S while idle, and served with its real V/I and "unregulated".
-#: How often an orphan board is read directly, s. source: cheap (one I2C read
-#: each), and a heating problem must not wait long to be seen.
 ORPHAN_READ_S = 2.0
-#: A direct reading is served this long, s.
+"""ORPHANS: a board the firmware lists ABSENT while its output may be ON. Seen
+2026-11-24 on P1 CH5.4: the firmware cache said "not present" (so no V/I and
+no CC regulation), but a direct INA219 read gave 4.42 V / 1640 mA at IDLE
+1200 mA -- a filament heated unregulated all night while the GUI showed it
+as gone. Such a board is read DIRECTLY (one INA219 read each) every
+ORPHAN_READ_S while idle, and served with its real V/I and "unregulated".
+How often an orphan board is read directly, s. source: cheap (one I2C read
+each), and a heating problem must not wait long to be seen."""
 ORPHAN_STALE_S = 6.0
-#: An orphan counts (ERROR log, "unregulated" in the GUI) only once its output
-#: has read ON for this long, s -- three direct reads in a row. source: the
-#: night of 2026-11-23/24 logged 16 orphans that were all ONE cache tick
-#: (gone at the next read, 2 s later) at ~975 mA for a 1000 mA IDLE, i.e.
-#: still regulated -- 7 of them at once on P2 right after a 96-filament IDLE
-#: current change. The real case (P1 CH5.4) lasted hours.
+"""A direct reading of an orphan board is served this long.
+source: design choice (three ORPHAN_READ_S reads). unit: s."""
 ORPHAN_CONFIRM_S = 3.5
+"""An orphan counts (ERROR log, "unregulated" in the GUI) only once its output
+has read ON for this long, s -- three direct reads in a row. source: the
+night of 2026-11-23/24 logged 16 orphans that were all ONE cache tick
+(gone at the next read, 2 s later) at ~975 mA for a 1000 mA IDLE, i.e.
+still regulated -- 7 of them at once on P2 right after a 96-filament IDLE
+current change. The real case (P1 CH5.4) lasted hours."""
 
 
 def _read_ina_one(link: "ControllerLink", ch: int, mux: int) -> dict | None:
     """One board's INA219 read now (I2C on the RP2350): {"present", "bus_mV",
     "current_mA"}, or None when the read failed."""
-    mask = bytearray(8)
+    mask = bytearray(CHANNELS_PER_CONTROLLER)
     mask[ch] = 1 << mux
-    resp = link.request(CH_GET_INA219, bytes(mask) + bytes([0, 1]), flags=0, timeout=1.5)
+    resp = link.request(CH_GET_INA219, bytes(mask) + bytes([0, 1]), flags=0, timeout=LINK_TIMEOUT_SHORT_S)
     entries = ((resp.get("decoded") if isinstance(resp, dict) else None) or {}).get("entries") or []
     e = next((x for x in entries if x.get("channel") == ch and x.get("mux_port") == mux), None)
     if e is None:
@@ -473,11 +1459,12 @@ def _orphan_candidates(cache: dict, bitmaps: dict, now: float) -> list:
     return out
 
 
-#: A whole channel counts as DARK once every mapped board on it has read absent
-#: (while not at STOP) or the firmware flags it dark, for this long, s.
-#: 2026-11-24 15:01 P2 CH5 went dark for 70 min with no log line at all (CH6 at
-#: 14:55 was only seen because a STANDBY failed).
 DARK_CONFIRM_S = 5.0
+"""A whole channel counts as DARK once every mapped board on it has read absent
+(while not at STOP) or the firmware flags it dark, for this long.
+2026-11-24 15:01 P2 CH5 went dark for 70 min with no log line at all (CH6 at
+14:55 was only seen because a STANDBY failed).
+source: design choice (one monitor round of margin). unit: s."""
 
 
 def _channel_dark_update(cid: int, snap: dict, now: float) -> None:
@@ -491,7 +1478,7 @@ def _channel_dark_update(cid: int, snap: dict, now: float) -> None:
         fitted = fitted_mask(cid, ch)
         if not fitted:
             continue
-        slots = [cache.get((ch, m)) for m in range(8) if fitted & (1 << m)]
+        slots = [cache.get((ch, m)) for m in range(POSITIONS_PER_CHANNEL) if fitted & (1 << m)]
         if any(b is None for b in slots):
             continue
         fw_dark = bool(health_ok and (health.get(ch) or {}).get("dark"))
@@ -502,7 +1489,7 @@ def _channel_dark_update(cid: int, snap: dict, now: float) -> None:
             st = st or {"since": now, "confirmed": False}
             if not st["confirmed"] and now - st["since"] >= DARK_CONFIRM_S:
                 st["confirmed"] = True
-                fids = [MAPPING.filament_for_board(cid - 1, ch, m) for m in range(8) if fitted & (1 << m)]
+                fids = [MAPPING.filament_for_board(cid - 1, ch, m) for m in range(POSITIONS_PER_CHANNEL) if fitted & (1 << m)]
                 log.error("Power %d CH%d is DARK: none of its %d boards answers (%s) for %.0f s -- "
                           "filaments %s are not regulated or read. A reboot of this RP2350 usually "
                           "brings it back.", cid, ch + 1, len(slots),
@@ -529,7 +1516,11 @@ def _channel_dark_update(cid: int, snap: dict, now: float) -> None:
 # streak growing, 0 timeouts -- cable/power/mux). 2026-11-24 P2 CH5/CH6 went
 # dark and were reset before anyone read these; now they are read first.
 I2C_STATS_CMD = 0x3F
+"""Opcode CH_GET_I2C_STATS: the I2C bus counters of one channel, no I2C itself.
+source: RP2350b include/uart/uart_protocol_types.h ChGetI2cStats. unit: opcode."""
 DARK_EVIDENCE_REREAD_S = 5.0
+"""A dark channel's I2C counters are re-read after this long, to see whether
+they are still climbing. source: design choice. unit: s."""
 
 
 def i2c_stats_read(link, channels) -> dict:
@@ -538,22 +1529,22 @@ def i2c_stats_read(link, channels) -> dict:
     out = {}
     for ch in channels:
         try:
-            resp = link.request(I2C_STATS_CMD, bytes([int(ch), 0]), flags=0, timeout=1.5)
+            resp = link.request(I2C_STATS_CMD, bytes([int(ch), 0]), flags=0, timeout=LINK_TIMEOUT_SHORT_S)
             raw = (resp.get("raw") if isinstance(resp, dict) else None) or []
         except Exception as exc:
             out[f"CH{ch + 1}"] = {"error": f"{type(exc).__name__}: {exc}"}
             continue
-        if len(raw) < 54 or raw[0] != 0:
+        if len(raw) < I2C_STATS_REPLY_LEN or raw[0] != 0:
             out[f"CH{ch + 1}"] = {"error": f"reply {list(raw[:4])} ({len(raw)} bytes)"}
             continue
-        u32 = lambda i: raw[i] | (raw[i + 1] << 8) | (raw[i + 2] << 16) | (raw[i + 3] << 24)
-        ago = lambda v: None if v == 0xFFFFFFFF else v
+        u32 = lambda i: raw[i] | (raw[i + 1] << BITS_PER_BYTE) | (raw[i + 2] << 2 * BITS_PER_BYTE) | (raw[i + 3] << 3 * BITS_PER_BYTE)
+        ago = lambda v: None if v == U32_MAX else v
         out[f"CH{ch + 1}"] = {
-            "timeouts": u32(3), "nacks": u32(7), "recoveries": u32(11), "bus_clears": u32(15),
-            "sda_stuck": u32(19), "retry_fails": u32(23), "nak_streak": u32(38),
-            "max_nak_streak": u32(42), "last_ok_ms_ago": ago(u32(46)), "bad_ina_reads": u32(50),
-            "last_timeout_ms_ago": ago(u32(34)),
-            "last_timeout_addr": f"0x{raw[31]:02X}" if u32(3) else None,
+            "timeouts": u32(I2CS_TIMEOUTS_OFF), "nacks": u32(I2CS_NACKS_OFF), "recoveries": u32(I2CS_RECOVERIES_OFF), "bus_clears": u32(I2CS_BUS_CLEARS_OFF),
+            "sda_stuck": u32(I2CS_SDA_STUCK_OFF), "retry_fails": u32(I2CS_RETRY_FAILS_OFF), "nak_streak": u32(I2CS_NAK_STREAK_OFF),
+            "max_nak_streak": u32(I2CS_MAX_NAK_STREAK_OFF), "last_ok_ms_ago": ago(u32(I2CS_LAST_OK_AGO_OFF)), "bad_ina_reads": u32(I2CS_BAD_INA_READS_OFF),
+            "last_timeout_ms_ago": ago(u32(I2CS_LAST_TIMEOUT_AGO_OFF)),
+            "last_timeout_addr": f"0x{raw[I2CS_LAST_TIMEOUT_ADDR_OFF]:02X}" if u32(I2CS_TIMEOUTS_OFF) else None,
             "bus": "hw" if raw[2] else "pio"}
     return out
 
@@ -607,7 +1598,11 @@ def capture_i2c_evidence(cid: int, link, channels, why: str, reread_s: float = D
 # the machine must stay warm for the vacuum. ACTIVE is never restored (it comes
 # back as IDLE). Refused with HV on (or unknown) or a schedule armed/running.
 RP_RESET_ANSWER_S = 60.0
-_RP_RESET: dict = {}      # cid -> job status (GET /api/rp2350-reset)
+"""How long a remotely reset RP2350 has to answer again (its boot, the ESP32
+re-bridging) before the job fails. source: design choice (a reset boots in
+a few seconds; 60 s is generous). unit: s."""
+_RP_RESET: dict = {}
+"""cid -> job status (GET /api/rp2350-reset)"""
 
 
 def _rp_reset_note(job: dict, msg: str, level=logging.INFO) -> None:
@@ -637,12 +1632,12 @@ def rp2350_reset_start(cid: int, by: str, restore: bool = True) -> dict:
     # The IDLE current from this backend's last command, else the CC loop's own
     # target (0x3A): LAST_IDLE_MA is empty after a backend restart.
     try:
-        fw_cur = read_cached_currents_by_board(link, range(8))
+        fw_cur = read_cached_currents_by_board(link, range(CHANNELS_PER_CONTROLLER))
     except Exception:
         fw_cur = {}
     plan = {}
-    for ch in range(8):
-        for pos in range(8):
+    for ch in range(CHANNELS_PER_CONTROLLER):
+        for pos in range(POSITIONS_PER_CHANNEL):
             fid = MAPPING.filament_for_board(cid - 1, ch, pos)
             if fid is None:
                 continue
@@ -661,11 +1656,11 @@ def rp2350_reset_start(cid: int, by: str, restore: bool = True) -> dict:
         evidence = {"error": f"{type(exc).__name__}: {exc}"}
     try:
         rq = urllib.request.Request(f"http://{link.host}/rp2350/reset", data=b"", method="POST")
-        with urllib.request.urlopen(rq, timeout=5) as r:
+        with urllib.request.urlopen(rq, timeout=HTTP_TIMEOUT_S) as r:
             esp = json.loads(r.read().decode() or "{}")
     except urllib.error.HTTPError as exc:
         why = ("this ESP32 firmware has no /rp2350/reset (needs fw 99c3426 or later)"
-               if exc.code == 404 else f"ESP32 answered HTTP {exc.code}")
+               if exc.code == HTTPStatus.NOT_FOUND else f"ESP32 answered HTTP {exc.code}")
         return {"ok": False, "error": f"Power {cid}: {why}"}
     except Exception as exc:
         return {"ok": False, "error": f"Power {cid}: ESP32 {link.host} not reachable ({exc})"}
@@ -852,7 +1847,7 @@ def _board_monitor_tick(cid: int, link: "ControllerLink", now: float, prev: dict
                     r = None
                 if r is None:
                     continue
-                on = bool(r["present"]) and ((r["bus_mV"] or 0) > 300 or abs(r["current_mA"] or 0) > 20)
+                on = bool(r["present"]) and ((r["bus_mV"] or 0) > ORPHAN_ON_MV or abs(r["current_mA"] or 0) > ORPHAN_ON_MA)
                 prev_o = orphans.get((ch, mux)) or {}
                 since = (prev_o.get("since") or now) if on and prev_o.get("on") else now
                 was = bool(prev_o.get("confirmed"))
@@ -909,7 +1904,7 @@ def _board_monitor_loop() -> None:
                     power_ring_add(cid, snap["boards"], snap.get("source"))
             except Exception as exc:
                 log.debug("board monitor controller %s: %s", cid, exc)
-        time.sleep(max(0.02, MONITOR_PERIOD_S - (time.monotonic() - t0)))
+        time.sleep(max(MONITOR_MIN_SLEEP_S, MONITOR_PERIOD_S - (time.monotonic() - t0)))
 
 
 def board_snapshot(link: "ControllerLink", controller: int, channels=DEFAULT_CHANNELS,
@@ -933,8 +1928,8 @@ def board_snapshot(link: "ControllerLink", controller: int, channels=DEFAULT_CHA
     "only the volatile field moves" pattern vi_only already uses for the
     bitmap fields."""
     boards = {}
-    for ch in range(8):
-        for mux in range(8):
+    for ch in range(CHANNELS_PER_CONTROLLER):
+        for mux in range(POSITIONS_PER_CHANNEL):
             boards[(ch, mux)] = {
                 "channel": ch, "mux_port": mux, "label": f"CH{ch + 1}.{mux + 1}",
                 "present": False, "mux_present": False, "tps_present": False, "ina_present": False,
@@ -964,10 +1959,10 @@ def board_snapshot(link: "ControllerLink", controller: int, channels=DEFAULT_CHA
             }
 
     def apply_slice(raw, start, field):
-        if len(raw) < start + 8:
+        if len(raw) < start + CHANNELS_PER_CONTROLLER:
             return
-        for ch in range(8):
-            for mux in range(8):
+        for ch in range(CHANNELS_PER_CONTROLLER):
+            for mux in range(POSITIONS_PER_CHANNEL):
                 if raw[start + ch] & (1 << mux):
                     boards[(ch, mux)][field] = True
 
@@ -980,10 +1975,10 @@ def board_snapshot(link: "ControllerLink", controller: int, channels=DEFAULT_CHA
                 # is the per-CHANNEL TCA9548 (probeDevice(kAddrMux)) — it reads true
                 # for all 8 ports when the channel's mux chip exists, so it does NOT
                 # indicate a plugged-in daughter-board. (Matches the WiFi GUI.)
-                apply_slice(raw, 9, "mux_present")
-                apply_slice(raw, 17, "tps_present")
-                apply_slice(raw, 25, "ina_present")
-                apply_slice(raw, 25, "present")
+                apply_slice(raw, PRESENT_MUX_OFF, "mux_present")
+                apply_slice(raw, PRESENT_TPS_OFF, "tps_present")
+                apply_slice(raw, PRESENT_INA_OFF, "ina_present")
+                apply_slice(raw, PRESENT_INA_OFF, "present")
                 for b in boards.values():
                     b["present_valid"] = True
         except Exception as exc:
@@ -994,18 +1989,18 @@ def board_snapshot(link: "ControllerLink", controller: int, channels=DEFAULT_CHA
                 raw = resp.get("raw") or []     # status, targeted[8], iso_en, tps_en, tps_fault,
                                                  # hv_oc, iso_valid, tps_valid, tps_fault_valid,
                                                  # hv_overcurrent_valid (firmware a0d71a3+)
-                apply_slice(raw, 9, "iso_enabled")
-                apply_slice(raw, 17, "tps_enabled")
-                apply_slice(raw, 25, "tps_fault")
-                apply_slice(raw, 33, "hv_overcurrent")
+                apply_slice(raw, BMP_ISO_EN_OFF, "iso_enabled")
+                apply_slice(raw, BMP_TPS_EN_OFF, "tps_enabled")
+                apply_slice(raw, BMP_TPS_FAULT_OFF, "tps_fault")
+                apply_slice(raw, BMP_HV_OC_OFF, "hv_overcurrent")
                 # Validity masks are appended (older firmware's response is just
                 # shorter here) -- apply_slice's len() guard already makes this a
                 # no-op against pre-a0d71a3 firmware, so *_valid just stays False
                 # (safe: the GUI treats that as "unknown", same as before this fix).
-                apply_slice(raw, 41, "iso_enabled_valid")
-                apply_slice(raw, 49, "tps_enabled_valid")
-                apply_slice(raw, 57, "tps_fault_valid")
-                apply_slice(raw, 65, "hv_overcurrent_valid")
+                apply_slice(raw, BMP_ISO_VALID_OFF, "iso_enabled_valid")
+                apply_slice(raw, BMP_TPS_VALID_OFF, "tps_enabled_valid")
+                apply_slice(raw, BMP_TPS_FAULT_VALID_OFF, "tps_fault_valid")
+                apply_slice(raw, BMP_HV_OC_VALID_OFF, "hv_overcurrent_valid")
             else:
                 print(f"board_snapshot: CH_GET_BOARD_BITMAPS status_code={resp.get('status_code')!r}")
         except Exception as exc:
@@ -1032,7 +2027,7 @@ def board_snapshot(link: "ControllerLink", controller: int, channels=DEFAULT_CHA
                     # thread with rp2350bfilamentcontroller-39). 0x40 = the sample
                     # could not be produced at all; also not a reading. Keep this
                     # in step with _cached_entry()'s mask.
-                    boards[(ch, mux)]["current_mA_valid"] = not (v.get("mode", 0) & 0xC0)
+                    boards[(ch, mux)]["current_mA_valid"] = not (v.get("mode", 0) & CACHED_MODE_INVALID_BITS)
         except Exception:
             pass
     else:
@@ -1044,7 +2039,7 @@ def board_snapshot(link: "ControllerLink", controller: int, channels=DEFAULT_CHA
                                              current_mA_valid=True)
         except Exception:
             pass
-    return [boards[(ch, mux)] for ch in range(8) for mux in range(8)]
+    return [boards[(ch, mux)] for ch in range(CHANNELS_PER_CONTROLLER) for mux in range(POSITIONS_PER_CHANNEL)]
 
 
 def read_telemetry(link: "ControllerLink", controller: int, channels=None) -> dict:
@@ -1113,13 +2108,13 @@ def _single_read_is_trusted(link: "ControllerLink", controller: int) -> bool:
     ft, flags, payload = build_payload("CH_GET_CACHED_CURRENTS",
                                        {"channel": ch, "mux_port": mux})
     try:
-        resp = link.request(ft, payload, flags=flags, timeout=1.5)
+        resp = link.request(ft, payload, flags=flags, timeout=LINK_TIMEOUT_SHORT_S)
     except Exception:
         return True                      # don't cache a failed probe
     dec = resp.get("decoded") if isinstance(resp, dict) else None
     if not isinstance(dec, dict) or "mode" not in dec:
         return True
-    trusted = bool(dec.get("mode", 0) & 0xC0)   # flagged it too => fix present
+    trusted = bool(dec.get("mode", 0) & CACHED_MODE_INVALID_BITS)   # flagged it too => fix present
     _SINGLE_0X3A_TRUSTED[controller] = trusted
     if not trusted:
         print(f"[0x3A] controller {controller + 1}: firmware does NOT flag failed "
@@ -1148,7 +2143,7 @@ def read_cached_telemetry_one(link: "ControllerLink", controller: int, fil: int)
     ft, flags, payload = build_payload("CH_GET_CACHED_CURRENTS",
                                        {"channel": ch, "mux_port": mux})
     try:
-        resp = link.request(ft, payload, flags=flags, timeout=1.5)
+        resp = link.request(ft, payload, flags=flags, timeout=LINK_TIMEOUT_SHORT_S)
     except Exception:
         return {}
     dec = resp.get("decoded") if isinstance(resp, dict) else None
@@ -1158,24 +2153,35 @@ def read_cached_telemetry_one(link: "ControllerLink", controller: int, fil: int)
                                     dec.get("measured_mA", 0), dec.get("target_mA", 0))}
 
 
-_PUSH_SAW_RUN = False                 # push tore-down only after a run actually started
+_PUSH_SAW_RUN = False
+"""push tore-down only after a run actually started"""
 # scan_view holds the push for a whole view (move, heating waits and every
 # burst): with it set, neither a finished sim burst nor the run-status poll
 # tears the push down. _PUSH_FIRING is what scan_view says it is firing (FIDs).
 _PUSH_HOLD = False
+"""True while scan_view holds the telemetry push for a whole view (see the comment above)."""
 _PUSH_FIRING: list = []
-# The view scan_view is firing: {"center": fid the detector faces, "filaments": [...]}
+"""The filaments (FIDs) scan_view says it is firing; the push shows them as firing."""
 _PUSH_VIEW: dict = {}
+"""The view scan_view is firing: {"center": fid the detector faces, "filaments": [...]}"""
 # The last pushed snapshot per controller, {cid: (monotonic, {fid: row})}: served
 # by /api/telemetry right after the push stops, while the board monitor (paused
 # during the run) has nothing fresh yet. Without it the GUI got EMPTY telemetry
 # for ~3 s after every scan_view and froze on the last pushed frame.
 _LAST_PUSH_ROWS: dict = {}
+"""Last pushed snapshot per controller: {cid: (monotonic, {fid: row})}."""
 LAST_PUSH_SERVE_S = 15.0
+"""The last pushed snapshot is served this long after the push stops.
+source: design choice (longer than the ~3 s the board monitor needs to refill).
+unit: s."""
 # After scan_view releases the push it keeps streaming this long, so the live
 # view SEES the last filaments go back to IDLE instead of freezing on them hot.
 PUSH_TAIL_S = 3.0
+"""The push keeps streaming this long after scan_view releases it.
+source: design choice (long enough to see the last filaments return to IDLE).
+unit: s."""
 _PUSH_TAIL_UNTIL = 0.0
+"""Monotonic time until which the push tail keeps the stream on. unit: s."""
 
 
 def _push_release_later(delay_s: float) -> None:
@@ -1183,7 +2189,7 @@ def _push_release_later(delay_s: float) -> None:
     _PUSH_TAIL_UNTIL = time.monotonic() + delay_s
 
     def _off():
-        if _PUSH_HOLD or time.monotonic() < _PUSH_TAIL_UNTIL - 0.05:
+        if _PUSH_HOLD or time.monotonic() < _PUSH_TAIL_UNTIL - PUSH_TAIL_SLACK_S:
             return                                   # re-held, or a newer tail
         for c2, l2 in CONTROLLERS.items():
             if c2 in _LIVE_PUSH and l2.client.connected:
@@ -1200,8 +2206,8 @@ def set_scan_telemetry(link: "ControllerLink", controller: int, enable: bool) ->
     try:
         used = set(MAPPING.channels_used(controller))
     except Exception:
-        used = set(range(6))
-    mask = [0xFF if c in used else 0 for c in range(8)]
+        used = set(DEFAULT_CHANNELS)
+    mask = [BYTE_MASK if c in used else 0 for c in range(CHANNELS_PER_CONTROLLER)]
     if enable:
         body = {"event_enable_bits": EVENT_TELEMETRY_ENABLE_BIT,
                 "telemetry_period_ms": SCAN_TELEMETRY_PERIOD_MS,
@@ -1211,7 +2217,7 @@ def set_scan_telemetry(link: "ControllerLink", controller: int, enable: bool) ->
                 "telemetry_mode": 0, "board_mask": mask}
     try:
         ft, flags, payload = build_command_payload("SET_EVENT_CONFIG", body)
-        link.client.send_request(ft, payload, flags=flags, timeout=1.5)
+        link.client.send_request(ft, payload, flags=flags, timeout=LINK_TIMEOUT_SHORT_S)
     except Exception:
         pass
     global _PUSH_SAW_RUN
@@ -1254,7 +2260,7 @@ def read_pushed_telemetry(link: "ControllerLink", controller: int) -> dict:
     # distinct values an `== 0xFFFF` check would MISS them and render 65534 mA
     # as a real current. Widening before they narrow, never the reverse.
     # Anything in this range is ~65 A, ~20x past what these boards can draw.
-    TELEMETRY_INVALID_MIN = 0xFFF0
+    # threshold: module constant TELEMETRY_INVALID_MIN
     board: dict[tuple, tuple] = {}
     try:
         events = link.client.events()
@@ -1267,7 +2273,7 @@ def read_pushed_telemetry(link: "ControllerLink", controller: int) -> dict:
         for e in dec.get("entries", []):
             board[(e.get("channel"), e.get("mux_port"))] = (e.get("current_mA", 0), e.get("bus_mV", 0))
     out: dict[int, dict] = {}
-    for (ch, mux), (mA, mv) in board.items():
+    for (ch, mux), (ma, mv) in board.items():
         fil = MAPPING.filament_for_board(controller, ch, mux)
         if fil is None:
             continue
@@ -1286,10 +2292,10 @@ def read_pushed_telemetry(link: "ControllerLink", controller: int) -> dict:
         # current), so it can't flicker a board to STOP the way it used to.
         # bus_mV is 0xFFFF for EVERY board in cached telemetry mode (the CC cache
         # holds no voltage), so it is None throughout a scan by design, not a fault.
-        valid = mA < TELEMETRY_INVALID_MIN
+        valid = ma < TELEMETRY_INVALID_MIN
         out[fil] = {"index": fil, "present": valid,
                     "bus_mV": mv if mv < TELEMETRY_INVALID_MIN else None,
-                    "current_mA": mA if valid else None, "pushed": True}
+                    "current_mA": ma if valid else None, "pushed": True}
     return out
 
                        # didn't help — the bottleneck is RP2350 per-frame service
@@ -1320,14 +2326,14 @@ def shv_op(link: "ControllerLink", body: dict) -> dict:
         resolved = []
         for e in entries:
             if "filament" in e:
-                fil = int(e["filament"]) & 0xFF
+                fil = int(e["filament"]) & BYTE_MASK
             else:
                 # Board-coord entry: resolve (controller, channel, position) → global filament
                 ctrl = int(e.get("controller", 1)) - 1
-                slot = int(e.get("channel", 0)) * 8 + int(e.get("position", 0))
+                slot = int(e.get("channel", 0)) * POSITIONS_PER_CHANNEL + int(e.get("position", 0))
                 fil = MAPPING._board_to_fil.get((ctrl, slot), NO_FILAMENT)
             resolved.append(fil)
-            ent += bytes([fil & 0xFF, int(e["numPulses"]) & 0xFF]) + _u16(int(e["width"]))
+            ent += bytes([fil & BYTE_MASK, int(e["numPulses"]) & BYTE_MASK]) + _u16(int(e["width"]))
         ok = True
         for start in range(0, len(entries), SHV_EMIT_CHUNK):
             cnt = min(SHV_EMIT_CHUNK, len(entries) - start)
@@ -1336,23 +2342,23 @@ def shv_op(link: "ControllerLink", body: dict) -> dict:
         return {"ok": ok, "count": len(entries), "resolved": resolved}
     if op == "table_info":
         raw = link.request(SHV_GET_TABLE_INFO, b"").get("raw") or []
-        if raw and raw[0] == 0 and len(raw) >= 7:
+        if raw and raw[0] == 0 and len(raw) >= SHV_TABLE_INFO_LEN:
             return {"ok": True, "entryCount": _le(raw, 1, 2), "crc": _le(raw, 3, 4)}
         return {"ok": False}
     if op == "heat_info":
         raw = link.request(SHV_HEAT_GET_INFO, b"").get("raw") or []
-        if raw and raw[0] == 0 and len(raw) >= 5:
+        if raw and raw[0] == 0 and len(raw) >= SHV_HEAT_INFO_LEN:
             return {"ok": True, "heatCount": _le(raw, 1, 2), "maxHeatEntries": _le(raw, 3, 2)}
         return {"ok": False}
     if op == "set_config":
-        payload = (_u32(int(body.get("interPulseMs", 3000))) + _u16(int(body.get("maxOnMs", 40)))
-                   + _u32(int(body.get("totalMs", 60000))) + bytes([int(body.get("triggerEdge", 0)) & 0xFF]))
+        payload = (_u32(int(body.get("interPulseMs", SHV_CFG_INTER_PULSE_MS))) + _u16(int(body.get("maxOnMs", SHV_CFG_MAX_ON_MS)))
+                   + _u32(int(body.get("totalMs", SHV_CFG_TOTAL_MS))) + bytes([int(body.get("triggerEdge", 0)) & BYTE_MASK]))
         return {"ok": _status_ok(link.request(SHV_SET_CONFIG, payload))}
     if op == "get_config":
         raw = link.request(SHV_GET_CONFIG, b"").get("raw") or []
-        if raw and raw[0] == 0 and len(raw) >= 12:
-            return {"ok": True, "interPulseMs": _le(raw, 1, 4), "maxOnMs": _le(raw, 5, 2),
-                    "totalMs": _le(raw, 7, 4), "triggerEdge": raw[11]}
+        if raw and raw[0] == 0 and len(raw) >= SHV_CONFIG_LEN:
+            return {"ok": True, "interPulseMs": _le(raw, 1, 4), "maxOnMs": _le(raw, SHV_CFG_MAX_ON_OFF, 2),
+                    "totalMs": _le(raw, SHV_CFG_TOTAL_OFF, 4), "triggerEdge": raw[SHV_CFG_EDGE_OFF]}
         return {"ok": False}
     if op == "arm":
         # Two boards on one schedule must agree on the trigger delay, or the
@@ -1383,17 +2389,17 @@ def shv_op(link: "ControllerLink", body: dict) -> dict:
     if op == "pulse_log":
         raw = link.request(SHV_GET_PULSE_LOG, _u16(int(body.get("start", 0)))).get("raw") or []
         recs = []
-        if raw and raw[0] == 0 and len(raw) >= 6:
-            n, off = raw[5], 6
+        if raw and raw[0] == 0 and len(raw) >= PULSE_LOG_HDR_LEN:
+            n, off = raw[PULSE_LOG_RETURNED_OFF], PULSE_LOG_HDR_LEN
             # Record size from the reply itself: 16 bytes (current only), 20
             # (+ heating voltage), 24 (+ when the reading was taken). Fields
             # are only ever APPENDED, so a larger size decodes as the largest
             # layout known here. Old and new firmware share the bench during a
             # roll-out. A size that fits no layout is an error, not a guess --
             # forcing it to 16 misread every field after the first record.
-            size = (len(raw) - 6) // n if n else 16
-            if n and (size < 16 or (len(raw) - 6) % n):
-                return {"ok": False, "error": f"pulse log: {len(raw) - 6} bytes for {n} "
+            size = (len(raw) - PULSE_LOG_HDR_LEN) // n if n else PULSE_REC_BASE_LEN
+            if n and (size < PULSE_REC_BASE_LEN or (len(raw) - PULSE_LOG_HDR_LEN) % n):
+                return {"ok": False, "error": f"pulse log: {len(raw) - PULSE_LOG_HDR_LEN} bytes for {n} "
                                               f"records fits no record layout"}
             for _ in range(n):
                 if off + size > len(raw):
@@ -1417,7 +2423,7 @@ def shv_op(link: "ControllerLink", body: dict) -> dict:
                 # ever appears with 0x04. Surfaced as None so it cannot be read
                 # as a value, same reasoning as the 0xFFF0 telemetry sentinels.
                 fl = raw[off + 1]
-                rb = _le(raw, off + 10, 2)
+                rb = _le(raw, off + PULSE_REC_READ165_OFF, 2)
                 # HEATING SNAPSHOT, taken by the firmware at the instant the
                 # pulse fired (record grew 12 -> 16 bytes). This is the one
                 # thing a host poll could never supply: the ACTIVE window is a
@@ -1433,23 +2439,23 @@ def shv_op(link: "ControllerLink", body: dict) -> dict:
                 #   0xFFFC  target only: board is not current-regulated, so
                 #           there is no heating setpoint
                 def _heat(v):
-                    if v < 0xFFF0:
+                    if v < PULSE_HEAT_SENTINEL_MIN:
                         return v, None
-                    return None, {0xFFFF: "no_answer", 0xFFFD: "no_live_sample",
-                                  0xFFFE: "stale",
-                                  0xFFFC: "not_current_mode"}.get(v, f"sentinel_0x{v:04X}")
-                meas, meas_why = _heat(_le(raw, off + 12, 2))
-                tgt, tgt_why = _heat(_le(raw, off + 14, 2))
+                    return None, {PULSE_HEAT_NO_ANSWER: "no_answer", PULSE_HEAT_NO_LIVE_SAMPLE: "no_live_sample",
+                                  PULSE_HEAT_STALE: "stale",
+                                  PULSE_HEAT_NOT_CURRENT_MODE: "not_current_mode"}.get(v, f"sentinel_0x{v:04X}")
+                meas, meas_why = _heat(_le(raw, off + PULSE_REC_HEAT_MEAS_OFF, 2))
+                tgt, tgt_why = _heat(_le(raw, off + PULSE_REC_HEAT_TARGET_OFF, 2))
                 # Heating VOLTAGE at the same instant (20-byte records only):
                 # bus = load voltage the CC loop last measured (cached, up to
                 # ~2 s old when settled; 0xFFFE = older than 10 s), cmd = the
                 # TPS setpoint at that instant. 0xFFFC = output off.
                 def _volt(v):
                     val, why = _heat(v)
-                    return val, ("output_off" if v == 0xFFFC else why)
-                if size >= 20:
-                    bus, bus_why = _volt(_le(raw, off + 16, 2))
-                    cmd, cmd_why = _volt(_le(raw, off + 18, 2))
+                    return val, ("output_off" if v == PULSE_HEAT_NOT_CURRENT_MODE else why)
+                if size >= PULSE_REC_VOLT_LEN:
+                    bus, bus_why = _volt(_le(raw, off + PULSE_REC_HEAT_BUS_OFF, 2))
+                    cmd, cmd_why = _volt(_le(raw, off + PULSE_REC_HEAT_CMD_OFF, 2))
                 else:
                     bus, bus_why = None, "firmware_no_voltage"
                     cmd, cmd_why = None, "firmware_no_voltage"
@@ -1460,23 +2466,23 @@ def shv_op(link: "ControllerLink", body: dict) -> dict:
                 # old. flags bit3: the trigger stamp was lost, so the dt is
                 # against the firmware's accounting time instead.
                 def _dt(v):
-                    v = v - 0x10000 if v >= 0x8000 else v
-                    return None if v == -0x8000 else v / 10.0
+                    v = v - I16_RANGE if v >= I16_SIGN_BIT else v
+                    return None if v == -I16_SIGN_BIT else v / DT_UNITS_PER_MS
                 # flags bit4 (24-byte records): the reading is NOT from the pulse
                 # watch -- it is the CC loop / guardian cache (or none). None on
                 # older firmware, where the bit does not exist.
-                if size >= 24:
-                    meas_dt = _dt(_le(raw, off + 20, 2)) if meas is not None else None
-                    bus_dt = _dt(_le(raw, off + 22, 2)) if bus is not None else None
+                if size >= PULSE_REC_TIMING_LEN:
+                    meas_dt = _dt(_le(raw, off + PULSE_REC_MEAS_DT_OFF, 2)) if meas is not None else None
+                    bus_dt = _dt(_le(raw, off + PULSE_REC_BUS_DT_OFF, 2)) if bus is not None else None
                     dt_why = None
-                    from_cache = bool(fl & 0x10)
+                    from_cache = bool(fl & PULSE_FLAG_FROM_CACHE)
                 else:
                     meas_dt = bus_dt = None
                     dt_why = "firmware_no_timing"
                     from_cache = None
                 recs.append({"filament": raw[off], "flags": fl, "seq": _le(raw, off + 2, 2),
-                             "tOnUs": _le(raw, off + 4, 4), "durationUs": _le(raw, off + 8, 2),
-                             "read165": None if (fl & 0x04 and (rb & 0xFF) == 0xEE) else rb,
+                             "tOnUs": _le(raw, off + 4, 4), "durationUs": _le(raw, off + PULSE_REC_DURATION_OFF, 2),
+                             "read165": None if (fl & 0x04 and (rb & BYTE_MASK) == PULSE_READ165_UNVERIFIED) else rb,
                              "on_mismatch": bool(fl & 0x01),
                              "hv_stuck_on": bool(fl & 0x02),
                              "unverified": bool(fl & 0x04),
@@ -1486,22 +2492,22 @@ def shv_op(link: "ControllerLink", body: dict) -> dict:
                              "heat_cmd_mV": cmd, "heat_cmd_unavailable": cmd_why,
                              "heat_meas_dt_ms": meas_dt, "heat_bus_dt_ms": bus_dt,
                              "heat_dt_unavailable": dt_why,
-                             "trigger_time_approx": bool(fl & 0x08),
+                             "trigger_time_approx": bool(fl & PULSE_FLAG_TRIGGER_APPROX),
                              "heat_from_cache": from_cache,
                              # gated run: staged 0x00, the filament was not hot --
                              # the edge was used up and NOTHING was emitted
-                             "suppressed_not_hot": bool(fl & 0x20)})
+                             "suppressed_not_hot": bool(fl & PULSE_FLAG_SUPPRESSED_NOT_HOT)})
                 off += size
             return {"ok": True, "total": _le(raw, 1, 2), "records": recs,
                     "record_bytes": size if n else None}
         return {"ok": False}
     if op == "capability":
-        ch = int(body.get("channel", 0)) & 0xFF
+        ch = int(body.get("channel", 0)) & BYTE_MASK
         pairs = body.get("pairs") or []
-        payload = bytes([ch, len(pairs) & 0xFF])
+        payload = bytes([ch, len(pairs) & BYTE_MASK])
         for pr in pairs:
-            payload += bytes([int(pr["bit"]) & 0xFF]) + _u16(int(pr["width"]))
-        resp = link.request(SHV_CAPABILITY, payload, timeout=5.0)
+            payload += bytes([int(pr["bit"]) & BYTE_MASK]) + _u16(int(pr["width"]))
+        resp = link.request(SHV_CAPABILITY, payload, timeout=LINK_TIMEOUT_LONG_S)
         raw = resp.get("raw") or []   # status, reject, channel, count, [bit, measuredUs]×count
         out = {"ok": _status_ok(resp)}
         if raw and raw[0] == 0 and len(raw) >= 4:
@@ -1526,9 +2532,9 @@ def shv_op(link: "ControllerLink", body: dict) -> dict:
             payload = (payload or bytes([0])) + bytes([int(body["mismatch"]) & 0x01])
         raw = link.request(SHV_FAULT_POLICY, payload).get("raw") or []
         # response: [status, board, mismatch, mismatch_count(4 LE), slots(8 LE)] = 15 bytes
-        if raw and raw[0] == 0 and len(raw) >= 15:
-            slots64 = _le(raw, 7, 8)
-            faulted = [i for i in range(64) if (slots64 >> i) & 1]
+        if raw and raw[0] == 0 and len(raw) >= SHV_FAULT_POLICY_LEN:
+            slots64 = _le(raw, SHV_FAULT_SLOTS_OFF, U64_BYTES)
+            faulted = [i for i in range(POWER_SLOTS) if (slots64 >> i) & 1]
             controller = int(body.get("controller", 1)) - 1
             faulted_filaments = [f for s in faulted
                                  for f in (MAPPING._board_to_fil.get((controller, s)),) if f is not None]
@@ -1545,10 +2551,10 @@ def shv_op(link: "ControllerLink", body: dict) -> dict:
     return {"ok": False, "error": "unknown op"}
 
 
-# fid -> {"reason": str, "by": str, "at": iso8601}. Provenance is not decoration:
-# an entry that can never expire and blocks energising needs to say why, or in
-# three months nobody knows why 55 is off and nobody dares clear it.
 DEAD_FIDS: dict[int, dict] = {}
+"""fid -> {"reason": str, "by": str, "at": iso8601}. Provenance is not decoration:
+an entry that can never expire and blocks energising needs to say why, or in
+three months nobody knows why 55 is off and nobody dares clear it."""
 
 
 def _dead_load() -> None:
@@ -1570,7 +2576,7 @@ def _dead_load() -> None:
                          f"empty mask, which would re-enable disabled filaments.")
 
 
-def _atomic_write(path, text: str, tries: int = 15, wait_s: float = 0.2) -> None:
+def _atomic_write(path, text: str, tries: int = ATOMIC_WRITE_TRIES, wait_s: float = ATOMIC_WRITE_WAIT_S) -> None:
     """Write `text` to `path` through a temp file + rename, so a crash mid-write
     can never leave it truncated. The rename is retried: state/ lives under
     OneDrive on the rig, and while the sync client holds the file the rename
@@ -1591,6 +2597,7 @@ def _atomic_write(path, text: str, tries: int = 15, wait_s: float = 0.2) -> None
 
 
 _DEAD_NO_REASON_PREFIX = "(no reason recorded"
+"""Text a dead entry's reason starts with when none was recorded."""
 
 
 def _dead_reason_written(entry) -> bool:
@@ -1605,17 +2612,17 @@ def _dead_save() -> None:
                   json.dumps({"dead": {str(k): v for k, v in sorted(DEAD_FIDS.items())}}, indent=2))
 
 
-# ── Filament notes ──────────────────────────────────────────────────────────
-# A free-text note per PHYSICAL filament (FID): what was seen, what was
-# swapped, why it is dead. Bookkeeping only -- nothing reads a note to decide
-# anything, so writing one needs no lease. fid -> {"note", "by", "at"}.
 FILAMENT_NOTES: dict[int, dict] = {}
-#: Longest note accepted, in characters. source: a few sentences of history;
-#: longer belongs in a document that the note can name.
+"""── Filament notes ──────────────────────────────────────────────────────────
+A free-text note per PHYSICAL filament (FID): what was seen, what was
+swapped, why it is dead. Bookkeeping only -- nothing reads a note to decide
+anything, so writing one needs no lease. fid -> {"note", "by", "at"}."""
 NOTE_MAX_CHARS = 2000
-# Set when the file exists but cannot be read: writes are then refused, so a
-# save never replaces notes this process could not load.
+"""Longest note accepted, in characters. source: a few sentences of history;
+longer belongs in a document that the note can name."""
 _NOTES_LOAD_ERROR: list = [None]
+"""Set when the file exists but cannot be read: writes are then refused, so a
+save never replaces notes this process could not load."""
 
 
 def _notes_load() -> None:
@@ -1723,10 +2730,14 @@ def filament_note_set(fid, note, who: str) -> dict:
 # So the file also records the WIRING it was set against (the active lists,
 # _mapping_fingerprint) and is restored only onto the same wiring; anything
 # else starts at identity and says why in the log.
-FILAMENT_ORDER: list[int] | None = None       # None = identity
+FILAMENT_ORDER: list[int] | None = None
+"""None = identity"""
 ORDER_SET_BY: str = ""
+"""Who set the filament order now in force (client name, or 'restored from disk')."""
 ORDER_SET_AT: float = 0.0
-ORDER_SAVED_FP: str | None = None             # wiring the current order was set against
+"""Monotonic time the order in force was set; 0.0 = restored or never set. unit: s."""
+ORDER_SAVED_FP: str | None = None
+"""wiring the current order was set against"""
 # Bumped on every change of the order (reported as "rev"). The check itself
 # uses order_token(), a fingerprint of the mapping: every POST sends the token
 # its numbers were translated with, and one made under a different mapping is
@@ -1735,6 +2746,7 @@ ORDER_SAVED_FP: str | None = None             # wiring the current order was set
 # shot that followed it went to NEIGHBOURING filaments (60 heated, 61 fired)
 # for over an hour. The epoch alone only changes when the backend restarts.
 ORDER_REV: int = 0
+"""Revision counter of the order, reported as 'rev'; the staleness check uses order_token() instead. unit: revisions."""
 
 
 def _mapping_fingerprint() -> str:
@@ -1743,7 +2755,7 @@ def _mapping_fingerprint() -> str:
     h = hashlib.sha1()
     for c in range(FILAMENT_COUNT // FILAMENTS_PER_CONTROLLER):
         h.update(MAPPING.active_list(c))
-    return h.hexdigest()[:12]
+    return h.hexdigest()[:FINGERPRINT_CHARS]
 
 
 def _order_save() -> None:
@@ -1796,7 +2808,7 @@ def order_token() -> str:
     backend restart, or the same order set again, does not invalidate anyone,
     and any real change does."""
     order = list(FILAMENT_ORDER) if FILAMENT_ORDER else list(range(FILAMENT_COUNT))
-    return hashlib.sha1(json.dumps(order).encode()).hexdigest()[:12]
+    return hashlib.sha1(json.dumps(order).encode()).hexdigest()[:FINGERPRINT_CHARS]
 
 
 def order_snapshot() -> dict:
@@ -1830,6 +2842,7 @@ def order_snapshot() -> dict:
 
 
 _SAFETY_TOUCH_HV: float = 0.0
+"""Monotonic time of the last HV command seen by the safety timers; 0.0 = none. unit: s."""
 
 
 def safety_touch_hv(when: float | None = None) -> None:
@@ -1860,7 +2873,7 @@ def safety_snapshot() -> dict:
         cfg = dict(_SAFETY)
         hv_age = (now - _SAFETY_TOUCH_HV) if _SAFETY_TOUCH_HV else None
         grid_closed = sorted(_GRID_CLOSED)
-        events = list(_SAFETY_EVENTS[-20:])
+        events = list(_SAFETY_EVENTS[-SAFETY_EVENTS_SHOWN:])
         touch = dict(_SAFETY_TOUCH_FIL)
     active = {}
     for fid, (st, _when) in list(LAST_POWER_STATE.items()):
@@ -2027,10 +3040,17 @@ def _safety_loop() -> None:
 # has its filaments brought back to IDLE on time. Independent of the dead-man
 # watchdog above: that one still drops an ACTIVE nobody renews to SLEEP after
 # active_timeout_s, whichever comes first.
-ACTIVE_S_MAX = 3600.0              # longest timed ACTIVE accepted (s)
-TPS_MIN_OUTPUT_MV = 800            # the TPS55289 floor (bc::kTpsMinOutputMv)
-ACTIVE_DEADLINE_TICK_S = 0.1       # how often deadlines are checked
-ACTIVE_DEADLINE_RETRY_S = 1.0      # deferred (run in progress) or failed -> retry after
+ACTIVE_S_MAX = 3600.0
+"""Longest timed ACTIVE accepted.
+source: design choice. unit: s."""
+TPS_MIN_OUTPUT_MV = 800
+"""The TPS55289 output floor.
+source: RP2350 bc::kTpsMinOutputMv (TPS55289 datasheet, 0.8 V minimum). unit: mV."""
+ACTIVE_DEADLINE_TICK_S = 0.1
+"""How often the timed-ACTIVE deadlines are checked.
+source: design choice. unit: s."""
+ACTIVE_DEADLINE_RETRY_S = 1.0
+"""deferred (run in progress) or failed -> retry after"""
 
 
 def _parse_timed_active(body: dict, state: int, filaments,
@@ -2343,8 +3363,12 @@ def _active_deadline_loop() -> None:
 # or a neighbour's heating). This watch is the net under it: fresh readings
 # held over the target -> the voltage IDLE is sent again; one that will not
 # come down -> SLEEP. From the board monitor's cache, no I2C of its own.
-IDLE_V_OVER_MV = 700           # over its IDLE voltage by more than this ...
-IDLE_V_OVER_HOLD_S = 3.0       # ... on every fresh reading for this long
+IDLE_V_OVER_MV = 700
+"""A voltage-IDLE filament is over its IDLE voltage when it reads more than
+this above the target.
+source: design choice (2026-11-02 overshoots were 0.7-4.4 V). unit: mV."""
+IDLE_V_OVER_HOLD_S = 3.0
+"""... on every fresh reading for this long"""
 # ... AND the current says so. A real overshoot pushes the current up with the
 # voltage (I = V/R); a false bus-voltage read leaves it where it was. 2026-11-02
 # evening: filament 28 read 3404 mV against 2364 at an unchanged 1191 mA (the
@@ -2353,14 +3377,30 @@ IDLE_V_OVER_HOLD_S = 3.0       # ... on every fresh reading for this long
 # current at least this much above what it draws at its IDLE voltage (the
 # learned mA, else IDLE_V_OVER_REF_MA).
 IDLE_V_OVER_MA_FRAC = 1.15
+"""... AND its current is at least this multiple of the current it draws at
+its IDLE voltage.
+source: design choice (2026-11-02: false bus-voltage reads left the current unchanged). unit: ratio."""
 IDLE_V_OVER_REF_MA = 1200
-IDLE_V_FRESH_MS = 3000         # a reading older than this does not count
-IDLE_V_FIX_MAX = 3             # corrections within IDLE_V_FIX_WINDOW_S ...
-IDLE_V_FIX_WINDOW_S = 60.0     # ... before the filament goes to SLEEP
+"""Reference current when a filament has no learned mA at its IDLE voltage.
+source: the rig's CC IDLE current on 2026-11-02 (1200 mA). unit: mA."""
+IDLE_V_FRESH_MS = 3000
+"""A reading older than this does not count toward an overshoot.
+source: design choice. unit: ms."""
+IDLE_V_FIX_MAX = 3
+"""corrections within IDLE_V_FIX_WINDOW_S ..."""
+IDLE_V_FIX_WINDOW_S = 60.0
+"""Corrections within this window count together; three of them and the
+filament goes to SLEEP.
+source: design choice. unit: s."""
 IDLE_V_WATCH_TICK_S = 1.0
-_IDLE_V_OVER: dict[int, dict] = {}     # fid -> {"since", "mv", "ma", "target"}
-_IDLE_V_FIXES: dict[int, list] = {}    # fid -> [monotonic of each correction]
-_IDLE_V_GAVE_UP: set = set()           # sent to SLEEP: never re-sent IDLE, only SLEEP again
+"""How often the voltage-IDLE overshoot watch looks at the cache.
+source: design choice. unit: s."""
+_IDLE_V_OVER: dict[int, dict] = {}
+"""fid -> {"since", "mv", "ma", "target"}"""
+_IDLE_V_FIXES: dict[int, list] = {}
+"""fid -> [monotonic of each correction]"""
+_IDLE_V_GAVE_UP: set = set()
+"""sent to SLEEP: never re-sent IDLE, only SLEEP again"""
 
 
 def _idle_v_readings() -> dict:
@@ -2514,9 +3554,9 @@ def _raw_cmd_targets(cid: int, body: dict) -> list[tuple[int, int, int | None]]:
         ch, mux = int(body.get("channel", 0)), int(body.get("mux_port", 0))
         out.append((ch, mux))
     else:
-        mask = body.get("board_mask") or [0] * 8
-        for ch in range(min(8, len(mask))):
-            for mux in range(8):
+        mask = body.get("board_mask") or [0] * CHANNELS_PER_CONTROLLER
+        for ch in range(min(CHANNELS_PER_CONTROLLER, len(mask))):
+            for mux in range(POSITIONS_PER_CHANNEL):
                 if int(mask[ch]) & (1 << mux):
                     out.append((ch, mux))
     return [(ch, mux, MAPPING.filament_for_board(cid - 1, ch, mux)) for ch, mux in out]
@@ -2563,10 +3603,10 @@ def _raw_power_guard(cid: int, command: str, body: dict) -> tuple[dict | None, l
             dead = {f: dict(v) for f, v in DEAD_FIDS.items()}
         hit = [(ch, mux, f) for ch, mux, f in targets if f in dead]
         if hit and body.get("board_mask") is not None and body.get("target") != "single":
-            mask = [int(x) & 0xFF for x in list(body["board_mask"])[:8]]
-            mask += [0] * (8 - len(mask))
+            mask = [int(x) & BYTE_MASK for x in list(body["board_mask"])[:CHANNELS_PER_CONTROLLER]]
+            mask += [0] * (CHANNELS_PER_CONTROLLER - len(mask))
             for ch, mux, _f in hit:
-                mask[ch] &= ~(1 << mux) & 0xFF
+                mask[ch] &= ~(1 << mux) & BYTE_MASK
             if not any(mask):
                 blocked.append("every selected board is marked dead")
             else:
@@ -2593,8 +3633,8 @@ def _raw_power_guard(cid: int, command: str, body: dict) -> tuple[dict | None, l
     if blocked:
         what = POWER_STATE_NAMES.get(state, f"state {state}") if state else command
         return ({"ok": False, "refused": True, "blocked": blocked,
-                 "error": f"{what} refused — nothing was sent. " + "; ".join(blocked[:6])
-                          + (f"; and {len(blocked) - 6} more" if len(blocked) > 6 else "")},
+                 "error": f"{what} refused — nothing was sent. " + "; ".join(blocked[:MSG_BOARDS_SHOWN])
+                          + (f"; and {len(blocked) - MSG_BOARDS_SHOWN} more" if len(blocked) > MSG_BOARDS_SHOWN else "")},
                 fids, state)
     if state in (POWER_STATE_ACTIVE, POWER_STATE_VOLTAGE):   # last: see /api/filament-state
         vr = heat_refusal(f"raw {command} to {power_state_name(state)}")
@@ -2619,22 +3659,22 @@ def _power_reply(cid: int, command: str, body: dict, resp, fids: list) -> tuple[
     out: dict = {"ok": ok}
     applied = list(fids) if ok else []
     if (command.upper() == "CH_SET_POWER_STATE" and body.get("board_mask") is not None
-            and len(raw) >= 25):
+            and len(raw) >= PSTATE_REPLY_LEN):
         applied, failed = [], []
-        for ch in range(8):
-            for mux in range(8):
+        for ch in range(CHANNELS_PER_CONTROLLER):
+            for mux in range(POSITIONS_PER_CHANNEL):
                 f = MAPPING.filament_for_board(cid - 1, ch, mux)
-                if (raw[9 + ch] >> mux) & 1 and f is not None:
+                if (raw[PSTATE_APPLIED_OFF + ch] >> mux) & 1 and f is not None:
                     applied.append(f)
-                if (raw[17 + ch] >> mux) & 1:
+                if (raw[PSTATE_FAILED_OFF + ch] >> mux) & 1:
                     failed.append(f"Power {cid} CH{ch + 1}.{mux + 1}"
                                   + (f" (filament {f})" if f is not None else ""))
         out["applied"] = len(applied)
         if failed:
             out["failed"] = failed
             out["error"] = (f"{len(failed)} board(s) did not apply it (firmware "
-                            f"{resp.get('status') or raw[0]}): " + ", ".join(failed[:8])
-                            + (f" and {len(failed) - 8} more" if len(failed) > 8 else "")
+                            f"{resp.get('status') or raw[0]}): " + ", ".join(failed[:MSG_FAILED_SHOWN])
+                            + (f" and {len(failed) - MSG_FAILED_SHOWN} more" if len(failed) > MSG_FAILED_SHOWN else "")
                             + f"; {len(applied)} applied")
     elif not ok:
         out["error"] = (f"the firmware did not apply it ({resp.get('status') or 'no status'})"
@@ -2672,7 +3712,7 @@ def _why_not_applied(fid: int, rows_by_cid: dict) -> str:
     if r.get("channel_dark"):
         return f"the whole CH{ch + 1} is dark (its I²C mux is not answering)"
     if r.get("lost"):
-        secs = (r.get("lost_for_ms") or 0) / 1000
+        secs = (r.get("lost_for_ms") or 0) / MS_PER_S
         return f"the board is lost (not answering for {secs:.0f} s; the firmware keeps retrying)"
     if not r.get("present"):
         return "no board answers in that slot (absent or unplugged)"
@@ -2706,13 +3746,13 @@ def _prep_summary(state: int, requested, out: dict, results: dict) -> str:
     total = applied + len(out.get("failed") or [])
     parts.append(f"{name}: {applied} of {total} applied" if total else f"{name}: nothing applied")
     if lines:
-        shown = lines[:12]
+        shown = lines[:MSG_PROBLEMS_SHOWN]
         parts.append(f"{len(lines)} problem(s): " + "; ".join(shown)
-                     + (f"; and {len(lines) - 12} more" if len(lines) > 12 else ""))
+                     + (f"; and {len(lines) - MSG_PROBLEMS_SHOWN} more" if len(lines) > MSG_PROBLEMS_SHOWN else ""))
     if dead:
         parts.append(f"{len(dead)} marked dead, left off on purpose: "
-                     + ", ".join(_board_word(f) for f in dead[:6])
-                     + (" …" if len(dead) > 6 else ""))
+                     + ", ".join(_board_word(f) for f in dead[:MSG_BOARDS_SHOWN])
+                     + (" …" if len(dead) > MSG_BOARDS_SHOWN else ""))
     stopped = sorted({int(x) for r in results.values() for x in (r.get("dead_stopped") or [])})
     if stopped:
         parts.append(f"{len(stopped)} dead filament(s) sent to STOP instead of SLEEP")
@@ -2788,7 +3828,7 @@ def _lut_wiper_for_v(chan: str, mag_v: float) -> tuple[int, float, str]:
                 f = 0.0 if b["m"] == a["m"] else (T - a["m"]) / (b["m"] - a["m"])
                 w = round(a["w"] + f * (b["w"] - a["w"]))
                 return w, sign * T, "lut"
-    full = _HV_FULL_V.get(chan, 350.0)
+    full = _HV_FULL_V.get(chan, _HV_FULL_V["emission"])
     w = max(0, min(DS3502_WIPER_MAX, round(abs(mag_v) / full * DS3502_WIPER_MAX)))
     # expect_v from the wiper actually written, not the request -- they differ
     # when the request was out of range.
@@ -2796,11 +3836,12 @@ def _lut_wiper_for_v(chan: str, mag_v: float) -> tuple[int, float, str]:
                                   else "linear(no-lut)")
 
 
-# The MASTER controller carries the STM32 HV board; all STM32/ADC commands route
-# to it regardless of the per-target selection. Default Power 1; set via /api/master.
 MASTER = 1
+"""The MASTER controller carries the STM32 HV board; all STM32/ADC commands route
+to it regardless of the per-target selection. Default Power 1; set via /api/master."""
 
-STAGED_SCHEDULE: list = []  # last schedule uploaded from the GUI
+STAGED_SCHEDULE: list = []
+"""last schedule uploaded from the GUI"""
 
 # ---------------------------------------------------------------------------
 # Shared access — several programs, one bridge
@@ -2835,36 +3876,36 @@ def read_tps_status(link: "ControllerLink", cid: int) -> dict:
 
     Byte layout: status@0, targeted@1, present@9, en@17, fault@25, hv@33,
     valid@41, struggling@49, oe@57, oe_valid@65 (8 bytes each)."""
-    ft, flags, payload = build_payload("CH_GET_TPS_STATUS", {"board_mask": [0xFF] * 8})
+    ft, flags, payload = build_payload("CH_GET_TPS_STATUS", {"board_mask": list(ALL_BOARDS_MASK)})
     # 8 s, not the 2 s /api/tps-struggling uses: this reads every board (probe,
     # EN, fault, MODE) and was measured at 139 ms on controller 1 but 0.4-1.5 s
     # -- once 13.6 s, just after connecting -- on controller 2's jitterier link.
     # Only a verify calls it, never a poll, so a long wait blocks nothing.
     resp = link.client.send_request(ft, payload, flags=flags, timeout=TPS_STATUS_TIMEOUT_S)
     raw = resp.get("raw") if isinstance(resp, dict) else None
-    if not raw or raw[0] != 0 or len(raw) < 49:
+    if not raw or raw[0] != 0 or len(raw) < TPS_ST_VALID_END:
         return {"ok": False, "error": f"bad CH_GET_TPS_STATUS reply ({len(raw or [])} bytes)",
                 "filaments": {}}
     def bit(off, ch, pos):
-        return off + 8 <= len(raw) and bool(raw[off + ch] & (1 << pos))
-    has_valid = len(raw) >= 49
-    has_struggling = len(raw) >= 57
-    has_oe = len(raw) >= 73
+        return off + CHANNELS_PER_CONTROLLER <= len(raw) and bool(raw[off + ch] & (1 << pos))
+    has_valid = len(raw) >= TPS_ST_VALID_END
+    has_struggling = len(raw) >= TPS_ST_STRUGGLING_END
+    has_oe = len(raw) >= TPS_ST_OE_VALID_END
     out = {}
-    for ch in range(8):
-        for pos in range(8):
+    for ch in range(CHANNELS_PER_CONTROLLER):
+        for pos in range(POSITIONS_PER_CHANNEL):
             if not bit(1, ch, pos):                       # not targeted
                 continue
-            if has_valid and not bit(41, ch, pos):        # not read
+            if has_valid and not bit(TPS_ST_VALID_OFF, ch, pos):        # not read
                 continue
             f = MAPPING.filament_for_board(cid - 1, ch, pos)
             if f is None:
                 continue
             out[int(f)] = {
-                "present": bit(9, ch, pos), "en": bit(17, ch, pos),
-                "fault": bit(25, ch, pos),
-                "struggling": bit(49, ch, pos) if has_struggling else None,
-                "oe": (bit(57, ch, pos) if (has_oe and bit(65, ch, pos)) else None),
+                "present": bit(TPS_ST_PRESENT_OFF, ch, pos), "en": bit(TPS_ST_ENABLED_OFF, ch, pos),
+                "fault": bit(TPS_ST_FAULT_OFF, ch, pos),
+                "struggling": bit(TPS_ST_STRUGGLING_OFF, ch, pos) if has_struggling else None,
+                "oe": (bit(TPS_ST_OE_OFF, ch, pos) if (has_oe and bit(TPS_ST_OE_VALID_OFF, ch, pos)) else None),
             }
     return {"ok": True, "filaments": out, "oe_supported": has_oe}
 
@@ -2893,7 +3934,7 @@ def read_tps_status(link: "ControllerLink", cid: int) -> dict:
 
 def _sim_period_us(interval_ms: float) -> int:
     """The train's spacing in whole us; 0 (no spacing given) is 1 ms, as before."""
-    return int(round(interval_ms * 1000.0)) if interval_ms > 0 else 1000
+    return int(round(interval_ms * US_PER_MS)) if interval_ms > 0 else SIM_DEFAULT_PERIOD_US
 
 
 def _sim_finish() -> None:
@@ -2927,7 +3968,7 @@ def _start_scan_sim(host: str, count: int, interval_ms: float) -> dict:
     except Exception as exc:
         r = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     with _SIM_LOCK:
-        _SIM_STATE["start_ms"] = round((time.monotonic() - t0) * 1000.0, 1)
+        _SIM_STATE["start_ms"] = round((time.monotonic() - t0) * MS_PER_S, 1)
         _SIM_STATE["start_ok"] = bool(r.get("ok"))
         _SIM_STATE["period_us"] = period_us
         _SIM_STATE["start_error"] = None if r.get("ok") else (r.get("error") or f"HTTP {r.get('status')}")
@@ -2941,25 +3982,25 @@ def _run_scan_sim(host: str, count: int, interval_ms: float, controller: int) ->
     """Poll a started train until it has fired or is stopped. The host does NOT
     pace pulses -- it only polls progress."""
     try:
-        time.sleep(0.3)   # let the train start before the first status poll
+        time.sleep(SIM_POLL_S)   # let the train start before the first status poll
         while True:
             with _SIM_LOCK:
                 if _SIM_STATE["stop"]:
                     try:
-                        sync_post_burst_stop(host, timeout=1.5)
+                        sync_post_burst_stop(host, timeout=LINK_TIMEOUT_SHORT_S)
                     except Exception:
                         pass
                     break
             st = {}
             try:
-                st = sync_get_burst_status(host, timeout=1.5)
+                st = sync_get_burst_status(host, timeout=LINK_TIMEOUT_SHORT_S)
             except Exception:
                 pass
             with _SIM_LOCK:
                 _SIM_STATE["fired"] = int(st.get("fired", _SIM_STATE.get("fired", 0)))
             if not st.get("running", False):
                 break   # train finished (all pulses fired) or was stopped
-            time.sleep(0.3)
+            time.sleep(SIM_POLL_S)
     finally:
         _sim_finish()
 
@@ -2973,13 +4014,13 @@ def download_to_controller(link: "ControllerLink", controller: int, plan: dict,
     # pipeline is safe. A non-OK / timed-out frame is counted as a failure and the
     # overall ok is False — the GUI's Verify (CRC) is the backstop.
     t_all = time.monotonic()
-    link.hold_monitor(MONITOR_YIELD_S + 5.0)   # renewed per frame below
+    link.hold_monitor(MONITOR_YIELD_S + MONITOR_YIELD_MARGIN_S)   # renewed per frame below
     reqs: list = []      # (frame_type, payload, flags) in send order
     labels: list = []
     cur_fil: list = []   # filament index for each req slot (None for non-current frames)
 
     reqs.append((SHV_SET_ACTIVE_LIST, MAPPING.active_list(controller), 0)); labels.append("active_list"); cur_fil.append(None)
-    reqs.append((CH_SET_I2C_ENABLE_MASK, bytes([MAPPING.channel_mask(controller) & 0xFF]), 0)); labels.append("mask"); cur_fil.append(None)
+    reqs.append((CH_SET_I2C_ENABLE_MASK, bytes([MAPPING.channel_mask(controller) & BYTE_MASK]), 0)); labels.append("mask"); cur_fil.append(None)
 
     # Per-filament currents — the ~48 frames/controller that DOMINATE the download.
     # Skip any whose (idle, active) matches what we last downloaded to this controller
@@ -3010,8 +4051,8 @@ def download_to_controller(link: "ControllerLink", controller: int, plan: dict,
     # gated (scan_view, fw 5c77778+) is a 12th byte, sent only when asked for:
     # older firmware refuses a 12-byte config. 11 bytes = ungated.
     reqs.append((SHV_SET_CONFIG,
-                 _u32(int(cfg.get("interPulseMs", 3000))) + _u16(int(cfg.get("maxOnMs", 40)))
-                 + _u32(int(cfg.get("totalMs", 60000))) + bytes([int(cfg.get("triggerEdge", 0)) & 0xFF])
+                 _u32(int(cfg.get("interPulseMs", SHV_CFG_INTER_PULSE_MS))) + _u16(int(cfg.get("maxOnMs", SHV_CFG_MAX_ON_MS)))
+                 + _u32(int(cfg.get("totalMs", SHV_CFG_TOTAL_MS))) + bytes([int(cfg.get("triggerEdge", 0)) & BYTE_MASK])
                  + (b"\x01" if cfg.get("gated") else b""), 0))
     labels.append("config"); cur_fil.append(None)
 
@@ -3029,7 +4070,7 @@ def download_to_controller(link: "ControllerLink", controller: int, plan: dict,
                     "emission table (controller=%d)", emit_dead, controller)
     ent = bytearray()
     for e in emit:
-        ent += bytes([int(e["filament"]) & 0xFF, int(e["numPulses"]) & 0xFF]) + _u16(int(e["widthUs"]))
+        ent += bytes([int(e["filament"]) & BYTE_MASK, int(e["numPulses"]) & BYTE_MASK]) + _u16(int(e["widthUs"]))
     n = len(emit)
     emit_frames = 0
     for start in range(0, n, SHV_EMIT_CHUNK):
@@ -3057,12 +4098,12 @@ def download_to_controller(link: "ControllerLink", controller: int, plan: dict,
     hent = bytearray()
     for h in heat:
         _, ch, pos, _ = filament_to_board(int(h["filament"]))
-        hent += (_u16(int(h["triggerIndex"])) + bytes([ch, pos, int(h["state"]) & 0xFF, 0])
+        hent += (_u16(int(h["triggerIndex"])) + bytes([ch, pos, int(h["state"]) & BYTE_MASK, 0])
                  + _u16(int(h.get("milliamps", 0))))
     hn = len(heat)
     for start in range(0, hn, SHV_HEAT_CHUNK):
         count = min(SHV_HEAT_CHUNK, hn - start)
-        reqs.append((SHV_HEAT_SET_ENTRIES, _u16(start) + bytes([count]) + bytes(hent[start * 8:(start + count) * 8]), 0))
+        reqs.append((SHV_HEAT_SET_ENTRIES, _u16(start) + bytes([count]) + bytes(hent[start * SHV_HEAT_ENTRY_BYTES:(start + count) * SHV_HEAT_ENTRY_BYTES]), 0))
         labels.append("heat"); cur_fil.append(None)
 
     total = len(reqs)
@@ -3142,7 +4183,7 @@ def download_to_controller(link: "ControllerLink", controller: int, plan: dict,
         _DL_CURRENTS_CACHE[controller] = merged
 
     link.set_poll_paused(False)
-    total_ms = round((time.monotonic() - t_all) * 1000)
+    total_ms = round((time.monotonic() - t_all) * MS_PER_S)
     with _DL_LOCK:
         _DL_PROGRESS[controller] = {"phase": "done", "done": total, "total": total}
     per_frame = total_ms / max(1, total)
@@ -3152,7 +4193,7 @@ def download_to_controller(link: "ControllerLink", controller: int, plan: dict,
         timing_extra = {"window": 1}
     print(f"[download] P{controller + 1}: {total_ms} ms, {total} frames "
           f"({per_frame:.0f} ms/frame) | currents {cur_n}f (+{cur_skipped} cached) · emit {emit_frames}f · heat {hn // SHV_HEAT_CHUNK + 1}f"
-          + (f" · {len(fails)} FAILED: {fails[:6]}" if fails else ""), flush=True)
+          + (f" · {len(fails)} FAILED: {fails[:MSG_BOARDS_SHOWN]}" if fails else ""), flush=True)
 
     # Record what is now in this controller's table, so /api/arm can re-check it
     # against the dead mask as it stands AT ARM TIME, not at download time.
@@ -3169,7 +4210,7 @@ def download_to_controller(link: "ControllerLink", controller: int, plan: dict,
     LOADED_CRC.pop(controller, None)
     out = {"controller": controller, "ok": ok, "emit": n, "heat": hn,
            "frames": total, "curSent": cur_n, "curCached": cur_skipped,
-           "fails": len(fails), "failLabels": fails[:12],
+           "fails": len(fails), "failLabels": fails[:MSG_PROBLEMS_SHOWN],
            "timing": {"total": total_ms, **timing_extra}}
     if not ok:
         # Why, per failed frame (the firmware's error or "no answer"), so a
@@ -3181,7 +4222,7 @@ def download_to_controller(link: "ControllerLink", controller: int, plan: dict,
             r = results[i] if isinstance(results[i], dict) else {}
             why.append(f"{labels[i]}: {r.get('error') or ('status ' + str(r.get('status_code'))) if r else 'no answer'}")
         out["error"] = (f"Power {controller + 1}: {len(fails)} of {total} frames not accepted "
-                        f"({'; '.join(why[:4])}{' …' if len(why) > 4 else ''}) after {total_ms / 1000:.1f} s "
+                        f"({'; '.join(why[:4])}{' …' if len(why) > 4 else ''}) after {total_ms / MS_PER_S:.1f} s "
                         f"-- the schedule on this controller is NOT the one sent")
     dropped = sorted(set(emit_dead) | set(heat_dead))
     if dropped:
@@ -3397,13 +4438,13 @@ def prep_filaments(link: "ControllerLink", controller: int, state: int,
             continue
         v = currents.get(str(f), currents.get(f, default_arg))
         arg = int(v if v is not None else default_arg)   # tolerate an explicit null
-        m = groups.setdefault(arg, bytearray(8))
-        m[ch] = (m[ch] | (1 << pos)) & 0xFF
+        m = groups.setdefault(arg, bytearray(CHANNELS_PER_CONTROLLER))
+        m[ch] = (m[ch] | (1 << pos)) & BYTE_MASK
         members.setdefault(arg, []).append(f)
     reqs, keys = [], []
     wire_state = POWER_STATE_VOLTAGE if idle_v else int(state)
     for arg, m in groups.items():
-        reqs.append((CH_SET_POWER_STATE, bytes(m) + bytes([int(wire_state) & 0xFF]) + _u16(arg), 0))
+        reqs.append((CH_SET_POWER_STATE, bytes(m) + bytes([int(wire_state) & BYTE_MASK]) + _u16(arg), 0))
         keys.append(arg)
     # Few frames (<=8, one per channel) and each is ~instant on the RP2350, so send
     # them serially via the reliable single-request path. _pipeline_reliable's
@@ -3423,7 +4464,7 @@ def prep_filaments(link: "ControllerLink", controller: int, state: int,
         raw = r.get("raw") if isinstance(r, dict) else None
         for f in members[key]:
             _, fch, fpos, _ = filament_to_board(f)
-            appl = raw[9 + fch] if (raw and len(raw) >= 9 + fch + 1) else 0
+            appl = raw[PSTATE_APPLIED_OFF + fch] if (raw and len(raw) >= PSTATE_APPLIED_OFF + fch + 1) else 0
             if appl & (1 << fpos):
                 applied += 1
                 landed.append(int(f))
@@ -3456,12 +4497,16 @@ def prep_filaments(link: "ControllerLink", controller: int, state: int,
 # to emission (see CTClient.heat_short_test). It takes minutes, so the GUI
 # starts it here and polls; a script can call ct.heat_short_test() directly.
 HEAT_SHORT_CLIENT = "heat-short-test"
+"""Client name the heat-short job holds the lease under."""
 _HEAT_SHORT_LOCK = threading.Lock()
+"""Guards _HEAT_SHORT."""
 _HEAT_SHORT: dict[str, Any] = {"running": False, "rows": [], "result": None,
                                 "error": None, "params": None, "started": None,
                                 "finished": None, "abort": False}
+"""State of the heat-short job: running, rows, result, error, params, times, abort."""
 _HEAT_SHORT_KEYS = ("filaments", "heat_ma", "heat_s", "emission_v", "limit_ma",
                     "focus_v", "recover_s", "stop_on_short")
+"""Parameter names the heat-short job accepts from the GUI."""
 
 
 def heat_short_start(body: dict) -> dict:
@@ -3485,7 +4530,7 @@ def heat_short_start(body: dict) -> dict:
                 with _HEAT_SHORT_LOCK:
                     _HEAT_SHORT["rows"].append({"filament": int(f), **row})
 
-            with ct.lease(ttl=60, note="heat-short test"):
+            with ct.lease(ttl=LEASE_TTL_S, note="heat-short test"):
                 result = ct.heat_short_test(progress=_progress,
                                             abort=lambda: _HEAT_SHORT["abort"], **kw)
             try:
@@ -3529,21 +4574,35 @@ def heat_short_status() -> dict:
 # the hold runs out even if this thread is gone. Emission and focus are never
 # touched. CSV per run in logs/bake/.
 BAKE_CLIENT = "bake-out"
+"""Client name the bake-out job holds the lease under."""
 BAKE_LOG_DIR = LOG_DIR / "bake"
-#: Turn rows kept for /api/bake (the CSV has all of them).
+"""Directory of the per-run bake-out CSV files."""
 BAKE_RECENT_ROWS = 200
-#: Cycle summaries kept for /api/bake.
+"""Turn rows kept for /api/bake (the CSV has all of them).
+source: design choice. unit: rows."""
 BAKE_CYCLES_KEPT = 50
-#: Vacuum poll during a turn and while waiting, s. source: the gauge sends ~1/s.
+"""Cycle summaries kept for /api/bake.
+source: design choice. unit: cycles."""
 BAKE_POLL_S = 0.5
-#: Default thresholds as fractions of the vacuum limit. source: user 2026-11-23
-#: (bake-out after opening; the latch must never be the pacing mechanism).
-BAKE_PAUSE_FRAC, BAKE_RESUME_FRAC, BAKE_CUT_FRAC = 0.5, 0.4, 0.8
+"""Vacuum poll during a turn and while waiting, s. source: the gauge sends ~1/s."""
+# Default thresholds as fractions of the vacuum limit (user 2026-11-23).
+BAKE_PAUSE_FRAC = 0.5
+"""Default pause_above threshold as a fraction of the vacuum limit.
+source: user 2026-11-23 (bake-out after opening; the latch must never be the
+pacing mechanism). unit: fraction of the limit."""
+BAKE_RESUME_FRAC = 0.4
+"""Default resume_below threshold as a fraction of the vacuum limit.
+source: user 2026-11-23. unit: fraction of the limit."""
+BAKE_CUT_FRAC = 0.8
+"""Default cut_above threshold as a fraction of the vacuum limit.
+source: user 2026-11-23. unit: fraction of the limit."""
 _BAKE_LOCK = threading.Lock()
+"""Guards _BAKE."""
 _BAKE: dict[str, Any] = {"running": False, "stop": False, "params": None, "started": None,
                          "finished": None, "by": None, "cycle": 0, "turns": 0,
                          "current": None, "waiting": None, "recent": [], "cycles": [],
                          "error": None, "stopped_by": None, "log": None}
+"""State of the bake-out job: running, stop, params, cycle and turn counters, recent rows, cycles."""
 
 
 class _BakeStop(Exception):
@@ -3576,15 +4635,15 @@ def _bake_params(body: dict) -> tuple[dict | None, str | None]:
         return out
     try:
         limit = vacuum_limit()
-        p = {"mv": num("mv", 5000, 800, 15000, int),
-             "hold_s": num("hold_s", 5.0, 1.0, 60.0),
-             "gap_s": num("gap_s", 0.5, 0.0, 30.0),
-             "idle_ma": num("idle_ma", 1000, 100, IDLE_CEILING_MA, int),
-             "cycles": num("cycles", 0, 0, 100000, int),
+        p = {"mv": num("mv", BAKE_MV_DEFAULT, TPS_MIN_OUTPUT_MV, BAKE_MV_MAX, int),
+             "hold_s": num("hold_s", BAKE_HOLD_S_DEFAULT, 1.0, BAKE_HOLD_S_MAX),
+             "gap_s": num("gap_s", 0.5, 0.0, BAKE_GAP_S_MAX),
+             "idle_ma": num("idle_ma", BAKE_IDLE_MA_DEFAULT, BAKE_IDLE_MA_MIN, IDLE_CEILING_MA, int),
+             "cycles": num("cycles", 0, 0, BAKE_CYCLES_MAX, int),
              "skip": fids("skip") or [], "only": fids("only"),
-             "pause_above": num("pause_above", BAKE_PAUSE_FRAC * limit, 1e-9, limit),
-             "resume_below": num("resume_below", BAKE_RESUME_FRAC * limit, 1e-9, limit),
-             "cut_above": num("cut_above", BAKE_CUT_FRAC * limit, 1e-9, limit)}
+             "pause_above": num("pause_above", BAKE_PAUSE_FRAC * limit, PRESSURE_MIN_TORR, limit),
+             "resume_below": num("resume_below", BAKE_RESUME_FRAC * limit, PRESSURE_MIN_TORR, limit),
+             "cut_above": num("cut_above", BAKE_CUT_FRAC * limit, PRESSURE_MIN_TORR, limit)}
     except ValueError as exc:
         return None, str(exc)
     if not p["resume_below"] < p["pause_above"] < p["cut_above"] < limit:
@@ -3649,7 +4708,7 @@ def _bake_turn(ct, f: int, fid: int, p: dict) -> dict:
         h = r.get("heating") or {}
         row["arrived_s"], row["mA"] = h.get("elapsed_s"), h.get("measured_ma")
         if not r.get("ok"):
-            row["error"] = str(r.get("error") or h.get("error") or "refused")[:200]
+            row["error"] = str(r.get("error") or h.get("error") or "refused")[:ERROR_TEXT_MAX_CHARS]
         else:
             while time.monotonic() - t0 < p["hold_s"] and not _BAKE["stop"]:
                 v = vacuum_snapshot()["pressure_torr"]
@@ -3664,7 +4723,7 @@ def _bake_turn(ct, f: int, fid: int, p: dict) -> dict:
     finally:
         back = ct.idle_one(f, p["idle_ma"])        # explicit: ends the hold now
         if not back.get("ok"):
-            row["error"] = (row["error"] + " | back to IDLE: " + str(back.get("error")))[:300]
+            row["error"] = (row["error"] + " | back to IDLE: " + str(back.get("error")))[:ERROR_TEXT_LONG_MAX_CHARS]
         with _BAKE_LOCK:
             _BAKE["current"] = None
     row["ok"] = bool(r.get("ok")) and bool(back.get("ok"))
@@ -3716,7 +4775,7 @@ def bake_start(body: dict, who: str) -> dict:
             port = int(os.environ.get("CT_GUI_PORT", "8770"))
             ct = CTClient("127.0.0.1", port=port, client_id=BAKE_CLIENT, _local=True)
             with open(logf, "w", newline="", encoding="utf-8") as fh, \
-                    ct.lease(ttl=120, note="bake-out, one filament at a time"):
+                    ct.lease(ttl=BAKE_LEASE_TTL_S, note="bake-out, one filament at a time"):
                 w = csv.DictWriter(fh, fieldnames=cols)
                 w.writeheader()
                 order = ct.filament_order            # this client's number -> FID (sparse)
@@ -3751,7 +4810,7 @@ def bake_start(body: dict, who: str) -> dict:
                             raise _BakeStop(why + " -- clearing it is a person's decision")
                         _STOPPING.wait(p["gap_s"])
                     gassy = sorted((r for r in rows if r["rise"] is not None),
-                                   key=lambda r: -r["rise"])[:5]
+                                   key=lambda r: -r["rise"])[:BAKE_GASSY_SHOWN]
                     peaks = [r["vac_peak"] for r in rows if r["vac_peak"] is not None]
                     summary = {"cycle": cycle, "finished": time.strftime("%H:%M:%S"),
                                "turns": len(rows), "ok": sum(1 for r in rows if r["ok"]),
@@ -3794,7 +4853,7 @@ def bake_stop(who: str) -> dict:
 def bake_status() -> dict:
     with _BAKE_LOCK:
         out = copy.deepcopy({k: v for k, v in _BAKE.items() if k != "recent"})
-        out["recent"] = copy.deepcopy(_BAKE["recent"][-50:])
+        out["recent"] = copy.deepcopy(_BAKE["recent"][-BAKE_RECENT_SHOWN:])
     v = vacuum_snapshot()
     out["vacuum"] = {"pressure_torr": v["pressure_torr"], "limit_torr": v["limit_torr"]}
     return {"ok": True, **out}
@@ -3805,14 +4864,18 @@ def bake_status() -> dict:
 # and polls; a closed browser does not stop it. A script can call
 # ct.emission_calibration() directly.
 EMISSION_CAL_CLIENT = "emission-calibration"
+"""Client name the emission-calibration job holds the lease under."""
 _EMISSION_CAL_LOCK = threading.Lock()
+"""Guards _EMISSION_CAL."""
 _EMISSION_CAL: dict[str, Any] = {"running": False, "shots": [], "done": [],
                                  "current": None, "result": None, "error": None,
                                  "params": None, "started": None, "finished": None,
                                  "abort": False}
+"""State of the emission-calibration job: running, shots, done, current, result, error."""
 _EMISSION_CAL_KEYS = ("filaments", "first", "last", "start_ma", "end_ma", "pulses",
                       "pulse_gap_ms", "pulse_interval_ms", "width_us", "emission_v", "limit_ma", "focus_on",
                       "focus_v", "idle_ma")
+"""Parameter names the emission-calibration job accepts from the GUI."""
 
 
 def emission_cal_start(body: dict) -> dict:
@@ -3859,7 +4922,7 @@ def emission_cal_start(body: dict) -> dict:
                              "start_settled_ma": row.get("start_settled_ma"),
                              "n_points": len(row.get("points") or [])})
 
-            with ct.lease(ttl=60, note="emission calibration"):
+            with ct.lease(ttl=LEASE_TTL_S, note="emission calibration"):
                 result = ct.emission_calibration(progress=_progress,
                                                  abort=lambda: _EMISSION_CAL["abort"], **kw)
             # Every pulse is already on disk (saved) and in "shots"; keep the
@@ -3900,8 +4963,12 @@ def emission_cal_status() -> dict:
 # filament by ITS OWN arrival time from here instead of one rig-wide guess.
 # Persistent (STATE_DIR), keyed by physical filament (FID).
 FILAMENT_PERF_PATH = STATE_DIR / "filament_perf.json"
+"""File of the per-filament performance table (arrival times, V/I at pulses, failures), keyed by FID."""
 FILAMENT_PERF_KEEP = 30
+"""Samples kept per filament in the performance table.
+source: design choice. unit: samples."""
 _PERF_LOCK = threading.Lock()
+"""Guards FILAMENT_PERF and its file."""
 
 
 def _perf_load() -> dict:
@@ -3917,6 +4984,7 @@ def _perf_load() -> dict:
 
 
 FILAMENT_PERF: dict = _perf_load()
+"""The per-filament performance table, loaded from FILAMENT_PERF_PATH."""
 
 
 def _perf_summary(fid: int, ent: dict) -> dict:
@@ -3982,10 +5050,10 @@ def filament_perf_record(records) -> dict:
             if r.get("error"):
                 ent["failed"] = int(ent.get("failed", 0)) + 1
                 ent["last_error"] = {"t": time.strftime("%Y-%m-%d %H:%M:%S"),
-                                     "mv": r.get("mv"), "error": str(r["error"])[:300]}
+                                     "mv": r.get("mv"), "error": str(r["error"])[:ERROR_TEXT_LONG_MAX_CHARS]}
                 continue
             arr = r.get("arrive_s")
-            settle = float(r.get("settle_ms") or 0) / 1000.0
+            settle = float(r.get("settle_ms") or 0) / MS_PER_S
             ent["samples"].append({
                 "t": time.strftime("%Y-%m-%d %H:%M:%S"), "mv": r.get("mv"),
                 "settle_ms": r.get("settle_ms"),
@@ -4002,11 +5070,15 @@ def filament_perf_record(records) -> dict:
 
 
 GUI_SHOT_CLIENT = "gui-single-shot"
+"""Client name the GUI single-shot job holds the lease under."""
 _SHOT_LOCK = threading.Lock()
+"""Guards _SHOT."""
 _SHOT: dict = {"running": False, "params": None, "result": None, "error": None,
                "started": None, "finished": None}
+"""State of the GUI single-shot job: running, params, result, error, times."""
 _SHOT_KEYS = ("num_pulses", "width_us", "pulse_interval_ms", "active_ma", "active_mv",
               "idle_ma", "heat_timeout_s", "settle_ms")
+"""Parameter names the GUI single-shot job accepts."""
 
 
 def shot_start(body: dict) -> dict:
@@ -4033,7 +5105,7 @@ def shot_start(body: dict) -> dict:
             port = int(os.environ.get("CT_GUI_PORT", "8770"))
             ct = CTClient("127.0.0.1", port=port, client_id=GUI_SHOT_CLIENT, _local=True)
             user = ct._user_index_of(fid)
-            with ct.lease(ttl=60, note=f"GUI single shot, filament {fid}"):
+            with ct.lease(ttl=LEASE_TTL_S, note=f"GUI single shot, filament {fid}"):
                 r = ct.fire_single_pulse(user, trigger="sim", measure=True, **kw)
             # JSON-clean copy (Result is a dict subclass; numbers / None only).
             result = json.loads(json.dumps(dict(r), default=str))
@@ -4060,7 +5132,9 @@ def shot_status() -> dict:
 # the formula, without the diode path. Only converted when there ARE events:
 # the conversion reads the ADS1115 reference and the emission rail.
 _PULSE_MA_CT = None
+"""Cached CTClient used to convert pulse events to mA (None until first use)."""
 _PULSE_MA_LOCK = threading.Lock()
+"""Guards _PULSE_MA_CT."""
 
 
 def pulse_events_ma_get(since: int) -> dict:
@@ -4081,9 +5155,10 @@ def pulse_events_ma_get(since: int) -> dict:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
-#: A diagnostic emission ON may pass a STUCK gate (hv-enable allow_gate_stuck)
-#: only at or below this rail, |V| -- the MOSFET test runs at 40-70 V.
 GATE_STUCK_DIAG_MAX_V = 100.0
+"""A diagnostic emission ON may pass a STUCK gate (hv-enable allow_gate_stuck)
+only at or below this rail, |V| -- the MOSFET test runs at 40-70 V.
+source: MOSFET test voltages (40-70 V) plus margin; design choice. unit: V."""
 
 
 def hv_preflight_switches(reason: str, allow_gate_stuck: bool = False) -> dict:
@@ -4124,9 +5199,9 @@ def hv_preflight_switches(reason: str, allow_gate_stuck: bool = False) -> dict:
         # P2 CH8 did, and every emission ON was refused for switches that do
         # not exist.
         used = used_channel_mask(cid)
-        closed = {ch: desired[ch] | feedback[ch] for ch in range(8)
+        closed = {ch: desired[ch] | feedback[ch] for ch in range(CHANNELS_PER_CONTROLLER)
                   if (used >> ch) & 1 and desired[ch] | feedback[ch]}
-        ignored = {ch: feedback[ch] for ch in range(8)
+        ignored = {ch: feedback[ch] for ch in range(CHANNELS_PER_CONTROLLER)
                    if not (used >> ch) & 1 and feedback[ch]}
         if ignored:
             log.info("HV preflight %s: Power %d unused channel(s) %s read %s -- no boards "
@@ -4175,12 +5250,12 @@ def _grid_sweep_period() -> float:
         return 1.0
 
 
-#: How often every grid switch is really read back (both 165s), s. Was 5.0;
-#: 1.0 since 2026-11-24 (user: shorter). Cost measured that day: one 0x14 is
-#: ~10 ms on the link (36 ms incl. HTTP over Tailscale), a sweep = status +
-#: 0x14 + 0x13 per controller, so ~5 % of each link at 1 s. A controller that
-#: is armed/running is skipped. CT_GRID_SWEEP_S overrides (floor 0.5 s).
 GRID_SWEEP_S = _grid_sweep_period()
+"""How often every grid switch is really read back (both 165s), s. Was 5.0;
+1.0 since 2026-11-24 (user: shorter). Cost measured that day: one 0x14 is
+~10 ms on the link (36 ms incl. HTTP over Tailscale), a sweep = status +
+0x14 + 0x13 per controller, so ~5 % of each link at 1 s. A controller that
+is armed/running is skipped. CT_GRID_SWEEP_S overrides (floor 0.5 s)."""
 
 
 def grid_sweep_once() -> list[dict]:
@@ -4218,14 +5293,14 @@ def grid_sweep_once() -> list[dict]:
         _vg_stuck_update(cid, link, ev, time.monotonic())
         # A gate already marked STUCK ON (595 off, both Vg sources on): forcing
         # it again every sweep changes nothing and would only repeat the log.
-        stray = {ch: m & ~sum(1 << pos for pos in range(8)
+        stray = {ch: m & ~sum(1 << pos for pos in range(POSITIONS_PER_CHANNEL)
                               if gate_stuck_at(cid, ch, pos) and not ev[ch]["readback"] & (1 << pos))
                  for ch, m in stray.items()}
         stray = {ch: m for ch, m in stray.items() if m}
         if not stray:
             continue
         fids = [MAPPING.filament_for_board(cid - 1, ch, pos)
-                for ch, m in sorted(stray.items()) for pos in range(8) if m & (1 << pos)]
+                for ch, m in sorted(stray.items()) for pos in range(POSITIONS_PER_CHANNEL) if m & (1 << pos)]
         log.warning("grid sweep: Power %d switch(es) %s CLOSED with no command [%s] (desired %s, "
                     "read-back %s, filaments %s) -- forcing open", cid, _masks_text(stray),
                     _strays_text(cid, ev), desired, feedback, fids)
@@ -4257,10 +5332,10 @@ def _grid_strays(cid: int, link, desired: list, feedback: list) -> tuple[dict, d
     used = used_channel_mask(cid)
     vg = hv_vg_of(link, cid)
     act, ev = {}, {}
-    for ch in range(8):
+    for ch in range(CHANNELS_PER_CONTROLLER):
         if not (used >> ch) & 1:
             continue
-        rb = feedback[ch] & ~desired[ch] & 0xFF
+        rb = feedback[ch] & ~desired[ch] & BYTE_MASK
         # Vg only where a sub-board is mapped. MOS_VG_FB_n has NO pull-down on
         # purpose (user 2026-11-24): a missing or dead sub-board must read ON
         # (unknown = closed), never a false "off" -- the pull-down that matters
@@ -4268,7 +5343,7 @@ def _grid_strays(cid: int, link, desired: list, feedback: list) -> tuple[dict, d
         # slot reads ON too, and is left out here; a MAPPED board that reads Vg
         # ON with nothing commanded is reported, which is the point.
         fitted = vg_mask(cid, ch)              # fitted, minus the Vg-ignore list
-        g = (vg[ch] & ~desired[ch] & fitted & 0xFF) if vg is not None else 0
+        g = (vg[ch] & ~desired[ch] & fitted & BYTE_MASK) if vg is not None else 0
         if not (rb | g):
             continue
         act[ch] = rb | g
@@ -4289,7 +5364,10 @@ def _grid_strays(cid: int, link, desired: list, feedback: list) -> tuple[dict, d
 # source alone, and a Vg the TCA does not confirm, is only logged. It clears by
 # itself once Vg reads off. A rail already on is not turned off by this.
 VG_STUCK_CONFIRM_S = 8.0
-_VG_STUCK: dict = {}      # (cid, ch, pos) -> {"since", "confirmed", "fid", "at"}
+"""Sweeps this far apart must both see a switch stuck ON before it counts as
+STUCK. source: design choice (a flipped and reopened 595 must not count). unit: s."""
+_VG_STUCK: dict = {}
+"""(cid, ch, pos) -> {"since", "confirmed", "fid", "at"}"""
 
 # ── Vg-ignore list: switches whose Vg feedback a person ruled wrong ──────────
 # Physical (controller, CHc.p), never FID. Each entry needs a reason; nothing
@@ -4298,8 +5376,11 @@ _VG_STUCK: dict = {}      # (cid, ch, pos) -> {"since", "confirmed", "fid", "at"
 # 165 + TCA9554) stops counting. 2026-11-24: P1 CH1.2 Vg read ON from the 16:11
 # power cycle on while the low-voltage MOSFET test showed it switching normally.
 VG_IGNORE_PATH = STATE_DIR / "vg_ignore.json"
+"""File of the Vg-ignore list (switches whose Vg feedback a person ruled wrong)."""
 _VG_IGNORE_LOCK = threading.Lock()
-VG_IGNORE: dict = {}      # "P1 CH1.2" -> {"controller", "channel", "position", "reason", "by", "at"}
+"""Guards VG_IGNORE and its file."""
+VG_IGNORE: dict = {}
+""""P1 CH1.2" -> {"controller", "channel", "position", "reason", "by", "at"}"""
 
 
 def _vg_ignore_load() -> None:
@@ -4320,7 +5401,7 @@ _vg_ignore_load()
 def vg_ignored_mask(cid: int, ch: int) -> int:
     with _VG_IGNORE_LOCK:
         return sum(1 << int(v["position"]) for v in VG_IGNORE.values()
-                   if int(v["controller"]) == int(cid) and int(v["channel"]) == int(ch)) & 0xFF
+                   if int(v["controller"]) == int(cid) and int(v["channel"]) == int(ch)) & BYTE_MASK
 
 
 def vg_ignore_snapshot() -> dict:
@@ -4369,7 +5450,7 @@ def _vg_stuck_update(cid: int, link, ev: dict, now: float) -> None:
         tca = e.get("tca")
         if tca is None:
             continue
-        for pos in range(8):
+        for pos in range(POSITIONS_PER_CHANNEL):
             if e.get("vg_on", 0) & tca & (1 << pos):
                 both.add((cid, ch, pos))
     for key in [k for k in _VG_STUCK if k[0] == cid and k not in both]:
@@ -4406,7 +5487,7 @@ def _strays_text(cid: int, ev: dict) -> str:
     out = []
     for ch, e in sorted(ev.items()):
         vg, tca = e.get("vg"), e.get("tca")
-        for pos in range(8):
+        for pos in range(POSITIONS_PER_CHANNEL):
             bit = 1 << pos
             rb = bool(e["readback"] & bit)
             if vg is None:
@@ -4447,32 +5528,69 @@ def _strays_text(cid: int, ev: dict) -> str:
 # up -- it learns the fault (08:31 / 08:39 on 2026-10-27) -- and the STM32's
 # learned baseline wandered by 115 counts (~2 switches) over the morning.
 HV_GUARD_TICK_S = 1.0
-HV_LOAD_BOARDS = int(os.environ.get("CT_HV_LOAD_BOARDS", "12"))   # channel boards on the rail
+"""Period of the HV guard loop.
+source: design choice (1 Hz emission data). unit: s."""
+HV_LOAD_BOARDS = int(os.environ.get("CT_HV_LOAD_BOARDS", "12"))
+"""channel boards on the rail"""
 HV_BOARD_LOAD_OHM = 4 * 51e3
+"""Resistance one channel board hangs on the emission rail: 4 x 51 k.
+source: channel board schematic (4 x 51k + 1N4007 + green LED), user 2026-10-29.
+unit: ohm."""
 HV_SWITCH_LOAD_OHM = 100e3
-HV_BOARD_DROP_V = 2.9           # 1N4007 0.6 + green LED 2.3 V (meter diode range, 2026-10-29)
-HV_SWITCH_DROP_V = 2.35         # 1N4007 0.6 + red LED 1.75 V (same)
-HV_ADS_OFFSET_MA = 0.10         # what the ADS reads with the rail off (learned while off)
-HV_GUARD_SWITCH_FRAC = 0.5      # over the model by half a switch -> a switch is on
-HV_GUARD_LOW_FRAC = 0.5         # under it by half a board -> a board load is missing (warning)
-HV_GUARD_HOLD_S = 2.0           # sustained this long between pulses -> act (3 readings at 1 Hz)
+"""Resistance one conducting sub-board switch adds: 100 k.
+source: sub-board schematic (100k + 1N4007 + red LED), user 2026-10-29.
+unit: ohm."""
+HV_BOARD_DROP_V = 2.9
+"""Fixed drop of the board branch: 1N4007 0.6 V + green LED 2.3 V.
+source: meter diode range, 2026-10-29. unit: V."""
+HV_SWITCH_DROP_V = 2.35
+"""Fixed drop of the switch branch: 1N4007 0.6 V + red LED 1.75 V.
+source: meter diode range, 2026-10-29. unit: V."""
+HV_ADS_OFFSET_MA = 0.10
+"""What the ADS reads with the rail off (learned while off); the model's offset.
+source: measurement 2026-10-29. unit: mA."""
+HV_GUARD_SWITCH_FRAC = 0.5
+"""over the model by half a switch -> a switch is on"""
+HV_GUARD_LOW_FRAC = 0.5
+"""under it by half a board -> a board load is missing (warning)"""
+HV_GUARD_HOLD_S = 2.0
+"""sustained this long between pulses -> act (3 readings at 1 Hz)"""
 # After every switch is confirmed open: fresh reads back to back (each is one
 # STM32 single-shot scan of the ADS1115 through the ESP32, 0.1-0.35 s measured
 # 2026-10-27). Back under -> cleared at once; HIGH_N fresh reads still over ->
 # the HV goes off, never later than RECHECK_MAX_S. It used to sleep 1.5 s and
 # read once -- too slow for a switch that is conducting.
 HV_GUARD_RECHECK_MAX_S = 0.8
+"""The re-check after the switches are forced open ends the HV at the latest
+this long after it started.
+source: design choice (a conducting switch must not wait; one STM32 scan is
+0.1-0.35 s, measured 2026-10-27). unit: s."""
 HV_GUARD_RECHECK_HIGH_N = 2
-HV_GUARD_BASE_WINDOW_S = 120.0  # quiet readings kept this long (the slow turn-off check)
-HV_GUARD_AFTER_TRAIN_S = 1.5    # a sim train's last pulse is not "between pulses"
-HV_GUARD_SIM_RECENT_S = 30.0    # a sim started this recently -> the run is sim-driven
-HV_GUARD_RAIL_ON_V = -50.0      # emission rail below this = on
-HV_GUARD_HOT_RECENT_S = 300.0   # suspects: filaments hot within this
-HV_GUARD_STOP_RECENT_S = 15.0   # on a latched trip, filaments hot within this go to STOP
+"""Fresh reads still over the limit that make the re-check cut the HV.
+source: design choice. unit: reads."""
+HV_GUARD_BASE_WINDOW_S = 120.0
+"""Quiet readings kept this long (the slow turn-off check).
+source: design choice. unit: s."""
+HV_GUARD_AFTER_TRAIN_S = 1.5
+"""A sim train's last pulse is not "between pulses" for this long.
+source: design choice. unit: s."""
+HV_GUARD_SIM_RECENT_S = 30.0
+"""A sim started this recently means the run is sim-driven.
+source: design choice. unit: s."""
+HV_GUARD_RAIL_ON_V = -50.0
+"""The emission rail counts as on below this (it is negative).
+source: design choice (the rig runs at -197.8 V). unit: V."""
+HV_GUARD_HOT_RECENT_S = 300.0
+"""Suspects: filaments hot within this long.
+source: design choice. unit: s."""
+HV_GUARD_STOP_RECENT_S = 15.0
+"""On a latched trip, filaments hot within this long go to STOP.
+source: design choice. unit: s."""
                                 # (60 s took FID 16, a minute cold and innocent, 2026-10-27 15:21)
 
 _HV_GUARD = {"enabled": os.environ.get("CT_HV_GUARD", "1") != "0", "tripped": None,
-             "trips": 0}   # every time the guard takes the HV down, opens the grid or checks;
+             "trips": 0}
+"""every time the guard takes the HV down, opens the grid or checks;"""
                            # a client compares it before/after a shot (fire_single_pulse)
 
 
@@ -4480,26 +5598,33 @@ def _hvg_count() -> None:
     with _HV_GUARD_LOCK:
         _HV_GUARD["trips"] += 1
 _HV_GUARD_LOCK = threading.Lock()
-_HVG_HIST: list = []            # quiet (t, mA, focus_v) samples, oldest first
-_HVG_HIGH_SINCE: list = [None]  # monotonic start of the current rise, or None
-_HVG_OFFSET: list = []          # ADS mA with the rail off (the model's offset)
+"""Guards _HV_GUARD."""
+_HVG_HIST: list = []
+"""quiet (t, mA, focus_v) samples, oldest first"""
+_HVG_HIGH_SINCE: list = [None]
+"""monotonic start of the current rise, or None"""
+_HVG_OFFSET: list = []
+"""ADS mA with the rail off (the model's offset)"""
 _HVG_LOW = {"since": None, "warned": False}
-_HVG_LAST_MODEL: dict = {}      # the last rail-on comparison, for the snapshot
+"""State of the low-current check: when it started and whether it warned."""
+_HVG_LAST_MODEL: dict = {}
+"""the last rail-on comparison, for the snapshot"""
 
 
 def pulse_frontend() -> dict:
     """The STM32 pulse-current front end's board constants (see pulse_ma())."""
+    from ct.client._client import CTClient
     return {"r_sense_ohm": float(os.environ.get("CT_PULSE_R_SENSE_OHM", "4.7")),
             "adc_vref_v": float(os.environ.get("CT_PULSE_ADC_VREF_V", "3.3")),
-            "amc_gain": 8.2}
+            "amc_gain": CTClient._PULSE_AMC3301_GAIN}
 
 
 def hv_load_model(emiss_v: float) -> dict:
     """What the rail's loads draw at emiss_v (see the block comment above)."""
     av = abs(float(emiss_v))
     off = (sorted(_HVG_OFFSET)[len(_HVG_OFFSET) // 2] if _HVG_OFFSET else HV_ADS_OFFSET_MA)
-    board = max(0.0, av - HV_BOARD_DROP_V) / HV_BOARD_LOAD_OHM * 1000.0
-    switch = max(0.0, av - HV_SWITCH_DROP_V) / HV_SWITCH_LOAD_OHM * 1000.0
+    board = max(0.0, av - HV_BOARD_DROP_V) / HV_BOARD_LOAD_OHM * MA_PER_A
+    switch = max(0.0, av - HV_SWITCH_DROP_V) / HV_SWITCH_LOAD_OHM * MA_PER_A
     return {"expected_ma": off + HV_LOAD_BOARDS * board, "switch_ma": switch,
             "board_ma": board, "offset_ma": off, "boards": HV_LOAD_BOARDS}
 
@@ -4525,7 +5650,7 @@ def _hv_guard_quiet(now: float) -> bool:
     with _SIM_LOCK:
         if _SIM_STATE.get("running") or now - _SIM_STATE.get("ended_at", 0.0) < HV_GUARD_AFTER_TRAIN_S:
             return False
-        sim_driven = now - _SIM_STATE.get("started_at", -1e9) < HV_GUARD_SIM_RECENT_S
+        sim_driven = now - _SIM_STATE.get("started_at", LONG_AGO_S) < HV_GUARD_SIM_RECENT_S
     with _SAFETY_LOCK:
         if _GRID_CLOSED:
             return False
@@ -4624,8 +5749,14 @@ def _hv_guard_read_fresh() -> dict | None:
 # milliseconds and reports it in hv_status. The host does the rest -- open
 # every grid switch, put the hot filaments to STOP, latch, say who.
 STM32_FLAG_HV_GUARD = 1 << 5
+"""STM32 hv_status flag: its own guard disabled both HV enable pins.
+source: STM32G431ADC include/proto.h (hv_status flags bit 5, fw 1f6ab81+). unit: bit mask."""
 STM32_TRIP_EMISSION_STUCK = 8
-STM32_MA_PER_COUNT = 0.042      # rig front end, for the message only (2026-10-27 pulse data)
+"""STM32 guard trip reason: the emission current is stuck high.
+source: STM32G431ADC include/safety.h SAFETY_TRIP_EMISSION_STUCK. unit: trip code."""
+STM32_MA_PER_COUNT = 0.042
+"""Emission mA per STM32 ADC count, for the message only.
+source: STM32G431ADC include/hv_guard.h (~0.042 mA/count, rig front end, 2026-10-27 pulse data). unit: mA per count."""
 
 
 def _hv_guard_stm32_flags() -> dict | None:
@@ -4661,10 +5792,15 @@ def _hv_rails_known_off() -> bool | None:
     return not r["emission_on"] and not r["focus_on"]
 
 
-_HVG_RAILS = {"emission": False, "focus": False}   # last rail state seen BEFORE a trip
-HV_GUARD_RECOVER_MAX = 3            # auto-recoveries within ...
-HV_GUARD_RECOVER_WINDOW_S = 600.0   # ... this long, then the next one latches
-_HVG_RECOVERIES: list = []          # monotonic times of auto-recoveries
+_HVG_RAILS = {"emission": False, "focus": False}
+"""last rail state seen BEFORE a trip"""
+HV_GUARD_RECOVER_MAX = 3
+"""auto-recoveries within ..."""
+HV_GUARD_RECOVER_WINDOW_S = 600.0
+"""Auto-recoveries counted within this window; the next one latches.
+source: design choice. unit: s."""
+_HVG_RECOVERIES: list = []
+"""monotonic times of auto-recoveries"""
 
 
 def _hv_guard_strays() -> dict:
@@ -4689,7 +5825,8 @@ def _hv_guard_strays() -> dict:
     return out
 
 
-_HVG_STRAY_SOURCES: dict = {}   # cid -> what each 165 / the TCA said at the last trip read
+_HVG_STRAY_SOURCES: dict = {}
+"""cid -> what each 165 / the TCA said at the last trip read"""
 
 
 def _hv_guard_force_open_all() -> dict:
@@ -4726,11 +5863,19 @@ def _hv_guard_stop_hot(now: float, recent_s: float = None) -> list[int]:
     return stop
 
 
-_HVG_LAST_EMISS_V = [None]          # emission V (ADS) of the last tick with the rail on
-HV_GUARD_RAIL_BACK_FRAC = 0.95      # rail counts as back at this fraction of its pre-trip V
-HV_GUARD_RAIL_BACK_S = 5.0          # ... within this long, or the check cannot be made
-HV_GUARD_VERIFY_READS = 3           # STM32 window means compared with the trip baseline
+_HVG_LAST_EMISS_V = [None]
+"""emission V (ADS) of the last tick with the rail on"""
+HV_GUARD_RAIL_BACK_FRAC = 0.95
+"""The rail counts as back at this fraction of its pre-trip voltage.
+source: design choice. unit: fraction of the pre-trip |V|."""
+HV_GUARD_RAIL_BACK_S = 5.0
+"""The rail has this long to come back, or the check cannot be made.
+source: design choice. unit: s."""
+HV_GUARD_VERIFY_READS = 3
+"""STM32 window means compared with the trip baseline"""
 HV_GUARD_VERIFY_GAP_S = 0.2
+"""Pause between two reads while waiting for the rail to come back.
+source: design choice. unit: s."""
 
 
 def _hv_guard_wait_rail(host: str, pre_v: float | None) -> float | None:
@@ -4747,7 +5892,7 @@ def _hv_guard_wait_rail(host: str, pre_v: float | None) -> float | None:
         v = (r or {}).get("emiss_v")
         if isinstance(v, (int, float)) and abs(v) >= HV_GUARD_RAIL_BACK_FRAC * abs(pre_v):
             return float(v)
-        time.sleep(0.1)
+        time.sleep(POLL_PAUSE_S)
     return None
 
 
@@ -4804,7 +5949,7 @@ def _hv_guard_after_stm32_trip_(now: float) -> dict:
     except Exception as exc:
         g = {"ok": False, "error": str(exc)}
     base_x16 = int(g.get("trip_base_x16") or 0)
-    rise_ma = ((int(g.get("trip_mean_x16") or 0) - base_x16) / 16.0 * STM32_MA_PER_COUNT
+    rise_ma = ((int(g.get("trip_mean_x16") or 0) - base_x16) / STM32_TRIP_MEAN_SCALE * STM32_MA_PER_COUNT
                if g.get("ok") and base_x16 else None)
     # Which filament a run was on at the trip, asked before the force-open
     # (which disarms it). 12-09 13:52/13:54/14:14: every one came in the
@@ -4938,7 +6083,7 @@ def _hv_guard_after_stm32_trip_(now: float) -> dict:
             rec["message"] = (f"HV guard: the current was over its baseline with no pulse; every switch "
                               f"was forced open and {back} -- a 595 that flipped "
                               f"by itself (165 read-back at the trip: {rec['read_back_165']}). "
-                              f"{n} such recovery(ies) in {HV_GUARD_RECOVER_WINDOW_S / 60:.0f} min"
+                              f"{n} such recovery(ies) in {HV_GUARD_RECOVER_WINDOW_S / S_PER_MIN:.0f} min"
                               + (f" -- the 595s flip often: check the channel boards / their supply "
                                  f"(filaments that were hot went to IDLE each time)." if n >= HV_GUARD_RECOVER_MAX
                                  else "."))
@@ -5124,9 +6269,9 @@ def hv_guard_tick(now: float | None = None) -> dict | None:
         return None
     r = _hv_guard_read()
     if r is None or (r.get("emiss_v") or 0.0) > HV_GUARD_RAIL_ON_V:
-        if r is not None and abs(r.get("emiss_v") or 0.0) < 5.0 and -0.5 < r["emiss_i_ma"] < 0.5:
+        if r is not None and abs(r.get("emiss_v") or 0.0) < HV_GUARD_RAIL_OFF_V and -0.5 < r["emiss_i_ma"] < 0.5:
             _HVG_OFFSET.append(float(r["emiss_i_ma"]))     # rail off: the ADS's zero
-            del _HVG_OFFSET[:-31]
+            del _HVG_OFFSET[:-HV_GUARD_OFFSET_KEEP]
         _HVG_HIST.clear()               # rail off / unreadable
         _HVG_HIGH_SINCE[0] = None
         _HVG_LOW.update(since=None, warned=False)
@@ -5209,7 +6354,7 @@ def _hv_guard_act(x: dict, focus: float, now: float) -> dict:
     rec = {"model": x, "emission_ma": x["measured_ma"], "expected_ma": x["expected_ma"],
            "after_force_open_ma": None if x2 is None else x2["measured_ma"],
            "after_force_open_reads": reads, "after_model": x2,
-           "recheck_ms": round((time.monotonic() - t0) * 1000.0),
+           "recheck_ms": round((time.monotonic() - t0) * MS_PER_S),
            "focus_v": focus, "suspects": suspects, "forced_open": opened}
     if x2 is not None and x2["excess_ma"] <= HV_GUARD_SWITCH_FRAC * x2["switch_ma"]:
         _safety_record("hv_guard_cleared_by_force_open", rec)
@@ -5268,8 +6413,11 @@ def _hv_guard_latch(rec: dict) -> None:
 # The watch sees every reading as it arrives (the WebSocket thread); what it
 # decides is acted on here, in the guard loop, which it wakes at once.
 SPELLMAN_GUARD_STATE_PATH = STATE_DIR / "hv_guard.json"
+"""File of the saved HV-guard (Spellman) latch state."""
 ARC_LOG_PATH = LOG_DIR / "arcs.jsonl"
-STM32_TRIP_ARC_WINDOW_S = 3.0   # an STM32 trip this close after an arc is the arc's
+"""JSON-lines log of Spellman arcs."""
+STM32_TRIP_ARC_WINDOW_S = 3.0
+"""an STM32 trip this close after an arc is the arc's"""
 
 
 def _spellman_trip_sigma_load() -> float:
@@ -5283,8 +6431,11 @@ def _spellman_trip_sigma_load() -> float:
 
 
 _SPELL_WATCH = SW.SpellmanWatch(trip_sigma=_spellman_trip_sigma_load())
-_SPELL_ACTIONS: collections.deque = collections.deque()   # big_arc / over_current, for the loop
+"""The Spellman arc / over-current watch, fed by every reading."""
+_SPELL_ACTIONS: collections.deque = collections.deque()
+"""big_arc / over_current, for the loop"""
 _HVG_WAKE = threading.Event()
+"""Wakes the HV guard loop at once (a Spellman verdict)."""
 
 
 def spellman_set_trip_sigma(value, who: str = "?") -> dict:
@@ -5368,11 +6519,11 @@ def _spellman_tick(now: float) -> dict | None:
     return out
 
 
-# What needs a person (the user, 2026-10-29): a MOSFET that stays on, and
-# Spellman current high for a long time. Arcs -- big ones and a System
-# Fault included -- are normal transients: the HV comes down, and goes back
-# on by itself once the Spellman has been stable for SW.STABLE_S.
 SPELLMAN_AUTO_RECOVER = ("big_arc", "system_fault")
+"""What needs a person (the user, 2026-10-29): a MOSFET that stays on, and
+Spellman current high for a long time. Arcs -- big ones and a System
+Fault included -- are normal transients: the HV comes down, and goes back
+on by itself once the Spellman has been stable for SW.STABLE_S."""
 
 
 def _spellman_trip(ev: dict, now: float) -> dict:
@@ -5428,7 +6579,8 @@ def _spellman_trip(ev: dict, now: float) -> dict:
     return {"action": "tripped", **rec}
 
 
-_HVG_SPELL_ARC = [None]         # the arc a Spellman auto-recovery was for (the STM32 check uses it)
+_HVG_SPELL_ARC = [None]
+"""the arc a Spellman auto-recovery was for (the STM32 check uses it)"""
 
 
 def _spellman_try_recover(now: float) -> dict | None:
@@ -5505,7 +6657,11 @@ def _hv_guard_loop() -> None:
 # point, an ADS read -- whatever pace they come at), wall-clock stamped, kept
 # SERIES_KEEP_S. /api/series hands out what is newer than ?since=.
 SERIES_KEEP_S = 3600.0
-SERIES_MAX_POINTS = 200_000         # per series, whatever the rate
+"""How much of the time series /api/series hands out and the start-up reads back.
+source: design choice (the plot's default window). unit: s."""
+SERIES_MAX_POINTS = 200_000
+"""Points kept in memory per series, whatever the rate.
+source: design choice. unit: points."""
 # fo_v (focus rail) and sp_st (Spellman GetStatus bits as an int, bit k = the
 # k-th of its 17 bits) only for the record and incident evidence: the 11-01
 # over-current was a focus-rail sag the plot did not have.
@@ -5516,16 +6672,25 @@ SERIES_MAX_POINTS = 200_000         # per series, whatever the rate
 # RP2350's PING answer time through it (ms). A failed request records nothing.
 SERIES_NAMES = ("sp_kv", "sp_ma", "vac", "em_v", "em_i", "gmc_cpm", "gmc_usvh", "fo_v", "sp_st",
                 "rssi1", "rssi2", "http1", "http2", "rtt1", "rtt2")
+"""Names of the recorded series (Spellman kV/mA/status, vacuum, emission, GMC, focus, WiFi RSSI, HTTP and RTT times)."""
 _SERIES_LOCK = threading.Lock()
+"""Guards _SERIES."""
 _SERIES = {n: collections.deque(maxlen=SERIES_MAX_POINTS) for n in SERIES_NAMES}
-_SERIES_LAST_ADS = [None]           # the shared ADS result last recorded (no duplicates)
+"""In-memory series: name -> deque of (t, value)."""
+_SERIES_LAST_ADS = [None]
+"""the shared ADS result last recorded (no duplicates)"""
 # The plot zooms and pans over SERIES_RANGE_KEEP_S (the user, 2026-11-11: 24 h,
 # not 1 h). Zoomed out, it is drawn from a min/max envelope per SERIES_ENV_S
 # (kept in memory, cheap); zoomed in on an older stretch, from the raw hour
 # files on disk -- every reading, spikes kept either way (see series_range).
 SERIES_RANGE_KEEP_S = 24 * 3600.0
+"""How far back the plot can zoom and pan.
+source: user 2026-11-11 (24 h, not 1 h). unit: s."""
 SERIES_ENV_S = 10
-_SERIES_ENV = {n: {} for n in SERIES_NAMES}   # bucket -> [t_lo, lo, t_hi, hi]
+"""Width of one min/max envelope bucket kept in memory.
+source: design choice. unit: s."""
+_SERIES_ENV = {n: {} for n in SERIES_NAMES}
+"""bucket -> [t_lo, lo, t_hi, hi]"""
 
 
 def _series_env_add(env: dict, t: float, v: float) -> None:
@@ -5549,7 +6714,7 @@ def series_add(name: str, value: float, t: float | None = None) -> None:
             d.popleft()
         env = _SERIES_ENV[name]
         _series_env_add(env, t, value)
-        if len(env) > SERIES_RANGE_KEEP_S / SERIES_ENV_S + 360:   # ~once an hour
+        if len(env) > SERIES_RANGE_KEEP_S / SERIES_ENV_S + SERIES_ENV_SLACK:   # ~once an hour
             cut = int((t - SERIES_RANGE_KEEP_S) // SERIES_ENV_S)
             for k in [k for k in env if k < cut]:
                 del env[k]
@@ -5564,10 +6729,18 @@ def series_add(name: str, value: float, t: float | None = None) -> None:
 #   logs/series/summary_<YYYY-MM-DD>.csv      minute,name,n,min,max,mean
 # The last SERIES_KEEP_S is read back at start-up.
 SERIES_DIR = LOG_DIR / "series"
+"""Directory of the raw hour files and per-day summaries of the series."""
 SERIES_FLUSH_S = 2.0
+"""Pending series rows are written to disk this often.
+source: design choice. unit: s."""
 SERIES_RAW_KEEP_H = float(os.environ.get("CT_SERIES_RAW_HOURS", str(7 * 24)))
+"""Hours of raw series files kept before they are compacted to per-minute rows.
+source: user 2026-11-02 (a week at full rate); CT_SERIES_RAW_HOURS overrides. unit: h."""
 SERIES_COMPACT_S = 600.0
+"""Compaction of old raw hours runs this often.
+source: design choice. unit: s."""
 _SERIES_PENDING: list = []
+"""Series rows not yet written to disk."""
 
 
 def _series_path(t: float) -> Path:
@@ -5612,7 +6785,7 @@ def series_load(now: float | None = None) -> int:
     """The last SERIES_KEEP_S from disk into the plot (start-up)."""
     now = time.time() if now is None else now
     since, n = now - SERIES_KEEP_S, 0
-    paths = sorted({_series_path(since + k * 3600.0) for k in range(int(SERIES_KEEP_S // 3600) + 1)}
+    paths = sorted({_series_path(since + k * SECONDS_PER_HOUR) for k in range(int(SERIES_KEEP_S // SECONDS_PER_HOUR) + 1)}
                    | {_series_path(now)})
     for path in paths:
         rows = [(t, nm, v) for t, nm, v in _series_rows(path) if since <= t <= now]
@@ -5629,8 +6802,8 @@ def series_env_fill(now: float | None = None) -> int:
     also arrived live is not counted twice."""
     now = time.time() if now is None else now
     since, n = now - SERIES_RANGE_KEEP_S, 0
-    for k in range(int(SERIES_RANGE_KEEP_S // 3600) + 2):
-        path = _series_path(since + k * 3600.0)
+    for k in range(int(SERIES_RANGE_KEEP_S // SECONDS_PER_HOUR) + 2):
+        path = _series_path(since + k * SECONDS_PER_HOUR)
         if not path.exists():
             continue
         rows = [(t, nm, v) for t, nm, v in _series_rows(path) if t >= since]
@@ -5642,7 +6815,9 @@ def series_env_fill(now: float | None = None) -> int:
 
 
 _SERIES_HOUR_LOCK = threading.Lock()
+"""Guards _SERIES_HOUR_CACHE."""
 _SERIES_HOUR_CACHE: collections.OrderedDict = collections.OrderedDict()
+"""Parsed hour files by path, least recently used first."""
 
 
 def _series_hour(path: Path) -> dict:
@@ -5665,7 +6840,7 @@ def _series_hour(path: Path) -> dict:
         lst.sort()
     with _SERIES_HOUR_LOCK:
         _SERIES_HOUR_CACHE[path] = (key, d)
-        while len(_SERIES_HOUR_CACHE) > 6:
+        while len(_SERIES_HOUR_CACHE) > SERIES_HOUR_CACHE_MAX:
             _SERIES_HOUR_CACHE.popitem(last=False)
     return d
 
@@ -5697,14 +6872,14 @@ def _series_reduce(pts: list, t0: float, w: float) -> list:
     return out
 
 
-def series_range(names, t0: float, t1: float, buckets: int = 1000) -> dict:
+def series_range(names, t0: float, t1: float, buckets: int = SERIES_BUCKETS_DEFAULT) -> dict:
     """{name: [[t, v], ...]} between t0 and t1 (epoch s, at most the last
     SERIES_RANGE_KEEP_S), at most ~2 points per bucket: raw readings (memory,
     then disk) when a bucket is shorter than SERIES_ENV_S, else the envelope."""
     now = time.time()
     t1 = min(float(t1), now)
     t0 = max(float(t0), now - SERIES_RANGE_KEEP_S)
-    buckets = max(10, min(int(buckets), 5000))
+    buckets = max(SERIES_BUCKETS_MIN, min(int(buckets), SERIES_BUCKETS_MAX))
     out = {}
     w = (t1 - t0) / buckets if t1 > t0 else 0.0
     for n in names:
@@ -5727,8 +6902,8 @@ def series_range(names, t0: float, t1: float, buckets: int = 1000) -> dict:
                 mem = [p for p in d if t0 <= p[0] <= t1]
             pts = []
             if t0 < mem_from:
-                hours = sorted({_series_path(t0 + k * 3600.0)
-                                for k in range(int((min(t1, mem_from) - t0) // 3600) + 1)}
+                hours = sorted({_series_path(t0 + k * SECONDS_PER_HOUR)
+                                for k in range(int((min(t1, mem_from) - t0) // SECONDS_PER_HOUR) + 1)}
                                | {_series_path(min(t1, mem_from))})
                 for path in hours:
                     pts += [p for p in _series_hour(path).get(n, ())
@@ -5749,21 +6924,21 @@ def series_compact(now: float | None = None) -> list:
     done = []
     if not SERIES_DIR.is_dir():
         return done
-    cut = now - SERIES_RAW_KEEP_H * 3600.0
+    cut = now - SERIES_RAW_KEEP_H * SECONDS_PER_HOUR
     for path in sorted(SERIES_DIR.glob("raw_*.csv")):
         try:
             hour = datetime.datetime.strptime(path.stem[4:], "%Y-%m-%dT%H").timestamp()
         except ValueError:
             continue
-        if hour + 3600.0 > cut:
+        if hour + SECONDS_PER_HOUR > cut:
             continue
         agg: dict = {}
         for t, nm, v in _series_rows(path):
-            m = int(t // 60) * 60
+            m = int(t // S_PER_MIN) * S_PER_MIN
             a = agg.get((m, nm))
             agg[(m, nm)] = [1, v, v, v] if a is None else [a[0] + 1, min(a[1], v), max(a[2], v), a[3] + v]
         try:
-            out = SERIES_DIR / f"summary_{path.stem[4:14]}.csv"
+            out = SERIES_DIR / f"summary_{path.stem[SERIES_STEM_DATE]}.csv"
             new = not out.exists()
             with open(out, "a", encoding="ascii") as fh:
                 if new:
@@ -5795,7 +6970,8 @@ def _series_flush_loop() -> None:
     power_flush()
 
 
-_SERIES_LAST_LINK: dict = {}        # (name) -> marker of the reading last recorded
+_SERIES_LAST_LINK: dict = {}
+"""(name) -> marker of the reading last recorded"""
 
 
 def _num(v) -> bool:
@@ -5843,7 +7019,7 @@ def series_from_ads(r) -> None:
         series_add("fo_v", float(r["focus_v"]), t)
 
 
-def series_get(names, since: float = 0.0, max_points: int = 4000) -> dict:
+def series_get(names, since: float = 0.0, max_points: int = SERIES_MAX_POINTS_DEFAULT) -> dict:
     """{name: [[t, v], ...]} newer than `since`, each thinned to max_points by
     taking every k-th point (the first load of an hour of 10 Hz data)."""
     out = {}
@@ -5879,9 +7055,16 @@ def series_get(names, since: float = 0.0, max_points: int = 4000) -> dict:
 #                    mux,fid,power_state,current_mA,bus_mV,age_ms,source
 #   arcs.jsonl, backend.log, client.jsonl   the lines of those logs in the window
 INCIDENT_DIR = LOG_DIR / "incidents"
+"""Directory the incident captures are written under; nothing deletes them."""
 INCIDENT_PRE_S = 900.0
+"""An incident capture starts this long before the incident.
+source: design choice. unit: s."""
 INCIDENT_POST_S = 120.0
-INCIDENT_MAX_S = 1800.0            # a run of incidents is cut into captures this long
+"""An incident capture ends this long after the incident.
+source: design choice. unit: s."""
+INCIDENT_MAX_S = 1800.0
+"""A run of incidents is cut into captures this long.
+source: design choice. unit: s."""
 # Only the big ones (the user, 2026-11-02: "只记大事故") -- what needs a person:
 # a LATCHED HV-guard trip (stuck grid switch, Spellman over-current, vacuum;
 # not the arcs / system faults that recover by themselves), a stray-closed
@@ -5889,6 +7072,7 @@ INCIDENT_MAX_S = 1800.0            # a run of incidents is cut into captures thi
 # not walk back. Everything else is in the week of raw data anyway.
 INCIDENT_KINDS = frozenset({"hv_guard_tripped", "grid_stray_closed", "fallback_error",
                             "fallback_unreachable", "spellman_over_current", "vacuum_sleep"})
+"""Safety event kinds that open an incident capture (the big ones, user 2026-11-02)."""
 
 
 def incident_is_major(kind: str, event: dict | None) -> bool:
@@ -5901,17 +7085,33 @@ def incident_is_major(kind: str, event: dict | None) -> bool:
         return not ev.get("opened")
     return True
 POWER_RING_S = INCIDENT_PRE_S + INCIDENT_POST_S + 60.0
+"""Board readings are kept in memory this long for incident captures.
+source: INCIDENT_PRE_S + INCIDENT_POST_S + 60 s margin. unit: s."""
 _POWER_RING_LOCK = threading.Lock()
-_POWER_RING: collections.deque = collections.deque()   # (unix_t, cid, source, packed boards)
-_POWER_PENDING: list = []           # the same, not yet on disk (see power_flush)
+"""Guards the power ring."""
+_POWER_RING: collections.deque = collections.deque()
+"""(unix_t, cid, source, packed boards)"""
+_POWER_PENDING: list = []
+"""the same, not yet on disk (see power_flush)"""
 # One board = 10 bytes (15 min of 2 controllers at 4 Hz is ~5 MB, not ~60 MB of
 # tuples): channel, mux, power_state, current_mA, bus_mV, age_ms; an absent value
 # is its sentinel and comes back as None, never 0.
 _POWER_REC = struct.Struct("<BBbhHH")
-_PR_NONE_PS, _PR_NONE_MA, _PR_NONE_U16 = -128, -32768, 0xFFFF
+"""Packed record of one board reading: channel, mux, power_state, current_mA,
+bus_mV, age_ms. source: struct format of the power ring. unit: 9 bytes per board
+(struct.calcsize), not the 10 the comment above says."""
+_PR_NONE_PS = -128
+"""Power-state value that stands for 'no reading' in a packed record. unit: power state."""
+_PR_NONE_MA = -32768
+"""Current value that stands for 'no reading' in a packed record. unit: mA."""
+_PR_NONE_U16 = 0xFFFF
+"""u16 value that stands for 'no reading' in a packed record. unit: counts."""
 _INCIDENT_LOCK = threading.Lock()
-_INCIDENT_OPEN: dict = {}           # the capture still collecting: start, end, events
+"""Guards the open incident capture."""
+_INCIDENT_OPEN: dict = {}
+"""the capture still collecting: start, end, events"""
 _INCIDENT_WAKE = threading.Event()
+"""Wakes the incident writer."""
 
 
 def power_ring_add(cid: int, boards: dict, source, t: float | None = None) -> None:
@@ -5921,11 +7121,11 @@ def power_ring_add(cid: int, boards: dict, source, t: float | None = None) -> No
     def val(v, none, lo, hi):
         return none if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi else v
     packed = b"".join(
-        _POWER_REC.pack(int(k[0]) & 0xFF, int(k[1]) & 0xFF,
-                        val(b.get("power_state"), _PR_NONE_PS, -127, 127),
-                        val(b.get("current_mA"), _PR_NONE_MA, -32767, 32767),
-                        val(b.get("bus_mV"), _PR_NONE_U16, 0, 0xFFFE),
-                        val(b.get("age_ms"), _PR_NONE_U16, 0, 0xFFFE))
+        _POWER_REC.pack(int(k[0]) & BYTE_MASK, int(k[1]) & BYTE_MASK,
+                        val(b.get("power_state"), _PR_NONE_PS, _PR_NONE_PS + 1, -_PR_NONE_PS - 1),
+                        val(b.get("current_mA"), _PR_NONE_MA, _PR_NONE_MA + 1, -_PR_NONE_MA - 1),
+                        val(b.get("bus_mV"), _PR_NONE_U16, 0, _PR_NONE_U16 - 1),
+                        val(b.get("age_ms"), _PR_NONE_U16, 0, _PR_NONE_U16 - 1))
         for k, b in sorted(boards.items()) if b.get("present"))
     with _POWER_RING_LOCK:
         _POWER_RING.append((t, int(cid), source, packed))
@@ -5935,6 +7135,7 @@ def power_ring_add(cid: int, boards: dict, source, t: float | None = None) -> No
 
 
 POWER_CSV_HEADER = "unix_t,controller,channel,mux,fid,power_state,current_mA,bus_mV,age_ms,source\n"
+"""Header line of an hourly power CSV."""
 
 
 def _power_lines(readings):
@@ -5960,7 +7161,10 @@ def _power_lines(readings):
 # logs/power/, gzipped once the hour is over (~10x smaller), deleted after
 # POWER_KEEP_H. Incident captures keep their own copy for good.
 POWER_DIR = LOG_DIR / "power"
+"""Directory of the hourly power CSV files."""
 POWER_KEEP_H = float(os.environ.get("CT_POWER_KEEP_HOURS", str(7 * 24)))
+"""Hours of power files kept before they are deleted; CT_POWER_KEEP_HOURS overrides.
+source: user 2026-11-02 (a week of full-resolution data). unit: h."""
 
 
 def _power_path(t: float) -> Path:
@@ -5996,16 +7200,16 @@ def power_compact(now: float | None = None) -> dict:
         return done
     for path in sorted(POWER_DIR.glob("power_*.csv*")):
         try:
-            hour = datetime.datetime.strptime(path.name[6:19], "%Y-%m-%dT%H").timestamp()
+            hour = datetime.datetime.strptime(path.name[POWER_NAME_HOUR], "%Y-%m-%dT%H").timestamp()
         except ValueError:
             continue
         try:
-            if hour + 3600.0 < now - POWER_KEEP_H * 3600.0:
+            if hour + SECONDS_PER_HOUR < now - POWER_KEEP_H * SECONDS_PER_HOUR:
                 path.unlink()
                 done["deleted"].append(path.name)
-            elif path.suffix == ".csv" and hour + 3600.0 + 60.0 < now:
+            elif path.suffix == ".csv" and hour + SECONDS_PER_HOUR + S_PER_MIN < now:
                 gz = path.with_suffix(".csv.gz")
-                with open(path, "rb") as src, gzip.open(gz, "wb", compresslevel=6) as dst:
+                with open(path, "rb") as src, gzip.open(gz, "wb", compresslevel=GZIP_LEVEL) as dst:
                     shutil.copyfileobj(src, dst)
                 path.unlink()
                 done["gzipped"].append(gz.name)
@@ -6039,7 +7243,8 @@ def incident_note(kind: str, event: dict | None = None, t: float | None = None) 
     return True
 
 
-_INCIDENT_DONE: list = []           # captures whose window has passed, to write
+_INCIDENT_DONE: list = []
+"""captures whose window has passed, to write"""
 
 
 def _lines_in_window(paths, start: float, end: float, stamp):
@@ -6067,7 +7272,7 @@ def _lines_in_window(paths, start: float, end: float, stamp):
 
 def _stamp_backend(line: str):
     try:
-        return datetime.datetime.strptime(line[:19], "%Y-%m-%d %H:%M:%S").timestamp()
+        return datetime.datetime.strptime(line[:LOG_STAMP_CHARS], "%Y-%m-%d %H:%M:%S").timestamp()
     except ValueError:
         return None
 
@@ -6080,7 +7285,7 @@ def _stamp_json(key: str):
         if i < 0:
             return None
         try:
-            return datetime.datetime.fromisoformat(line[i + len(probe): i + len(probe) + 29].split('"')[0]).timestamp()
+            return datetime.datetime.fromisoformat(line[i + len(probe): i + len(probe) + ISO_STAMP_CHARS].split('"')[0]).timestamp()
         except ValueError:
             return None
     return stamp
@@ -6092,7 +7297,7 @@ def incident_write(cap: dict) -> Path | None:
     start, end = cap["start"], cap["end"]
     first = cap.get("first", start + INCIDENT_PRE_S)
     kinds = sorted({e["kind"] for e in cap["events"]})
-    name = datetime.datetime.fromtimestamp(first).strftime("%Y-%m-%dT%H%M%S") + "_" + "+".join(kinds)[:80]
+    name = datetime.datetime.fromtimestamp(first).strftime("%Y-%m-%dT%H%M%S") + "_" + "+".join(kinds)[:INCIDENT_KINDS_NAME_CHARS]
     out = INCIDENT_DIR / name
     try:
         out.mkdir(parents=True, exist_ok=True)
@@ -6154,7 +7359,7 @@ def incident_flush(now: float | None = None, force: bool = False) -> list:
 
 def _incident_loop() -> None:
     while not _STOPPING.is_set():
-        _INCIDENT_WAKE.wait(5.0)
+        _INCIDENT_WAKE.wait(INCIDENT_POLL_S)
         _INCIDENT_WAKE.clear()
         try:
             incident_flush()
@@ -6176,14 +7381,25 @@ INCIDENT_HOOK[0] = incident_note
 # be on 8770 -- the Spellman backend has it) the local one is tried first,
 # then control2 over the LAN.
 SPELLMAN_WS_URL = os.environ.get("CT_SPELLMAN_WS", "ws://control2:8770")
+"""WebSocket URL of the Spellman backend this one listens to (CT_SPELLMAN_WS overrides)."""
 SPELLMAN_WS_CANDIDATES = ([os.environ["CT_SPELLMAN_WS"]] if os.environ.get("CT_SPELLMAN_WS") else
                           (["ws://127.0.0.1:8770"] if os.environ.get("CT_GUI_PORT", "8770") != "8770" else [])
                           + ["ws://control2:8770"])
+"""WebSocket URLs tried in order to reach the Spellman backend."""
 SPELLMAN_RECONNECT_S = 5.0
-SPELLMAN_STALE_S = 10.0         # older than this = no reading
+"""Wait before a relay WebSocket reconnects.
+source: design choice. unit: s."""
+SPELLMAN_STALE_S = 10.0
+"""A Spellman or vacuum reading older than this counts as no reading.
+source: design choice (~5 gauge readings). unit: s."""
 VACUUM_LIMIT_DEFAULT_TORR = float(os.environ.get("CT_VACUUM_LIMIT_TORR", "2.5e-5"))
-VACUUM_LIMIT_RANGE = (1e-9, 1e-2)          # anything outside is a typo, refused
+"""Default vacuum limit; over it all heating goes to SLEEP. CT_VACUUM_LIMIT_TORR overrides.
+source: design choice (default of CT_VACUUM_LIMIT_TORR). unit: Torr."""
+VACUUM_LIMIT_RANGE = (1e-9, 1e-2)
+"""Accepted range of the vacuum limit; anything outside is a typo, refused.
+source: design choice. unit: Torr."""
 VACUUM_STATE_PATH = STATE_DIR / "vacuum.json"
+"""File of the saved vacuum limit."""
 
 
 def _vacuum_limit_load() -> float:
@@ -6198,6 +7414,7 @@ def _vacuum_limit_load() -> float:
 
 
 _VAC_CFG = {"limit": _vacuum_limit_load()}
+"""The vacuum limit now in force: {'limit': Torr}."""
 
 
 def vacuum_limit() -> float:
@@ -6225,20 +7442,29 @@ def vacuum_set_limit(value, who: str = "?") -> dict:
     log.warning("vacuum limit %.2e -> %.2e Torr (by %s)", old, v, who)
     return {"ok": True, "limit_torr": v, "was": old, "saved": saved}
 VACUUM_INTERLOCK = os.environ.get("CT_VACUUM_INTERLOCK", "1") != "0"
-VACUUM_TRIP_READINGS = 2        # consecutive fresh readings over the limit -> trip
+"""True when the vacuum interlock is active (CT_VACUUM_INTERLOCK=0 turns it off)."""
+VACUUM_TRIP_READINGS = 2
+"""consecutive fresh readings over the limit -> trip"""
 # No reading at all for this long trips the same way (the user, 2026-11-11:
 # a gauge that vanished must not leave HV and heating on; "丢数据就立刻保护"
 # unless debug mode is on). 10 s = the reading counts as missing at all
 # (SPELLMAN_STALE_S, ~5 gauge readings). Counted from the last reading, or
 # from start-up. Debug mode (or the old timed bypass) holds it.
 VACUUM_MISSING_TRIP_S = float(os.environ.get("CT_VACUUM_MISSING_TRIP_S", "10"))
+"""No vacuum reading for this long trips the interlock; CT_VACUUM_MISSING_TRIP_S overrides.
+source: user 2026-11-11 (a vanished gauge must not leave HV and heating on).
+unit: s."""
 _VAC_T0 = time.monotonic()
+"""Monotonic start time, the reference when no reading ever arrived. unit: s."""
 # DEBUG: while the gauge relay is down for work (2026-10-30, raspberrypi5 being
 # debugged), a person may let "no reading" pass for a while -- from the GUI or
 # POST /api/vacuum {"bypass_missing_s": s}, no restart. Never a reading OVER the
 # limit: only the missing one. Ends by itself; 0 ends it now. Not saved.
 VACUUM_BYPASS_MAX_S = 4 * 3600.0
+"""Longest a 'no reading' bypass may last.
+source: design choice (2026-10-30 gauge relay debugging). unit: s."""
 _VAC_BYPASS: dict = {"until": None, "by": None}
+"""The timed bypass of the 'no reading' trip: {'until', 'by'}."""
 
 
 def vacuum_bypass_left() -> float | None:
@@ -6254,11 +7480,11 @@ def vacuum_bypass_left() -> float | None:
     return left
 
 
-# Vacuum debug mode (the user, 2026-11-11: a checkbox in the GUI). On: a
-# MISSING reading is ignored -- no refusal, no trip. Off: no reading for
-# VACUUM_MISSING_TRIP_S trips at once, like over-pressure. A reading over the
-# limit trips either way. Saved: a restart keeps what a person chose.
 VACUUM_DEBUG_PATH = STATE_DIR / "vacuum_debug.json"
+"""Vacuum debug mode (the user, 2026-11-11: a checkbox in the GUI). On: a
+MISSING reading is ignored -- no refusal, no trip. Off: no reading for
+VACUUM_MISSING_TRIP_S trips at once, like over-pressure. A reading over the
+limit trips either way. Saved: a restart keeps what a person chose."""
 
 
 def _vacuum_debug_load() -> dict | None:
@@ -6270,6 +7496,7 @@ def _vacuum_debug_load() -> dict | None:
 
 
 _VAC_DEBUG = [_vacuum_debug_load()]
+"""[bool] vacuum debug mode: holds the 'no reading' trip."""
 
 
 def vacuum_set_debug(on, who: str) -> dict:
@@ -6307,6 +7534,7 @@ def vacuum_set_bypass(seconds, who: str) -> dict:
     return {"ok": True, "bypass_missing_s": vacuum_bypass_left(), "by": _VAC_BYPASS["by"]}
 
 _SPELL_LOCK = threading.Lock()
+"""Guards _SPELL."""
 _SPELL: dict = {"connected": False, "error": None, "last_msg": None,
                 "kv": None, "kv_at": None, "ma": None, "ma_at": None,
                 "status_bits": None, "status_at": None,
@@ -6324,9 +7552,12 @@ _SPELL: dict = {"connected": False, "error": None, "last_msg": None,
                 # port) is read too, should it ever come from there.
                 "gmc_cpm": None, "gmc_usvh": None, "gmc_delta_cpm": None, "gmc_at": None,
                 "gmc": None, "gmc_connected": False, "gmc_error": None}
-_SPELL_MA_HIST: list = []       # (monotonic, mA) of the last ~10 min, for the tail check
+"""Latest Spellman and vacuum readings and connection state."""
+_SPELL_MA_HIST: list = []
+"""(monotonic, mA) of the last ~10 min, for the tail check"""
 _VAC_OVER = {"n": 0, "last_at": None,   # consecutive NEW readings over the limit
              "slept": False}             # heating already put to SLEEP for this excursion
+"""Over-limit bookkeeping: consecutive new readings over the limit, whether SLEEP was sent."""
 
 
 def _spellman_number(v):
@@ -6357,7 +7588,7 @@ def _spellman_on_message(m: dict, now: float) -> None:
                 if v is not None:
                     _SPELL["ma"], _SPELL["ma_at"] = v, now
                     _SPELL_MA_HIST.append((now, v))
-                    del _SPELL_MA_HIST[:-500]
+                    del _SPELL_MA_HIST[:-SPELLMAN_MA_HISTORY_KEEP]
                     series_add("sp_ma", v)
             elif cmd == "GetStatus" and isinstance(data, list) and data:
                 _SPELL["status_bits"], _SPELL["status_at"] = list(data), now
@@ -6370,7 +7601,7 @@ def _spellman_on_message(m: dict, now: float) -> None:
             if isinstance(d.get("measured_mA"), (int, float)):
                 _SPELL["ma"], _SPELL["ma_at"] = float(d["measured_mA"]), now
                 _SPELL_MA_HIST.append((now, float(d["measured_mA"])))
-                del _SPELL_MA_HIST[:-500]
+                del _SPELL_MA_HIST[:-SPELLMAN_MA_HISTORY_KEEP]
                 series_add("sp_ma", float(d["measured_mA"]))
         elif t == "pressure_point" and isinstance(m.get("data"), dict):
             p = m["data"].get("pressure_torr")
@@ -6445,7 +7676,7 @@ def _spellman_loop() -> None:
         url = SPELLMAN_WS_CANDIDATES[k % len(SPELLMAN_WS_CANDIDATES)]
         k += 1
         try:
-            with ws_connect(url, open_timeout=5, close_timeout=1, max_size=None) as ws:
+            with ws_connect(url, open_timeout=WS_OPEN_TIMEOUT_S, close_timeout=1, max_size=None) as ws:
                 SPELLMAN_WS_URL = url            # what the snapshots report as the source
                 k = SPELLMAN_WS_CANDIDATES.index(url)   # stay on the one that answered
                 with _SPELL_LOCK:
@@ -6490,6 +7721,7 @@ def hv_supply_snapshot() -> dict:
 
 
 GMC_WS_URL = os.environ.get("CT_GMC_WS", "ws://raspberrypi5:8771")
+"""WebSocket URL of the GMC radiation counter relay (CT_GMC_WS overrides)."""
 
 
 def _gmc_on_message(m: dict, now: float) -> None:
@@ -6525,7 +7757,7 @@ def _gmc_loop() -> None:
         return
     while not _STOPPING.is_set():
         try:
-            with ws_connect(GMC_WS_URL, open_timeout=5, close_timeout=1, max_size=None) as ws:
+            with ws_connect(GMC_WS_URL, open_timeout=WS_OPEN_TIMEOUT_S, close_timeout=1, max_size=None) as ws:
                 with _SPELL_LOCK:
                     _SPELL["gmc_connected"], _SPELL["gmc_error"] = True, None
                 log.info("Geiger counter reader connected to %s (read-only)", GMC_WS_URL)
@@ -6550,16 +7782,16 @@ def _gmc_loop() -> None:
         _STOPPING.wait(SPELLMAN_RECONNECT_S)
 
 
-# ── Lesker vacuum gauge, READ-ONLY, straight from its own WebSocket ──────────
-# raspberrypi5:8769 broadcasts {"type": "pressure_update", "pressure_torr",
-# "is_range", "timestamp"} about once a second to every client, with nothing
-# sent to it (measured 2026-11-23). It is the gauge's source: spellman_backend
-# only relays it, so reading through that alone made the vacuum interlock
-# depend on a program it does not need -- 2026-11-23 spellman_backend stopped
-# (with the VS Code it ran in) and this backend had no vacuum while every page
-# reading the Pi still did. Never sends (no connect_port): the gauge's port is
-# the Pi backend's business.
 LESKER_WS_URL = os.environ.get("CT_LESKER_WS", "ws://raspberrypi5:8769")
+"""── Lesker vacuum gauge, READ-ONLY, straight from its own WebSocket ──────────
+raspberrypi5:8769 broadcasts {"type": "pressure_update", "pressure_torr",
+"is_range", "timestamp"} about once a second to every client, with nothing
+sent to it (measured 2026-11-23). It is the gauge's source: spellman_backend
+only relays it, so reading through that alone made the vacuum interlock
+depend on a program it does not need -- 2026-11-23 spellman_backend stopped
+(with the VS Code it ran in) and this backend had no vacuum while every page
+reading the Pi still did. Never sends (no connect_port): the gauge's port is
+the Pi backend's business."""
 
 
 def _lesker_on_message(m: dict, now: float) -> None:
@@ -6592,7 +7824,7 @@ def _lesker_loop() -> None:
         return
     while not _STOPPING.is_set():
         try:
-            with ws_connect(LESKER_WS_URL, open_timeout=5, close_timeout=1, max_size=None) as ws:
+            with ws_connect(LESKER_WS_URL, open_timeout=WS_OPEN_TIMEOUT_S, close_timeout=1, max_size=None) as ws:
                 with _SPELL_LOCK:
                     _SPELL["lesker_ws_connected"], _SPELL["lesker_ws_error"] = True, None
                 log.info("vacuum gauge reader connected to %s (read-only)", LESKER_WS_URL)
@@ -6712,12 +7944,12 @@ def _wait_not_hot(timeout_s: float = 3.0) -> list:
                          if is_hot(f, st))
         if not hot or time.monotonic() - t0 >= timeout_s:
             return hot
-        time.sleep(0.1)
+        time.sleep(POLL_PAUSE_S)
 
 
-# While the HV guard has the rails back on to measure (1-3 s), nothing may be
-# heated to ACTIVE/VOLTAGE (the user, 2026-10-27): the heat gates refuse.
 _HVG_CHECKING = [False]
+"""While the HV guard has the rails back on to measure (1-3 s), nothing may be
+heated to ACTIVE/VOLTAGE (the user, 2026-10-27): the heat gates refuse."""
 
 
 def heat_refusal(action: str) -> str | None:
@@ -6738,12 +7970,12 @@ def heat_refusal(action: str) -> str | None:
     return vacuum_heat_refusal(action) if _VAC_LATCH[0] else vacuum_refusal(action)
 
 
-# Over the limit latches the heating off until a PERSON clears it -- a vacuum
-# that recovers does not bring the heating back by itself (the user,
-# 2026-11-11: "气压需要手动恢复，不能自动恢复"). Saved, so a backend restart
-# does not clear it either. Cleared with the HV guard latch (POST /api/hv-guard
-# {"clear": true}), and only while a fresh reading is within the limit.
 VACUUM_LATCH_PATH = STATE_DIR / "vacuum_latch.json"
+"""Over the limit latches the heating off until a PERSON clears it -- a vacuum
+that recovers does not bring the heating back by itself (the user,
+2026-11-11: "气压需要手动恢复，不能自动恢复"). Saved, so a backend restart
+does not clear it either. Cleared with the HV guard latch (POST /api/hv-guard
+{"clear": true}), and only while a fresh reading is within the limit."""
 
 
 def _vacuum_latch_load():
@@ -6755,6 +7987,7 @@ def _vacuum_latch_load():
 
 
 _VAC_LATCH = [_vacuum_latch_load()]
+"""[latch] the saved vacuum-trip latch; None when clear."""
 
 
 def _vacuum_latch_save() -> None:
@@ -6896,7 +8129,7 @@ def _vacuum_tick(now: float) -> dict | None:
             return None
         if _VAC_OVER["slept"] and (_HV_GUARD["tripped"] or _VAC_LATCH[0]):
             return None
-        if now - _VAC_OVER.get("tried_at", -1e9) < 10.0:
+        if now - _VAC_OVER.get("tried_at", LONG_AGO_S) < VAC_OVER_RETRY_S:
             return None                     # a SLEEP not confirmed: retry every 10 s, not every tick
         _VAC_OVER["tried_at"] = now
     elif p <= vacuum_limit():
@@ -6939,8 +8172,17 @@ def _vacuum_tick(now: float) -> dict | None:
 # the emission (and the Spellman mA, when it reads) 1-5 s after the train is
 # compared with just before it.
 TAIL_WARN_MA = 0.5
-TAIL_FROM_S, TAIL_TO_S = 1.0, 5.0
+"""Slow turn-off warning: emission current 1-5 s after a train this much above
+the level just before it.
+source: design choice (FID 20 showed +2.43 mA; other filaments ~0). unit: mA."""
+TAIL_FROM_S = 1.0
+"""The tail window starts this long after the train.
+source: design choice. unit: s."""
+TAIL_TO_S = 5.0
+"""The tail window ends this long after the train.
+source: design choice. unit: s."""
 _TAIL: dict = {"armed": False}
+"""State of the slow turn-off check for the last sim train."""
 
 
 def _tail_on_train_start(now: float) -> None:
@@ -6948,9 +8190,9 @@ def _tail_on_train_start(now: float) -> None:
     with _SAFETY_LOCK:
         firing = sorted(int(f) for f, (st, _w) in LAST_POWER_STATE.items()
                         if is_hot(f, st))
-    pre = [m for t, m, _f in _HVG_HIST if now - t <= 10.0]
+    pre = [m for t, m, _f in _HVG_HIST if now - t <= HV_GUARD_PRE_WINDOW_S]
     with _SPELL_LOCK:
-        spre = [m for t, m in _SPELL_MA_HIST if now - 6.0 <= t <= now]
+        spre = [m for t, m in _SPELL_MA_HIST if now - SPELLMAN_PRE_WINDOW_S <= t <= now]
     _TAIL.clear()
     _TAIL.update(armed=bool(pre), start=now, base=min(pre) if pre else None,
                  spell_base=min(spre) if spre else None, filaments=firing, reads=[])
@@ -7009,12 +8251,24 @@ def _tail_judge(ended: float) -> dict | None:
 # it which slots carry a real Vg (vg_trusted + fitted slots) and pulls its
 # correction log into this log. Older firmware: not supported, said once.
 HV_GUARD_FW_CONFIG = 0x86
+"""Opcode HV_GUARD_CONFIG (get / set the firmware guard's period and Vg trust).
+source: RP2350b uart_protocol.md 17A.1h. unit: opcode."""
 HV_GUARD_FW_STATUS = 0x87
+"""Opcode HV_GUARD_STATUS (the firmware guard's counters and correction log).
+source: RP2350b uart_protocol.md 17A.1h. unit: opcode."""
 HV_GUARD_FW_PERIOD_US = 5000
+"""Period the backend sets for the firmware guard's 165 re-reads.
+source: RP2350b uart_protocol.md 17A.1h (default 5000). unit: us."""
 HV_GUARD_FW_POLL_S = 5.0
-HV_GUARD_FW_REPEAT_S = 60.0   # the same correction again: one line per minute, with a count
-_HVG_FW: dict = {}        # cid -> {"since": seq, "status": last summary, "unsupported": bool}
-_HVG_FW_SEEN: dict = {}   # (cid, ch, stray, still_on) -> {"t": monotonic, "n": suppressed}
+"""How often the backend pulls the firmware guard's log.
+source: design choice. unit: s."""
+HV_GUARD_FW_REPEAT_S = 60.0
+"""The same correction again is logged once per this long, with a count.
+source: design choice. unit: s."""
+_HVG_FW: dict = {}
+"""cid -> {"since": seq, "status": last summary, "unsupported": bool}"""
+_HVG_FW_SEEN: dict = {}
+"""(cid, ch, stray, still_on) -> {"t": monotonic, "n": suppressed}"""
 
 
 def _hv_guard_fw_want(cid: int) -> list[int]:
@@ -7024,9 +8278,9 @@ def _hv_guard_fw_want(cid: int) -> list[int]:
     in 2.7 h, log rotated every 23 min). The backend sweep keeps watching it
     and the trust comes back once the stuck mark clears."""
     if not vg_trusted(cid):
-        return [0] * 8
-    return [vg_mask(cid, ch) & ~sum(1 << p for p in range(8) if gate_stuck_at(cid, ch, p)) & 0xFF
-            for ch in range(8)]
+        return [0] * CHANNELS_PER_CONTROLLER
+    return [vg_mask(cid, ch) & ~sum(1 << p for p in range(POSITIONS_PER_CHANNEL) if gate_stuck_at(cid, ch, p)) & BYTE_MASK
+            for ch in range(CHANNELS_PER_CONTROLLER)]
 
 
 def _hv_guard_fw_config_one(cid: int, link) -> dict | None:
@@ -7038,7 +8292,7 @@ def _hv_guard_fw_config_one(cid: int, link) -> dict | None:
     raw = (resp.get("raw") if isinstance(resp, dict) else None) or []
     if not raw:
         return None                             # no reply: try again next time
-    if len(raw) < 11 or raw[0] != 0x00:
+    if len(raw) < HVG_CFG_LEN or raw[0] != 0x00:
         if not st.get("unsupported"):
             log.info("%s: RP2350 firmware has no HV guard (0x86 -> status %s) -- the backend "
                      "sweep only", link.name, raw[0])
@@ -7046,17 +8300,17 @@ def _hv_guard_fw_config_one(cid: int, link) -> dict | None:
         return None
     if st.pop("unsupported", None):
         st["since"] = 0                         # new firmware: its log starts at 1
-    have = {"period_us": raw[1] | (raw[2] << 8), "vg_trust": list(raw[3:11])}
+    have = {"period_us": raw[1] | (raw[2] << BITS_PER_BYTE), "vg_trust": list(raw[HVG_CFG_TRUST_OFF:HVG_CFG_LEN])}
     want = {"period_us": HV_GUARD_FW_PERIOD_US, "vg_trust": _hv_guard_fw_want(cid)}
     if have != want:
-        payload = bytes([want["period_us"] & 0xFF, want["period_us"] >> 8]) + bytes(want["vg_trust"])
+        payload = bytes([want["period_us"] & BYTE_MASK, want["period_us"] >> BITS_PER_BYTE]) + bytes(want["vg_trust"])
         r = link.request(HV_GUARD_FW_CONFIG, payload, flags=0, timeout=2.0)
         rr = (r.get("raw") if isinstance(r, dict) else None) or []
-        ok = len(rr) >= 11 and rr[0] == 0 and list(rr[3:11]) == want["vg_trust"]
+        ok = len(rr) >= HVG_CFG_LEN and rr[0] == 0 and list(rr[HVG_CFG_TRUST_OFF:HVG_CFG_LEN]) == want["vg_trust"]
         log.warning("%s: firmware HV guard was %s -- set to period %d us, Vg trusted %s -> %s",
                     link.name, have, want["period_us"],
                     [f"CH{c + 1}:{m:#04x}" for c, m in enumerate(want["vg_trust"]) if m] or "nowhere",
-                    "ok" if ok else f"reply {rr[:12]}")
+                    "ok" if ok else f"reply {rr[:REPLY_BYTES_SHOWN]}")
         have = want if ok else have
     st["config"] = have
     return have
@@ -7071,40 +8325,40 @@ def _hv_guard_fw_poll_one(cid: int, link) -> None:
         since = int(st.get("since", 0))
         resp = link.request(HV_GUARD_FW_STATUS, since.to_bytes(4, "little"), flags=0, timeout=2.0)
         raw = bytes((resp.get("raw") if isinstance(resp, dict) else None) or [])
-        if len(raw) < 50 or raw[0] != 0x00:
+        if len(raw) < HVG_ST_MIN_LEN or raw[0] != 0x00:
             return
         u32 = lambda o: int.from_bytes(raw[o:o + 4], "little")
         u16 = lambda o: int.from_bytes(raw[o:o + 2], "little")
-        seq = u32(5)
+        seq = u32(HVG_ST_SEQ_OFF)
         if seq < since:                         # the RP2350 was reset: its log restarted
             st["since"] = 0
             continue
-        st["status"] = {"scans": u32(1), "seq": seq, "read_glitches": u32(9),
-                        "max_gap_us": u32(13),
-                        "corrections": [u16(17 + 2 * c) for c in range(8)],
-                        "vg_write_mismatch": [u16(33 + 2 * c) for c in range(8)]}
-        if seq - since > 32:                    # more than one poll can fetch: skip to the newest
+        st["status"] = {"scans": u32(1), "seq": seq, "read_glitches": u32(HVG_ST_GLITCHES_OFF),
+                        "max_gap_us": u32(HVG_ST_MAX_GAP_OFF),
+                        "corrections": [u16(HVG_ST_CORRECTIONS_OFF + 2 * c) for c in range(CHANNELS_PER_CONTROLLER)],
+                        "vg_write_mismatch": [u16(HVG_ST_VG_MISMATCH_OFF + 2 * c) for c in range(CHANNELS_PER_CONTROLLER)]}
+        if seq - since > HVG_MAX_BACKLOG:                    # more than one poll can fetch: skip to the newest
             log.warning("Power %d: firmware guard made %d corrections since the last poll -- only "
                         "the newest are read", cid, seq - since)
-            st["since"] = seq - 8
+            st["since"] = seq - HVG_PAGE_EVENTS
             continue
-        n, off = raw[49], 50
+        n, off = raw[HVG_ST_N_OFF], HVG_ST_EVENTS_OFF
         for _i in range(n):
-            if off + 28 > len(raw):
+            if off + HVG_EV_LEN > len(raw):
                 break
-            e = raw[off:off + 28]
-            off += 28
-            ev = {"seq": int.from_bytes(e[0:4], "little"), "t_ms": int.from_bytes(e[4:8], "little"),
-                  "channel": e[8], "desired": e[9], "read_back": e[10], "vg": e[11], "stray": e[12],
-                  "after": e[13], "last_read_ch": e[14],
-                  "since_write_us": int.from_bytes(e[16:20], "little"),
-                  "since_latch_us": int.from_bytes(e[20:24], "little"),
-                  "since_read_us": int.from_bytes(e[24:28], "little")}
+            e = raw[off:off + HVG_EV_LEN]
+            off += HVG_EV_LEN
+            ev = {"seq": int.from_bytes(e[0:4], "little"), "t_ms": int.from_bytes(e[HVG_EV_T_MS_OFF:HVG_EV_CHANNEL_OFF], "little"),
+                  "channel": e[HVG_EV_CHANNEL_OFF], "desired": e[HVG_EV_DESIRED_OFF], "read_back": e[HVG_EV_READ_BACK_OFF], "vg": e[HVG_EV_VG_OFF], "stray": e[HVG_EV_STRAY_OFF],
+                  "after": e[HVG_EV_AFTER_OFF], "last_read_ch": e[HVG_EV_LAST_READ_CH_OFF],
+                  "since_write_us": int.from_bytes(e[HVG_EV_SINCE_WRITE_OFF:HVG_EV_SINCE_LATCH_OFF], "little"),
+                  "since_latch_us": int.from_bytes(e[HVG_EV_SINCE_LATCH_OFF:HVG_EV_SINCE_READ_OFF], "little"),
+                  "since_read_us": int.from_bytes(e[HVG_EV_SINCE_READ_OFF:HVG_EV_LEN], "little")}
             st["since"] = max(int(st.get("since", 0)), ev["seq"])
             ch = ev["channel"]
             sw = {ch: ev["stray"]}
-            fids = [MAPPING.filament_for_board(cid - 1, ch, p) for p in range(8) if ev["stray"] & (1 << p)]
-            ms = lambda us: "never" if us > 4_000_000_000 else f"{us / 1000:.1f} ms"
+            fids = [MAPPING.filament_for_board(cid - 1, ch, p) for p in range(POSITIONS_PER_CHANNEL) if ev["stray"] & (1 << p)]
+            ms = lambda us: "never" if us > U32_NEVER_US else f"{us / US_PER_MS:.1f} ms"
             key = (cid, ch, ev["stray"], bool(ev["after"]))
             seen = _HVG_FW_SEEN.get(key)
             now = time.monotonic()
@@ -7120,10 +8374,10 @@ def _hv_guard_fw_poll_one(cid: int, link) -> None:
                         f"STILL ON {_masks_text({ch: ev['after']})}", ev["read_back"], ev["vg"],
                         ev["desired"], fids, ms(ev["since_write_us"]), ms(ev["since_latch_us"]),
                         ms(ev["since_read_us"]),
-                        ev["last_read_ch"] + 1 if ev["last_read_ch"] < 8 else "?")
+                        ev["last_read_ch"] + 1 if ev["last_read_ch"] < CHANNELS_PER_CONTROLLER else "?")
             _safety_record("grid_guard_corrected", {"controller": cid, "switches": _masks_text(sw),
                                                     "filaments": fids, **ev})
-        if n < 8 or st["since"] >= seq:
+        if n < HVG_PAGE_EVENTS or st["since"] >= seq:
             return
 
 
@@ -7163,10 +8417,10 @@ def hv_write_off_masks(command: str, body: dict) -> dict[int, int] | None:
     if command == "HV_SET_BIT":
         return {int(body["channel"]): 1 << int(body["bit"])}
     if command == "HV_SET_CHANNEL_BYTE":
-        return {int(body["channel"]): 0xFF}
+        return {int(body["channel"]): BYTE_MASK}
     if command == "HV_SET_MULTI_CHANNEL":
-        chmask = int(body.get("channel_mask", 0)) & 0xFF
-        return {c: 0xFF for c in range(8) if chmask & (1 << c)}
+        chmask = int(body.get("channel_mask", 0)) & BYTE_MASK
+        return {c: BYTE_MASK for c in range(CHANNELS_PER_CONTROLLER) if chmask & (1 << c)}
     return None
 
 
@@ -7181,16 +8435,16 @@ def _note_raw_grid(controller: int, command: str, body: dict) -> None:
         bits = {(int(body["channel"]), int(body["bit"])): bool(body.get("value"))}
     else:
         if command == "HV_SET_CHANNEL_BYTE":
-            bytes_by_ch = {int(body["channel"]): int(body["value"]) & 0xFF}
+            bytes_by_ch = {int(body["channel"]): int(body["value"]) & BYTE_MASK}
         else:
-            chmask = int(body.get("channel_mask", 0)) & 0xFF
-            values = list(body.get("values") or [0] * 8)
-            bytes_by_ch = {c: int(values[c]) & 0xFF for c in range(8) if chmask & (1 << c)}
-        bits = {(c, b): bool(v & (1 << b)) for c, v in bytes_by_ch.items() for b in range(8)}
+            chmask = int(body.get("channel_mask", 0)) & BYTE_MASK
+            values = list(body.get("values") or [0] * CHANNELS_PER_CONTROLLER)
+            bytes_by_ch = {c: int(values[c]) & BYTE_MASK for c in range(CHANNELS_PER_CONTROLLER) if chmask & (1 << c)}
+        bits = {(c, b): bool(v & (1 << b)) for c, v in bytes_by_ch.items() for b in range(POSITIONS_PER_CHANNEL)}
     closed, opened = [], []
     for (ch, pos), on in bits.items():
         fid = MAPPING.filament_for_board(controller - 1, ch, pos)   # mapping is 0-based
-        key = int(fid) if fid is not None else -(1 + controller * 64 + ch * 8 + pos)
+        key = int(fid) if fid is not None else -(1 + controller * POWER_SLOTS + ch * POSITIONS_PER_CHANNEL + pos)
         (closed if on else opened).append(key)
     if opened:
         note_grid_commanded(False, opened)
@@ -7201,13 +8455,13 @@ def _note_raw_grid(controller: int, command: str, body: dict) -> None:
 def _note_forced_open(controller: int, masks: dict[int, int] | None) -> None:
     """force_grid_off confirmed these open (None = every switch on the
     controller): drop them from the watchdog's closed set."""
-    masks = masks or {c: 0xFF for c in range(8)}
+    masks = masks or {c: BYTE_MASK for c in range(CHANNELS_PER_CONTROLLER)}
     keys = []
     for ch, m in masks.items():
-        for pos in range(8):
+        for pos in range(POSITIONS_PER_CHANNEL):
             if m & (1 << pos):
                 fid = MAPPING.filament_for_board(controller - 1, ch, pos)   # mapping is 0-based
-                keys.append(int(fid) if fid is not None else -(1 + controller * 64 + ch * 8 + pos))
+                keys.append(int(fid) if fid is not None else -(1 + controller * POWER_SLOTS + ch * POSITIONS_PER_CHANNEL + pos))
     note_grid_commanded(False, keys)
 
 
@@ -7301,13 +8555,13 @@ def hv_grid_set(link: "ControllerLink", controller: int, filaments,
     ft, flags, payload = build_payload("HV_GET_ALL_BYTES", {})
     cur = link.client.send_request(ft, payload, flags=flags, timeout=2.0)
     cur_raw = cur.get("raw") if isinstance(cur, dict) else None
-    desired = list(cur_raw[1:9]) if (cur_raw and len(cur_raw) >= 9) else [0] * 8
+    desired = list(cur_raw[1:1 + CHANNELS_PER_CONTROLLER]) if (cur_raw and len(cur_raw) >= 1 + CHANNELS_PER_CONTROLLER) else [0] * CHANNELS_PER_CONTROLLER
     values = list(desired)
     chmask = 0
     for ch, positions in by_ch.items():
         byte = desired[ch]
         for pos in positions:
-            byte = (byte | (1 << pos)) if on else (byte & ~(1 << pos) & 0xFF)
+            byte = (byte | (1 << pos)) if on else (byte & ~(1 << pos) & BYTE_MASK)
         values[ch] = byte
         chmask |= (1 << ch)
     ft, flags, payload = build_payload("HV_SET_MULTI_CHANNEL", {
@@ -7319,7 +8573,7 @@ def hv_grid_set(link: "ControllerLink", controller: int, filaments,
         # Unknown outcome: the frame may still land (an ON closing switches
         # later) or never land (an OFF leaving them closed). Either way every
         # switch on the touched channels is forced OPEN and confirmed.
-        forced = force_grid_off(link, controller, {ch: 0xFF for ch in by_ch},
+        forced = force_grid_off(link, controller, {ch: BYTE_MASK for ch in by_ch},
                                 reason=f"hv-grid {'on' if on else 'off'} {touched}: {exc}")
         return {"controller": controller, "ok": False, "applied": [], "failed": touched,
                 "touched": touched, "not_this_controller": not_this_controller,
@@ -7337,7 +8591,7 @@ def hv_grid_set(link: "ControllerLink", controller: int, filaments,
     # offers and is stronger than any status byte -- especially with force=True,
     # which bypasses the firmware's own verify step entirely.
     applied_mask = raw[1] if raw and len(raw) >= 2 else 0
-    feedback = list(raw[12:20]) if raw and len(raw) >= 20 else None
+    feedback = list(raw[HV_SET_FEEDBACK_OFF:HV_SET_REPLY_LEN]) if raw and len(raw) >= HV_SET_REPLY_LEN else None
     applied, failed, suspect = [], [], []
     for f in touched:
         _, ch, pos, _ = filament_to_board(f)
@@ -7386,10 +8640,10 @@ def hv_grid_set(link: "ControllerLink", controller: int, filaments,
             pio_busy = True          # can't establish it's safe -> assume it isn't
         if not pio_busy:
             try:
-                again = link.request(HV_REFRESH_FEEDBACK, bytes([0xFF]), flags=0, timeout=2.0)
+                again = link.request(HV_REFRESH_FEEDBACK, bytes([BYTE_MASK]), flags=0, timeout=2.0)
                 araw = again.get("raw") if isinstance(again, dict) else None
-                if araw and len(araw) >= 9 and araw[0] == 0x00:
-                    fb2 = list(araw[1:9])
+                if araw and len(araw) >= 1 + CHANNELS_PER_CONTROLLER and araw[0] == 0x00:
+                    fb2 = list(araw[1:1 + CHANNELS_PER_CONTROLLER])
             except Exception:
                 fb2 = None
         for f in suspect:
@@ -7566,19 +8820,19 @@ class CtHandler(BaseHTTPRequestHandler):
                     continue
                 try:
                     ft, flags, payload = build_payload(
-                        "CH_GET_TPS_STATUS", {"board_mask": [0xFF] * 8})
+                        "CH_GET_TPS_STATUS", {"board_mask": list(ALL_BOARDS_MASK)})
                     resp = link.client.send_request(ft, payload, flags=flags, timeout=2.0)
                     raw = resp.get("raw") if isinstance(resp, dict) else None
-                    if not raw or len(raw) < 57:
+                    if not raw or len(raw) < TPS_ST_STRUGGLING_END:
                         # Short reply = older firmware without the mask. Absent,
                         # not "nothing is struggling": reporting an empty list
                         # would read as a clean bench.
                         out["struggling"][str(cid)] = None
                         continue
-                    mask = raw[49:57]
+                    mask = raw[TPS_ST_STRUGGLING_OFF:TPS_ST_STRUGGLING_END]
                     fids = []
-                    for ch in range(8):
-                        for pos in range(8):
+                    for ch in range(CHANNELS_PER_CONTROLLER):
+                        for pos in range(POSITIONS_PER_CHANNEL):
                             if mask[ch] & (1 << pos):
                                 f = MAPPING.filament_for_board(cid - 1, ch, pos)
                                 if f is not None:
@@ -7656,13 +8910,13 @@ class CtHandler(BaseHTTPRequestHandler):
             names = [n for n in (q.get("names") or ",".join(SERIES_NAMES)).split(",") if n]
             try:
                 since = float(q.get("since") or 0)
-                maxp = max(10, min(int(q.get("max_points") or 4000), 50_000))
+                maxp = max(SERIES_POINTS_MIN, min(int(q.get("max_points") or SERIES_MAX_POINTS_DEFAULT), SERIES_POINTS_MAX))
             except ValueError:
                 return self._json({"ok": False, "error": "since must be a number (epoch s), max_points an integer"})
             if q.get("from") is not None:
                 try:
                     t0, t1 = float(q["from"]), float(q.get("to") or time.time())
-                    nb = int(q.get("buckets") or 1000)
+                    nb = int(q.get("buckets") or SERIES_BUCKETS_DEFAULT)
                 except ValueError:
                     return self._json({"ok": False, "error": "from/to must be epoch s, buckets an integer"})
                 return self._json(series_range(names, t0, t1, nb))
@@ -7751,7 +9005,7 @@ class CtHandler(BaseHTTPRequestHandler):
                 if st:
                     run_state[str(cid)] = st
                     fi = st.get("filamentIndex")
-                    if running and fi is not None and fi != 0xFF and fi < FILAMENT_COUNT:
+                    if running and fi is not None and fi != NO_FILAMENT and fi < FILAMENT_COUNT:
                         firing.append(fi)   # firmware filamentIndex IS the global filament
                 if want_live and not snap.get("run_owns"):
                     # Scripts asking for a live INA voltage (read_filament_voltage).
@@ -7768,7 +9022,7 @@ class CtHandler(BaseHTTPRequestHandler):
                     if last and time.monotonic() - last[0] <= LAST_PUSH_SERVE_S:
                         for fil, r in last[1].items():
                             rows[fil] = {**r, "cached": True, "from_last_push": True,
-                                         "age_ms": int((time.monotonic() - last[0]) * 1000)}
+                                         "age_ms": int((time.monotonic() - last[0]) * MS_PER_S)}
                     continue      # no reading is no row -- never a row of zeros
                 _annotate_board_rows(cid, board_rows)
                 for b in board_rows:
@@ -7865,11 +9119,11 @@ class CtHandler(BaseHTTPRequestHandler):
                     # reads absent. Reporting that as "0 present" states a fact
                     # the scan never established.
                     iso_errors[str(cid)] = str(exc)
-                time.sleep(0.4)
+                time.sleep(PRESENCE_SCAN_PAUSE_S)
                 # presence (CH_GET_PRESENT) still flakes on a slow link → union a
                 # few reads; stop early once two passes agree on a non-empty set.
                 pres, prev = set(), None
-                for _ in range(5):
+                for _ in range(PRESENCE_SCAN_PASSES):
                     try:
                         now = {(b["channel"], b["mux_port"]) for b in board_snapshot(link, cid - 1) if b.get("present")}
                     except Exception:
@@ -7878,7 +9132,7 @@ class CtHandler(BaseHTTPRequestHandler):
                     if pres and now == prev:
                         break
                     prev = now
-                for fil in range(96):
+                for fil in range(FILAMENT_COUNT):
                     c, ch, pos, *_ = filament_to_board(fil)
                     if c == cid - 1 and (ch, pos) in pres:
                         present.append(fil)
@@ -7914,9 +9168,9 @@ class CtHandler(BaseHTTPRequestHandler):
             else:
                 def _fetch_hv_snapshot(link=link):
                     try:
-                        dec = link.request(0x13, b"", flags=0, timeout=2.0).get("decoded") or {}
-                        return {"ok": True, "desired": dec.get("desired", [0] * 8),
-                                "feedback": dec.get("feedback", [0] * 8)}
+                        dec = link.request(HV_GET_ALL_BYTES, b"", flags=0, timeout=2.0).get("decoded") or {}
+                        return {"ok": True, "desired": dec.get("desired", [0] * CHANNELS_PER_CONTROLLER),
+                                "feedback": dec.get("feedback", [0] * CHANNELS_PER_CONTROLLER)}
                     except Exception as exc:
                         return {"ok": False, "error": str(exc)}
                 self._json(shared_read(("hv-snapshot", id(link)), SHARED_TTL_HV_SNAPSHOT_S,
@@ -7937,11 +9191,11 @@ class CtHandler(BaseHTTPRequestHandler):
                     self._json({"ok": False, "error": r.get("error", "burst failed")})
                 else:
                     raw = r["bytes"]
-                    samples = [raw[i] | (raw[i + 1] << 8) for i in range(0, len(raw) - 1, 2)]
+                    samples = [raw[i] | (raw[i + 1] << BITS_PER_BYTE) for i in range(0, len(raw) - 1, 2)]
                     hdr = r.get("headers", {})
                     self._json({"ok": True, "samples": samples,
                                 "rate_hz": int(hdr.get("X-ADC-Rate-Hz", hdr.get("x-adc-rate-hz", 0)) or 0),
-                                "bits": int(hdr.get("X-ADC-Bits", hdr.get("x-adc-bits", 12)) or 12)})
+                                "bits": int(hdr.get("X-ADC-Bits", hdr.get("x-adc-bits", ADC_BITS_DEFAULT)) or ADC_BITS_DEFAULT)})
         elif path == "/api/adc/spi-shot":
             # Emission-current waveform: fire a bounded STM32 ADC shot over SPI
             # into PSRAM, download it, unpack (12-bit packed), return samples.
@@ -7955,7 +9209,7 @@ class CtHandler(BaseHTTPRequestHandler):
                 q = self._query()
                 n = max(1, int(q.get("n", "2048")))
                 rate = max(1, int(q.get("rate", "1000000")))
-                budget = max(5.0, n / rate + 4.0)   # capture (n/fs) + download margin
+                budget = max(SPI_SHOT_BUDGET_MIN_S, n / rate + 4.0)   # capture (n/fs) + download margin
                 arm = adc_spi_shot_arm(host, n, rate, timeout=budget)
                 if not arm.get("ok"):
                     self._json({"ok": False, "error": arm.get("error", "shot arm failed")})
@@ -7967,7 +9221,7 @@ class CtHandler(BaseHTTPRequestHandler):
                         raw = data["bytes"]
                         hdr = {k.lower(): v for k, v in data.get("headers", {}).items()}
                         nhdr = int(hdr.get("x-spi-shot-samples", arm.get("n_samples", n)) or n)
-                        bits = int(hdr.get("x-spi-shot-bits", 12) or 12)
+                        bits = int(hdr.get("x-spi-shot-bits", ADC_BITS_DEFAULT) or ADC_BITS_DEFAULT)
                         samples = _unpack_spi_shot(raw, nhdr, bits)
                         self._json({"ok": True, "samples": samples, "rate_hz": rate,
                                     "n": len(samples), "capture_us": arm.get("capture_us", 0)})
@@ -7986,7 +9240,7 @@ class CtHandler(BaseHTTPRequestHandler):
                 else:
                     raw = r["bytes"]
                     hdr = {k.lower(): v for k, v in r.get("headers", {}).items()}
-                    samples = [raw[i] | (raw[i + 1] << 8) for i in range(0, len(raw) - 1, 2)]
+                    samples = [raw[i] | (raw[i + 1] << BITS_PER_BYTE) for i in range(0, len(raw) - 1, 2)]
                     self._json({"ok": True, "samples": samples,
                                 "rate_hz": int(hdr.get("x-ring-rate-hz", 0) or 0),
                                 "n": len(samples),
@@ -8175,7 +9429,7 @@ class CtHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 return self._json({"ok": False, "error": str(exc)})
             raw = resp.get("raw") if isinstance(resp, dict) else None
-            if not raw or len(raw) < 5:
+            if not raw or len(raw) < POWER_STATE_REPLY_LEN:
                 return self._json({"ok": False, "error": "bad response"})
             ok = raw[0] == 0
             self._json({"ok": ok, "filament": filament, "controller": cid,
@@ -8200,18 +9454,18 @@ class CtHandler(BaseHTTPRequestHandler):
             link = CONTROLLERS.get(cid)
             if not link or not link.client.connected:
                 return self._json({"ok": False, "error": f"controller {cid} not connected"})
-            payload = bytes([ch & 0xFF, pos & 0xFF, _TPS_IOUT_LIMIT_REG, 1])
+            payload = bytes([ch & BYTE_MASK, pos & BYTE_MASK, _TPS_IOUT_LIMIT_REG, 1])
             try:
-                resp = link.client.send_request(0x29, payload, flags=0, timeout=2.0)
+                resp = link.client.send_request(CH_READ_TPS_REGISTER, payload, flags=0, timeout=2.0)
             except Exception as exc:
                 return self._json({"ok": False, "error": str(exc)})
             raw = resp.get("raw") if isinstance(resp, dict) else None
-            if not raw or len(raw) < 6 or raw[0] != 0x00:
+            if not raw or len(raw) < TPS_REG_REPLY_LEN or raw[0] != 0x00:
                 return self._json({"ok": False, "error": "bad response",
                                    "filament": filament, "controller": cid})
-            regval = raw[5] & 0xFF   # width_bytes=1 -> value's low byte is the register
-            enabled = bool(regval & 0x80)
-            code = regval & 0x7F
+            regval = raw[TPS_REG_VALUE_OFF] & BYTE_MASK   # width_bytes=1 -> value's low byte is the register
+            enabled = bool(regval & TPS_IOUT_LIMIT_ENABLE)
+            code = regval & TPS_IOUT_LIMIT_CODE_MASK
             threshold_ma = round(code * _OCP_MA_PER_CODE) if enabled else 0
             self._json({"ok": True, "filament": filament, "controller": cid,
                         "channel": ch, "mux_port": pos,
@@ -8223,11 +9477,11 @@ class CtHandler(BaseHTTPRequestHandler):
             if not link or not link.client.connected:
                 return self._json({"ok": False, "error": f"controller {cid} not connected"})
             try:
-                resp = link.client.send_request(0x37, b"", flags=0, timeout=2.0)
+                resp = link.client.send_request(CH_STARTUP_OCP, b"", flags=0, timeout=2.0)
             except Exception as exc:
                 return self._json({"ok": False, "error": str(exc)})
             raw = resp.get("raw") if isinstance(resp, dict) else None
-            ok = bool(raw) and raw[0] == 0 and len(raw) >= 5
+            ok = bool(raw) and raw[0] == 0 and len(raw) >= STARTUP_OCP_REPLY_LEN
             self._json({"ok": ok, "controller": cid,
                         "startup_ma": _le(raw, 1, 2) if ok else None,
                         "steady_ma": _le(raw, 3, 2) if ok else None})
@@ -8339,7 +9593,7 @@ class CtHandler(BaseHTTPRequestHandler):
                         continue
                     # RP2350 heartbeat age — a periodic message from the RP2350; if it
                     # stops the RP2350 is dead/hung even though the ESP32 TCP link is up.
-                    rp_age = None if c.rp_last == 0 else (time.time() - c.rp_last) * 1000.0
+                    rp_age = None if c.rp_last == 0 else (time.time() - c.rp_last) * MS_PER_S
                     try:
                         st = shv_status_retry(c)
                         out[str(k)] = {"connected": True, "status": st, "rp_age_ms": rp_age}
@@ -8385,9 +9639,9 @@ class CtHandler(BaseHTTPRequestHandler):
                 audit_post(self.path.split("?", 1)[0], self._audit_client,
                            self._audit_body, self._audit_resp, self._audit_note)
 
-    # Paths whose bodies carry no filament numbers, or that must always get
-    # through: the order itself, the lease, keepalives, remote-session plumbing.
     _ORDER_CHECK_EXEMPT = ("/api/filament-order", "/api/lock", "/api/safety")
+    """Paths whose bodies carry no filament numbers, or that must always get
+    through: the order itself, the lease, keepalives, remote-session plumbing."""
 
     def _order_stale(self, path: str, body: dict) -> dict | None:
         """The refusal for a POST made under an older filament order, else None.
@@ -8423,7 +9677,7 @@ class CtHandler(BaseHTTPRequestHandler):
         client = self._client(body)
         self._audit_client = client
         sess = self.headers.get("X-CT-Session")
-        set_request_owner(f"{client}#{str(sess)[:12]}" if sess else client)
+        set_request_owner(f"{client}#{str(sess)[:SESSION_ID_CHARS]}" if sess else client)
         _note_client(client, self.client_address[0], path)
         held = self._lease_guard(path, body, client)
         if held is not None:
@@ -8644,7 +9898,7 @@ class CtHandler(BaseHTTPRequestHandler):
                             continue
                         try:
                             a = _status_ok(link.request(SHV_SET_ACTIVE_LIST, MAPPING.active_list(cid - 1), flags=0))
-                            m = _status_ok(link.request(CH_SET_I2C_ENABLE_MASK, bytes([MAPPING.channel_mask(cid - 1) & 0xFF]), flags=0))
+                            m = _status_ok(link.request(CH_SET_I2C_ENABLE_MASK, bytes([MAPPING.channel_mask(cid - 1) & BYTE_MASK]), flags=0))
                             uploaded[str(cid)] = {"ok": a and m}
                         except Exception as exc:
                             uploaded[str(cid)] = {"ok": False, "error": str(exc)}
@@ -8707,7 +9961,7 @@ class CtHandler(BaseHTTPRequestHandler):
                 bad = check_heating_plan(plan.get("heating"))
                 if bad:
                     return self._json({"ok": False, "error":
-                                       "heating plan refused: " + "; ".join(bad[:8]),
+                                       "heating plan refused: " + "; ".join(bad[:MSG_FAILED_SHOWN]),
                                        "problems": bad}, HTTPStatus.OK)
                 channels = body.get("channels") or DEFAULT_CHANNELS
                 # Download to each connected controller SEQUENTIALLY. Parallel transfers
@@ -8764,9 +10018,9 @@ class CtHandler(BaseHTTPRequestHandler):
                         link.hold_monitor()
                         ti = link.request(SHV_GET_TABLE_INFO, b"", flags=0).get("raw") or []
                         hi = link.request(SHV_HEAT_GET_INFO, b"", flags=0).get("raw") or []
-                        emit = _le(ti, 1, 2) if ti and ti[0] == 0 and len(ti) >= 7 else None
-                        crc = _le(ti, 3, 4) if ti and ti[0] == 0 and len(ti) >= 7 else None
-                        heat = _le(hi, 1, 2) if hi and hi[0] == 0 and len(hi) >= 5 else None
+                        emit = _le(ti, 1, 2) if ti and ti[0] == 0 and len(ti) >= SHV_TABLE_INFO_LEN else None
+                        crc = _le(ti, 3, 4) if ti and ti[0] == 0 and len(ti) >= SHV_TABLE_INFO_LEN else None
+                        heat = _le(hi, 1, 2) if hi and hi[0] == 0 and len(hi) >= SHV_HEAT_INFO_LEN else None
                         heat_expected = sum(1 for h in (plan.get("heating") or [])
                                             if filament_to_board(int(h["filament"]))[0] == controller)
                         results[str(cid)] = {
@@ -9161,7 +10415,7 @@ class CtHandler(BaseHTTPRequestHandler):
                                                f"({', '.join(f'{v}={n}' for v, n in sorted(POWER_STATE_NAMES.items()))}), "
                                                f"got {body.get('state')!r}"},
                         HTTPStatus.BAD_REQUEST)
-                if state < 1 or state > 6:
+                if state < PowerState.STOP or state > PowerState.VOLTAGE:
                     return self._json(
                         {"ok": False, "error": f"state {state} out of range 1..6 "
                                                f"({', '.join(f'{v}={n}' for v, n in sorted(POWER_STATE_NAMES.items()))})"},
@@ -9380,7 +10634,7 @@ class CtHandler(BaseHTTPRequestHandler):
                                                f"({', '.join(f'{v}={n}' for v, n in sorted(POWER_STATE_NAMES.items()))}), "
                                                f"got {body.get('state')!r}"},
                         HTTPStatus.BAD_REQUEST)
-                if state < 1 or state > 6:
+                if state < PowerState.STOP or state > PowerState.VOLTAGE:
                     return self._json(
                         {"ok": False, "error": f"state {state} out of range 1..6 "
                                                f"({', '.join(f'{v}={n}' for v, n in sorted(POWER_STATE_NAMES.items()))})"},
@@ -9474,7 +10728,7 @@ class CtHandler(BaseHTTPRequestHandler):
                 # out-of-range value surfaced as "int too big to convert",
                 # which names a Python detail instead of the actual limit, and
                 # arrived buried in a per-controller results entry.
-                if not (0 <= threshold_ma <= 0xFFFF):
+                if not (0 <= threshold_ma <= U16_MAX):
                     return self._json(
                         {"ok": False, "error": f"threshold_ma {threshold_ma} out of "
                                                f"range 0..65535 (TPS55289 IOUT_LIMIT "
@@ -9522,7 +10776,7 @@ class CtHandler(BaseHTTPRequestHandler):
                 steady_ma = int(body["steady_ma"]) if "steady_ma" in body else None
                 out_of_range = {n: v for n, v in (("startup_ma", startup_ma),
                                                   ("steady_ma", steady_ma))
-                                if v is not None and not (0 <= v <= 0xFFFF)}
+                                if v is not None and not (0 <= v <= U16_MAX)}
                 if out_of_range:
                     return self._json(
                         {"ok": False, "error": f"out of range 0..65535: "
@@ -9535,11 +10789,11 @@ class CtHandler(BaseHTTPRequestHandler):
                 if steady_ma is not None:
                     payload += _u16(steady_ma)
                 try:
-                    resp = link.client.send_request(0x37, payload, flags=0, timeout=2.0)
+                    resp = link.client.send_request(CH_STARTUP_OCP, payload, flags=0, timeout=2.0)
                 except Exception as exc:
                     return self._json({"ok": False, "error": str(exc)}, HTTPStatus.OK)
                 raw = resp.get("raw") if isinstance(resp, dict) else None
-                ok = bool(raw) and raw[0] == 0 and len(raw) >= 5
+                ok = bool(raw) and raw[0] == 0 and len(raw) >= STARTUP_OCP_REPLY_LEN
                 self._json({"ok": ok, "controller": cid,
                             "startup_ma": _le(raw, 1, 2) if ok else None,
                             "steady_ma": _le(raw, 3, 2) if ok else None})
@@ -9612,8 +10866,8 @@ class CtHandler(BaseHTTPRequestHandler):
                              + [f"Power {c}: {r['error']}" for c, r in sorted(results.items())
                                 if r.get("error")])
                     out["error"] = (f"HV grid {'ON' if on else 'OFF'}: {len(applied)} applied. "
-                                    f"{len(probs)} problem(s): " + "; ".join(probs[:12])
-                                    + (f"; and {len(probs) - 12} more" if len(probs) > 12 else "")
+                                    f"{len(probs)} problem(s): " + "; ".join(probs[:MSG_PROBLEMS_SHOWN])
+                                    + (f"; and {len(probs) - MSG_PROBLEMS_SHOWN} more" if len(probs) > MSG_PROBLEMS_SHOWN else "")
                                     + ".")
                 # Dead-man timer. A close that failed or did not verify may
                 # still have closed, so it counts as closed; an open counts
@@ -9848,7 +11102,7 @@ class CtHandler(BaseHTTPRequestHandler):
                 if kept_out:
                     log.warning("dead filaments: %s's set left out %s, KEPT -- they carry a written "
                                 "reason and only op \"remove\" takes them off (%s)", self._client(),
-                                kept_out, "; ".join(f"{f}: {DEAD_FIDS[f].get('reason', '')[:80]}"
+                                kept_out, "; ".join(f"{f}: {DEAD_FIDS[f].get('reason', '')[:DEAD_REASON_LOG_CHARS]}"
                                                     for f in kept_out))
                 out = {"ok": True, "space": "fid", "added": added,
                        "removed": removed, "dead": sorted(after)}
@@ -9867,8 +11121,8 @@ class CtHandler(BaseHTTPRequestHandler):
                 # part is cosmetic.
                 # Refuse rather than & 0xFF: a mask of 999 became 0xE7, i.e. a
                 # DIFFERENT set of channels than asked for, reported as success.
-                raw_mask = int(body.get("mask", 0x3F))
-                if not (0 <= raw_mask <= 0xFF):
+                raw_mask = int(body.get("mask", SCAN_MASK_DEFAULT))
+                if not (0 <= raw_mask <= BYTE_MASK):
                     return self._json(
                         {"ok": False, "error": f"mask {raw_mask} out of range "
                                                f"0..255 (one bit per channel)"},
@@ -9894,7 +11148,7 @@ class CtHandler(BaseHTTPRequestHandler):
                     if not link.client.connected:
                         continue
                     try:
-                        resp = link.request(CH_RESET_MUX, ALL_BOARDS_MASK, flags=0, timeout=5.0)
+                        resp = link.request(CH_RESET_MUX, ALL_BOARDS_MASK, flags=0, timeout=LINK_TIMEOUT_LONG_S)
                         out[str(cid)] = {"ok": _status_ok(resp)}
                     except Exception as exc:
                         out[str(cid)] = {"ok": False, "error": str(exc)}
@@ -9949,10 +11203,10 @@ class CtHandler(BaseHTTPRequestHandler):
                     return self._json(refusal, HTTPStatus.OK)
                 if hv_write_off_masks(str(body.get("command", "")), body) is not None:
                     return self._json(hv_raw_write(link, cid, str(body.get("command", "")), body,
-                                                   build_command_payload, 2.5))
+                                                   build_command_payload, LINK_TIMEOUT_MEDIUM_S))
                 try:
                     ft, flags, payload = build_command_payload(str(body.get("command", "")), body)
-                    resp = link.client.send_request(ft, payload, flags=flags, timeout=2.5)
+                    resp = link.client.send_request(ft, payload, flags=flags, timeout=LINK_TIMEOUT_MEDIUM_S)
                     verdict, done = _power_reply(cid, str(body.get("command", "")), body, resp, fids)
                     if pstate and done:
                         note_power_state(done, pstate, {f: int(body.get("arg", 0)) for f in done})
@@ -9972,7 +11226,7 @@ class CtHandler(BaseHTTPRequestHandler):
                 host, err = self._master_host()
                 if err:
                     return self._json({"ok": False, "error": err}, HTTPStatus.OK)
-                self._json(adc_ring_start(host, int(body.get("rate", 1000000))))
+                self._json(adc_ring_start(host, int(body.get("rate", ADC_RATE_DEFAULT_SPS))))
             elif path == "/api/adc/ring-stop":
                 # Stop the continuous ring capture started by ring-start
                 # (also halts the pulse_detector feed it was driving).
@@ -9990,7 +11244,7 @@ class CtHandler(BaseHTTPRequestHandler):
                 host, err = self._master_stm32_host()
                 if err:
                     return self._json({"ok": False, "error": err}, HTTPStatus.OK)
-                self._json(detector_arm(host, int(body.get("rate", 1000000)), "stream"))
+                self._json(detector_arm(host, int(body.get("rate", ADC_RATE_DEFAULT_SPS)), "stream"))
             elif path == "/api/adc/ready-arm":
                 # Arm the pulse-envelope RELAY (and the STM32 detector inside it).
                 # Distinct from /api/adc/pulse-arm, which arms only the detector:
@@ -10022,18 +11276,18 @@ class CtHandler(BaseHTTPRequestHandler):
                 # limit instead of arriving as a bare device 400.
                 # Ranges are the STM32's raw-sample history: window 1..1024,
                 # gap 0..3072, and gap+window <= 4096 per side.
-                if bgw is not None and not (1 <= bgw <= 1024):
+                if bgw is not None and not (1 <= bgw <= BG_WINDOW_MAX):
                     return self._json({"ok": False, "error":
                         f"bg_window {bgw} out of range (1..1024 samples)"}, HTTPStatus.OK)
-                if bgg is not None and not (0 <= bgg <= 3072):
+                if bgg is not None and not (0 <= bgg <= BG_GAP_MAX):
                     return self._json({"ok": False, "error":
                         f"bg_gap {bgg} out of range (0..3072 samples)"}, HTTPStatus.OK)
-                if bgw is not None and bgg is not None and bgg + bgw > 4096:
+                if bgw is not None and bgg is not None and bgg + bgw > BG_HISTORY_SAMPLES:
                     return self._json({"ok": False, "error":
                         f"bg_gap + bg_window = {bgg + bgw} exceeds the STM32's 4096-sample "
                         "history; one of them has to come down"}, HTTPStatus.OK)
-                self._json(adc_ready_arm(host, int(body.get("rate", 1000000)),
-                                         int(body.get("n_samples", 2000)),
+                self._json(adc_ready_arm(host, int(body.get("rate", ADC_RATE_DEFAULT_SPS)),
+                                         int(body.get("n_samples", ADC_READY_SAMPLES_DEFAULT)),
                                          bgg, bgw,
                                          None if ttl is None else int(ttl)))
             elif path == "/api/recover":
@@ -10154,13 +11408,13 @@ class CtHandler(BaseHTTPRequestHandler):
                 host, err = self._master_host()
                 if err:
                     return self._json({"ok": False, "error": err}, HTTPStatus.OK)
-                pre = max(0, int(body.get("pre", 256)))
-                post = max(1, int(body.get("post", 2048)))
+                pre = max(0, int(body.get("pre", ADC_RING_PRE_DEFAULT)))
+                post = max(1, int(body.get("post", ADC_RING_POST_DEFAULT)))
                 src = str(body.get("src", "fire"))   # fire (ESP32 GP37) | gp40 (external) | now
                 # gp40 blocks for an external edge, so give it (and the HTTP call) longer.
-                tmo_ms = int(body.get("timeout_ms", 5000 if src == "gp40" else 1000))
+                tmo_ms = int(body.get("timeout_ms", ADC_GP40_TIMEOUT_MS if src == "gp40" else ADC_WINDOW_TIMEOUT_MS))
                 w = adc_ring_window(host, pre, post, src, tmo_ms,
-                                    timeout=max(6.0, tmo_ms / 1000 + 3.0))
+                                    timeout=max(ADC_WINDOW_BUDGET_MIN_S, tmo_ms / MS_PER_S + 3.0))
                 if not w.get("ok"):
                     return self._json({"ok": False, "error": w.get("error", "window failed")}, HTTPStatus.OK)
                 data = adc_ring_window_data(host)
@@ -10168,7 +11422,7 @@ class CtHandler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, "error": data.get("error", "window download failed")}, HTTPStatus.OK)
                 raw = data["bytes"]
                 hdr = {k.lower(): v for k, v in data.get("headers", {}).items()}
-                samples = [raw[i] | (raw[i + 1] << 8) for i in range(0, len(raw) - 1, 2)]
+                samples = [raw[i] | (raw[i + 1] << BITS_PER_BYTE) for i in range(0, len(raw) - 1, 2)]
                 self._json({"ok": True, "samples": samples, "n": len(samples),
                             "pre": int(hdr.get("x-win-pre", w.get("pre", 0)) or 0),
                             "rate_hz": int(hdr.get("x-win-rate-hz", w.get("rate_hz", 0)) or 0),
@@ -10180,13 +11434,13 @@ class CtHandler(BaseHTTPRequestHandler):
                 host, err = self._master_host()
                 if err:
                     return self._json({"ok": False, "error": err}, HTTPStatus.OK)
-                rs = adc_ring_start(host, max(1, int(body.get("rate", 1000000))))
+                rs = adc_ring_start(host, max(1, int(body.get("rate", ADC_RATE_DEFAULT_SPS))))
                 if not rs.get("ok"):
                     return self._json({"ok": False, "error": f"ring: {rs.get('error') or rs.get('message')}"}, HTTPStatus.OK)
                 if not ESPCMD.connect(host):
                     return self._json({"ok": False, "error": f"esp_cmd 3334: {ESPCMD.status().get('error')}"}, HTTPStatus.OK)
-                r = ESPCMD.arm(int(body.get("pre", 256)), int(body.get("post", 2048)),
-                               int(body.get("thresh", 100)), int(body.get("report", 1)))
+                r = ESPCMD.arm(int(body.get("pre", ADC_RING_PRE_DEFAULT)), int(body.get("post", ADC_RING_POST_DEFAULT)),
+                               int(body.get("thresh", ADC_ARM_THRESH_DEFAULT)), int(body.get("report", 1)))
                 self._json(r if r.get("ok") else {"ok": False, "error": f"arm status {r.get('status')}"})
             elif path == "/api/ringpulse/disarm":
                 # Disarm the ESP32's Mode-2 fire-correlated per-pulse capture
@@ -10200,7 +11454,7 @@ class CtHandler(BaseHTTPRequestHandler):
                 host, err = self._master_host()
                 if err:
                     return self._json({"ok": False, "error": err}, HTTPStatus.OK)
-                rate = max(1, int(body.get("rate", 1000000)))
+                rate = max(1, int(body.get("rate", ADC_RATE_DEFAULT_SPS)))
                 self._json(RECORDER.start(host, rate))
             elif path == "/api/record/stop":
                 # Stop the recorder — disarms the detector and joins the
@@ -10313,7 +11567,7 @@ class CtHandler(BaseHTTPRequestHandler):
                     # only, and only with the wiper at or below GATE_STUCK_DIAG_MAX_V.
                     w_max = _lut_wiper_for_v("emission", GATE_STUCK_DIAG_MAX_V)[0]
                     w = stm32_ds3502_get(host, "ev") if _hv_ch == "emission" else {}
-                    if _hv_ch != "emission" or not w.get("ok") or int(w.get("wiper", 999)) > w_max:
+                    if _hv_ch != "emission" or not w.get("ok") or int(w.get("wiper", WIPER_UNKNOWN)) > w_max:
                         return self._json({"ok": False, "error": (
                             f"allow_gate_stuck is for an emission ON at <= {GATE_STUCK_DIAG_MAX_V:.0f} V "
                             f"only (ch {_hv_ch}, ev wiper {w.get('wiper')}, max {w_max})")}, HTTPStatus.OK)
@@ -10372,7 +11626,7 @@ class CtHandler(BaseHTTPRequestHandler):
             elif path == "/api/stm32/cut-pulse":
                 # body: {us: 1..10000} -- PA2 high that long now (wiring test, no HV).
                 us = int(body.get("us", 0) or 0)
-                if not (1 <= us <= 10000):
+                if not (1 <= us <= CUT_PULSE_US_MAX):
                     return self._json({"ok": False, "error": "us must be 1..10000"},
                                       HTTPStatus.BAD_REQUEST)
                 host, err = self._master_stm32_host()
@@ -10449,7 +11703,7 @@ class CtHandler(BaseHTTPRequestHandler):
                     interval_ms = max(0.0, float(body["interval_ms"]))
                 else:
                     dur = max(0.0, float(body.get("duration_s", 0)))
-                    interval_ms = (dur * 1000.0 / count) if (dur > 0 and count > 0) else 0.0
+                    interval_ms = (dur * MS_PER_S / count) if (dur > 0 and count > 0) else 0.0
                 with _SIM_LOCK:
                     if _SIM_STATE["running"]:
                         return self._json({"ok": False, "error": "simulation already running"}, HTTPStatus.OK)
@@ -10461,7 +11715,7 @@ class CtHandler(BaseHTTPRequestHandler):
                 # Arm the run recorder with the scheduled filament set so the report
                 # can flag any that were scheduled but never reached ACTIVE.
                 RUN_RECORDER.start(expect=body.get("expect"),
-                                   active_mA=int(body.get("active_mA", 2900)))
+                                   active_mA=int(body.get("active_mA", RECORDER_ACTIVE_MA_DEFAULT)))
                 # Turn on the firmware's CACHED telemetry PUSH (~20 fps, no I2C) on
                 # every connected controller so the live view streams during the scan.
                 for c2, l2 in CONTROLLERS.items():
@@ -10541,13 +11795,13 @@ class CtHandler(BaseHTTPRequestHandler):
                 if not link or not link.client.connected:
                     return self._json({"ok": False, "error": "controller not connected"}, HTTPStatus.OK)
                 channel = int(body.get("channel", 0))
-                test_byte = int(body.get("test_byte", 0x55))
-                settle_ms = int(body.get("settle_ms", 5))
-                settle_ms = max(0, min(settle_ms, 100))
-                payload = bytes([channel & 0xFF, test_byte & 0xFF, settle_ms & 0xFF])
-                raw = link.request(0x7F, payload, flags=0, timeout=2.0 + settle_ms * 4 / 1000).get("raw") or []
+                test_byte = int(body.get("test_byte", HV_DIAG_TEST_BYTE))
+                settle_ms = int(body.get("settle_ms", HV_DIAG_SETTLE_MS))
+                settle_ms = max(0, min(settle_ms, HV_DIAG_SETTLE_MS_MAX))
+                payload = bytes([channel & BYTE_MASK, test_byte & BYTE_MASK, settle_ms & BYTE_MASK])
+                raw = link.request(HV_DIAG_165, payload, flags=0, timeout=2.0 + settle_ms * 4 / MS_PER_S).get("raw") or []
                 if not raw or raw[0] != 0x00:
-                    status_byte = raw[0] if raw else 0xFF
+                    status_byte = raw[0] if raw else BYTE_MASK
                     # A bare status byte is not an error message: the caller
                     # gets ok=False and no way to know what went wrong short of
                     # reading the firmware's status table.
@@ -10563,11 +11817,11 @@ class CtHandler(BaseHTTPRequestHandler):
                             "test_byte": raw[2] if len(raw) > 2 else test_byte,
                             "r0": raw[3] if len(raw) > 3 else None,
                             "r1": raw[4] if len(raw) > 4 else None,
-                            "r2": raw[5] if len(raw) > 5 else None,
-                            "r3": raw[6] if len(raw) > 6 else None,
+                            "r2": raw[HVDIAG_R2_OFF] if len(raw) > HVDIAG_R2_OFF else None,
+                            "r3": raw[HVDIAG_R3_OFF] if len(raw) > HVDIAG_R3_OFF else None,
                             # v3 firmware appends the second 165 (MOSFET Vg
                             # feedback) of each read; None = older firmware.
-                            "vg": list(raw[7:11]) if len(raw) >= 11 else None})
+                            "vg": list(raw[HVDIAG_VG_OFF:HVDIAG_VG_END]) if len(raw) >= HVDIAG_VG_END else None})
             elif path == "/api/i2c-scan":
                 # Raw I2C address sweep (CH_I2C_SCAN 0x67) -- the remote twin of
                 # the RP2350 console 'i2cscan'. body: {controller, channel 0-7,
@@ -10578,18 +11832,18 @@ class CtHandler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, "error": f"controller {cid} not connected"}, HTTPStatus.OK)
                 channel = int(body.get("channel", 0))
                 ports = [int(p) for p in (body.get("ports") or [0])]
-                if not (0 <= channel < 8) or any(not (0 <= p <= 8) for p in ports):
+                if not (0 <= channel < CHANNELS_PER_CONTROLLER) or any(not (0 <= p <= POSITIONS_PER_CHANNEL) for p in ports):
                     return self._json({"ok": False, "error": "channel 0-7, ports 0-8"}, HTTPStatus.BAD_REQUEST)
                 out = {}
                 for port in ports:
-                    raw = link.request(0x67, bytes([channel, port]), flags=0, timeout=3.0).get("raw") or []
-                    if len(raw) < 19 or raw[0] != 0x00:
+                    raw = link.request(CH_I2C_SCAN, bytes([channel, port]), flags=0, timeout=3.0).get("raw") or []
+                    if len(raw) < I2C_SCAN_REPLY_LEN or raw[0] != 0x00:
                         st = raw[0] if raw else None
                         out[str(port)] = {"error": "no reply" if st is None else
                                           f"status {st} ({UART_STATUS_NAMES.get(st, 'unknown')})"}
                         continue
-                    bm = raw[3:19]
-                    out[str(port)] = {"addrs": [a for a in range(128) if bm[a >> 3] & (1 << (a & 7))]}
+                    bm = raw[I2C_SCAN_BITMAP_OFF:I2C_SCAN_REPLY_LEN]
+                    out[str(port)] = {"addrs": [a for a in range(I2C_ADDRESS_COUNT) if bm[a >> 3] & (1 << (a & BIT_IN_BYTE_MASK))]}
                 self._json({"ok": all("addrs" in v for v in out.values()),
                             "controller": cid, "channel": channel, "ports": out})
             elif path == "/api/hv-shift-hz":
@@ -10608,7 +11862,7 @@ class CtHandler(BaseHTTPRequestHandler):
                     hz = int(body["hz"])
                 except (KeyError, TypeError, ValueError):
                     return self._json({"ok": False, "error": "hz required"}, HTTPStatus.OK)
-                if not (100 <= int(hz) <= 2_000_000):
+                if not (HV_SHIFT_HZ_MIN <= int(hz) <= HV_SHIFT_HZ_MAX):
                     # The firmware CLAMPS to 100 Hz..2 MHz and echoes what it
                     # actually installed; asking for 99999999 came back ok=True
                     # at 2 MHz with nothing saying the request was not honoured.
@@ -10622,7 +11876,7 @@ class CtHandler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     return self._json({"ok": False, "error": str(exc)}, HTTPStatus.OK)
                 raw = resp.get("raw") if isinstance(resp, dict) else None
-                ok = bool(raw) and raw[0] == 0 and len(raw) >= 5
+                ok = bool(raw) and raw[0] == 0 and len(raw) >= SHIFT_HZ_REPLY_LEN
                 self._json({"ok": ok, "controller": cid,
                             "actualHz": _le(raw, 1, 4) if ok else None})
             elif path == "/api/schedule":
@@ -10636,7 +11890,7 @@ class CtHandler(BaseHTTPRequestHandler):
                                                "schedule and reporting success hides "
                                                "the empty build"},
                         HTTPStatus.BAD_REQUEST)
-                if len(rows) > 8192:
+                if len(rows) > SCHEDULE_ROWS_MAX:
                     return self._json({"ok": False, "error": "exceeds 8192 rows"}, HTTPStatus.OK)
                 global STAGED_SCHEDULE
                 STAGED_SCHEDULE = rows
@@ -10654,7 +11908,7 @@ class CtHandler(BaseHTTPRequestHandler):
         for /api/clients and for a lease taken by an ad-hoc script."""
         cid = self.headers.get("X-CT-Client") or (body or {}).get("client")
         cid = str(cid).strip() if cid else ""
-        return cid[:64] if cid else f"anon@{self.client_address[0]}"
+        return cid[:CLIENT_ID_MAX_CHARS] if cid else f"anon@{self.client_address[0]}"
 
     def _lease_guard(self, path: str, body: dict[str, Any], client: str):
         """None when this POST may proceed, else the blocking lease snapshot.
@@ -10762,7 +12016,8 @@ class CtHandler(BaseHTTPRequestHandler):
             self.wfile.write(data)
 
 
-_HTTP_SERVER: dict = {}   # {"server": ..., "restart": {cid: host} once one is requested}
+_HTTP_SERVER: dict = {}
+"""{"server": ..., "restart": {cid: host} once one is requested}"""
 
 
 def _restart_self(keep: dict) -> None:
@@ -10793,7 +12048,7 @@ def _do_restart(keep: dict, server) -> None:
     # out an auto-connect scan already in flight.
     _STOPPING.set()
     series_flush()                      # the plot's last seconds, for the new process
-    if _AUTO_LOCK.acquire(timeout=30.0):
+    if _AUTO_LOCK.acquire(timeout=AUTO_LOCK_TIMEOUT_S):
         _AUTO_LOCK.release()
     for link in CONTROLLERS.values():
         try:
@@ -10817,9 +12072,17 @@ def _do_restart(keep: dict, server) -> None:
 # back to any controller that reads differently. A controller that is armed or
 # running is skipped (no ramp change mid-run). CT_SLEW_KEEP=0 turns it off.
 SLEW_CEILINGS = {"below_mV_per_s": 2000, "above_mV_per_s": 5000, "warm_mV_per_s": 5000}
+"""The firmware's slew-rate ceilings (below 2 V, above 2 V, warm restart).
+source: RP2350b uart_protocol.md CH_SLEW_RATE (ceilings 2000 / 5000 / 5000).
+unit: mV/s."""
 SLEW_RIG = {"below_mV_per_s": 1000, "above_mV_per_s": 4000, "warm_mV_per_s": 4000}
+"""The rig's slew setting kept after every RP2350 reset.
+source: rig setting (fw 5051982+ defaults 1000/4000/4000). unit: mV/s."""
 SLEW_KEEP_PERIOD_S = 30.0
+"""How often the slew keeper writes the rig setting back to a controller that
+reads differently. source: design choice. unit: s."""
 _SLEW_KEYS = ("below_mV_per_s", "above_mV_per_s", "warm_mV_per_s")
+"""Field names of a CH_SLEW_RATE reply, in wire order."""
 
 
 def _slew_default_want() -> dict:
@@ -10829,19 +12092,20 @@ def _slew_default_want() -> dict:
         pct = float(os.environ["CT_SLEW_PCT"])
     except ValueError:
         return dict(SLEW_RIG)
-    pct = min(100.0, max(10.0, pct))
-    return {k: int(SLEW_CEILINGS[k] * pct / 100.0) for k in _SLEW_KEYS}
+    pct = min(SLEW_PCT_MAX, max(SLEW_PCT_MIN, pct))
+    return {k: int(SLEW_CEILINGS[k] * pct / PERCENT) for k in _SLEW_KEYS}
 
 
 SLEW_WANT: dict = _slew_default_want()
+"""The slew rates the backend keeps in force: the rig setting, CT_SLEW_PCT, or the last SET."""
 
 
 def _slew_decode(resp) -> dict | None:
     raw = (resp.get("raw") if isinstance(resp, dict) else None) or []
-    if len(raw) < 7 or raw[0] != 0:
+    if len(raw) < SLEW_REPLY_LEN or raw[0] != 0:
         return None
-    le = lambda o: raw[o] | (raw[o + 1] << 8)
-    return {"below_mV_per_s": le(1), "above_mV_per_s": le(3), "warm_mV_per_s": le(5)}
+    le = lambda o: raw[o] | (raw[o + 1] << BITS_PER_BYTE)
+    return {"below_mV_per_s": le(1), "above_mV_per_s": le(3), "warm_mV_per_s": le(SLEW_WARM_OFF)}
 
 
 def _slew_note_set(resp) -> None:
@@ -10862,22 +12126,22 @@ def _slew_check_one(link) -> dict:
     return {"before": cur, "after": after}
 
 
-# ── Output-voltage cap kept at the rig's setting ────────────────────────────
-# The RP2350 boots with kDefaultVoltageCapMv (11 V from fw 260966c, 13 V
-# before); the rig runs its own cap
-# (CT_VCAP_MV, default 9500 -- 2026-10-27, the user's choice; 11000 from
-# 2026-10-13), or whatever was
-# last SET through /api/cmd CH_VOLTAGE_CAP. Re-written by the slew keeper's tick
-# to any controller that reads differently (an RP2350 reset restores the
-# firmware default).
 VCAP_WANT: dict = {"mv": int(os.environ.get("CT_VCAP_MV", "9500"))}
+"""── Output-voltage cap kept at the rig's setting ────────────────────────────
+The RP2350 boots with kDefaultVoltageCapMv (11 V from fw 260966c, 13 V
+before); the rig runs its own cap
+(CT_VCAP_MV, default 9500 -- 2026-10-27, the user's choice; 11000 from
+2026-10-13), or whatever was
+last SET through /api/cmd CH_VOLTAGE_CAP. Re-written by the slew keeper's tick
+to any controller that reads differently (an RP2350 reset restores the
+firmware default)."""
 
 
 def _vcap_decode(resp) -> dict | None:
     raw = (resp.get("raw") if isinstance(resp, dict) else None) or []
-    if len(raw) < 5 or raw[0] != 0:
+    if len(raw) < SLEW_CEILING_REPLY_LEN or raw[0] != 0:
         return None
-    return {"mv": raw[1] | (raw[2] << 8), "ceiling_mv": raw[3] | (raw[4] << 8)}
+    return {"mv": raw[1] | (raw[2] << BITS_PER_BYTE), "ceiling_mv": raw[3] | (raw[4] << BITS_PER_BYTE)}
 
 
 def _vcap_note_set(resp) -> None:
@@ -10903,9 +12167,14 @@ def _vcap_check_one(link) -> dict:
 # own load voltage at its CC IDLE (1200 mA on 2026-11-02: 2.1-2.9 V), or set by
 # hand; saved, so it survives a restart. FID keys. See IDLE_MV_TABLE.
 IDLE_MV_STATE_PATH = STATE_DIR / "idle_voltage.json"
-IDLE_LEARN_SAMPLES = 6           # monitor reads per learn ...
-IDLE_LEARN_GAP_S = 0.5           # ... this far apart
-IDLE_LEARN_MIN_GOOD = 4          # in-band reads needed to learn a filament
+"""File of the per-filament IDLE voltages."""
+IDLE_LEARN_SAMPLES = 6
+"""Monitor reads taken per IDLE-voltage learn.
+source: design choice. unit: reads."""
+IDLE_LEARN_GAP_S = 0.5
+"""... this far apart"""
+IDLE_LEARN_MIN_GOOD = 4
+"""in-band reads needed to learn a filament"""
 
 
 def _idle_mv_load() -> None:
@@ -10943,6 +12212,7 @@ def _idle_mv_save() -> str | None:
 
 
 _IDLE_MV_SAVE_LOCK = threading.Lock()
+"""Guards the IDLE-voltage file."""
 _idle_mv_load()
 IDLE_V_HOOK[0] = _idle_mv_save
 
@@ -11068,7 +12338,10 @@ def idle_voltage_set(values: dict) -> dict:
 # per controller and channel (saved), and re-written by the slew keeper's tick
 # to a controller that reads differently. 2026-10-30: P2 CH3's marginal bus.
 I2C_HZ_STATE_PATH = STATE_DIR / "i2c_hz.json"
+"""File of the per-channel I2C clock setting."""
 I2C_HZ_DEFAULT = 400000
+"""The RP2350's default I2C clock, which every channel starts at.
+source: RP2350b uart_protocol.md 15.6 (default_hz 400000). unit: Hz."""
 
 
 def _i2c_hz_load() -> dict:
@@ -11079,16 +12352,18 @@ def _i2c_hz_load() -> dict:
         return {}
 
 
-I2C_HZ_WANT: dict = _i2c_hz_load()       # {"2": {"2": 100000}} -- controller, 0-based channel
-_I2C_HZ_UNSUPPORTED: set = set()          # links whose firmware answered UNSUPPORTED
+I2C_HZ_WANT: dict = _i2c_hz_load()
+"""{"2": {"2": 100000}} -- controller, 0-based channel"""
+_I2C_HZ_UNSUPPORTED: set = set()
+"""links whose firmware answered UNSUPPORTED"""
 
 
 def _i2c_hz_decode(resp) -> dict | None:
     raw = (resp.get("raw") if isinstance(resp, dict) else None) or []
-    if len(raw) < 10 or raw[0] != 0:
+    if len(raw) < I2C_HZ_REPLY_LEN or raw[0] != 0:
         return None
-    return {"channel": raw[1], "hz": int.from_bytes(bytes(raw[2:6]), "little"),
-            "default_hz": int.from_bytes(bytes(raw[6:10]), "little")}
+    return {"channel": raw[1], "hz": int.from_bytes(bytes(raw[I2C_HZ_VALUE_OFF:I2C_HZ_DEFAULT_OFF]), "little"),
+            "default_hz": int.from_bytes(bytes(raw[I2C_HZ_DEFAULT_OFF:I2C_HZ_REPLY_LEN]), "little")}
 
 
 def _i2c_hz_note_set(cid: int, body: dict, resp) -> None:
@@ -11106,7 +12381,7 @@ def _i2c_hz_note_set(cid: int, body: dict, resp) -> None:
     except OSError as exc:
         log.warning("I2C clock setting not saved (%s) -- it holds until the backend restarts", exc)
     log.warning("Power %d CH%d I2C clock set to %d kHz -- kept from now on (re-applied after "
-                "an RP2350 reset)", cid, got["channel"] + 1, got["hz"] // 1000)
+                "an RP2350 reset)", cid, got["channel"] + 1, got["hz"] // HZ_PER_KHZ)
 
 
 def _i2c_hz_check_one(cid: int, link) -> list:
@@ -11132,12 +12407,12 @@ def _i2c_hz_check_one(cid: int, link) -> list:
     return out
 
 
-# The mAms CUT threshold lives in STM32 RAM. The ESP32 puts it back after an
-# STM32 reset (it remembers the last one set), but when BOTH restart -- a power
-# cycle -- nothing on the controller remembers it, and every pulse after that
-# runs uncut with nothing saying so. The backend keeps the wanted threshold on
-# disk (set through /api/stm32/mams-cut) and restores it, like the trigger delay.
 MAMS_CUT_STATE_PATH = STATE_DIR / "mams_cut.json"
+"""The mAms CUT threshold lives in STM32 RAM. The ESP32 puts it back after an
+STM32 reset (it remembers the last one set), but when BOTH restart -- a power
+cycle -- nothing on the controller remembers it, and every pulse after that
+runs uncut with nothing saying so. The backend keeps the wanted threshold on
+disk (set through /api/stm32/mams-cut) and restores it, like the trigger delay."""
 
 
 def _mams_cut_load() -> int:
@@ -11149,6 +12424,7 @@ def _mams_cut_load() -> int:
 
 
 MAMS_CUT_WANT: dict = {"threshold": _mams_cut_load()}
+"""The mAms CUT threshold the backend puts back after an STM32 reset: {'threshold': ...}."""
 
 
 def _mams_cut_remember(thr: int) -> None:
@@ -11235,8 +12511,8 @@ def _slew_keeper_loop() -> None:
                 for ch, before, after in _i2c_hz_check_one(cid, link):
                     want = I2C_HZ_WANT[str(cid)][str(ch)]
                     log.warning("%s: CH%d I2C clock was %d kHz (an RP2350 reset restores 400) "
-                                "-- set to the rig's %d kHz -> %s", link.name, ch + 1, before // 1000,
-                                want // 1000, "ok" if after == want else f"read back {after}")
+                                "-- set to the rig's %d kHz -> %s", link.name, ch + 1, before // HZ_PER_KHZ,
+                                want // HZ_PER_KHZ, "ok" if after == want else f"read back {after}")
             except Exception as exc:
                 log.debug("slew keeper on %s: %s", getattr(link, "name", cid), exc)
         # The trigger delay, rig-wide (one value for every controller): an RP2350
@@ -11269,22 +12545,32 @@ def _slew_keeper_loop() -> None:
 #   * Power 1 / Power 2 are rearranged only when every connected slot was
 #     connected by this code -- never a connection the user made.
 # CT_NO_AUTO_CONNECT=1 turns the background loop off.
-AUTO_CONNECT_MIN_S = 30.0          # first retry interval while a slot is empty
-AUTO_CONNECT_MAX_S = 300.0         # backs off to this when nothing new is found
+AUTO_CONNECT_MIN_S = 30.0
+"""First retry interval while a slot is empty.
+source: design choice. unit: s."""
+AUTO_CONNECT_MAX_S = 300.0
+"""The retry interval backs off to this when nothing new is found.
+source: design choice. unit: s."""
 # A slot whose bridge has been unreachable this long is STALE: if a scan finds
 # exactly one free bridge for its role, that one replaces it. 2026-10-30 the P1
 # ESP32 was swapped; the slot kept retrying the old board's address for 20 min
 # and only a backend restart freed it for the new one (.157 -> .203).
 AUTO_REPLACE_DOWN_S = 60.0
+"""A slot whose bridge was unreachable this long is stale and may be replaced.
+source: 2026-10-30 ESP32 swap (the slot kept retrying the old address for 20 min). unit: s."""
 _AUTO_LOCK = threading.Lock()
+"""Guards the auto-connect scan."""
 # Set once a restart has begun. On Windows the old process does not exit: it
 # WAITS for the new one (restart_in_place), and its daemon threads keep running
 # -- 2026-10-12 its auto-connect loop took both bridges straight back after
 # _do_restart let go of them, and the new backend (each bridge takes ONE
 # client) never got a controller.
 _STOPPING = threading.Event()
-_AUTO_MANUAL: set[int] = set()     # slots the user disconnected/connected by hand
-_AUTO_OWNED: set[int] = set()      # slots this code connected
+"""Set once a restart has begun, so no background loop takes bridges back."""
+_AUTO_MANUAL: set[int] = set()
+"""slots the user disconnected/connected by hand"""
+_AUTO_OWNED: set[int] = set()
+"""slots this code connected"""
 
 
 def scan_bridges() -> list[dict]:
@@ -11470,9 +12756,15 @@ def _reconnect_from_env() -> None:
 # UPDATE_CHECK_S, well under the 60/h anonymous limit) -- applying is still a
 # restart, which the GUI offers and /api/restart guards (no run, no lease).
 UPDATE_CHECK_S = float(os.environ.get("CT_UPDATE_CHECK_S", "420"))
+"""Interval of the GitHub update check; CT_UPDATE_CHECK_S overrides.
+source: design choice (well under the 60/h anonymous API limit). unit: s."""
 UPDATE_FIRST_CHECK_S = 60.0
-_UPDATE_WAKE = threading.Event()        # "check now" from the GUI: the loop acts on it at once
-_UPDATE_CHECKED_AT = [0.0]              # monotonic time of the last check (any source)
+"""Delay before the first update check after start-up.
+source: design choice. unit: s."""
+_UPDATE_WAKE = threading.Event()
+""""check now" from the GUI: the loop acts on it at once"""
+_UPDATE_CHECKED_AT = [0.0]
+"""monotonic time of the last check (any source)"""
 
 
 def update_check_now() -> dict:
@@ -11508,8 +12800,13 @@ def update_check_now() -> dict:
 #   emission poll, the GUI) never count: they do not touch the safety timers.
 # CT_AUTO_UPDATE=0 turns it off (the check then only announces, as before).
 AUTO_UPDATE = os.environ.get("CT_AUTO_UPDATE", "1") != "0"
+"""True when an update found on GitHub is applied as soon as the rig is quiet (CT_AUTO_UPDATE=0 turns it off)."""
 AUTO_UPDATE_QUIET_S = float(os.environ.get("CT_AUTO_UPDATE_QUIET_S", "300"))
+"""No filament / HV command for this long counts as quiet; CT_AUTO_UPDATE_QUIET_S overrides.
+source: design choice. unit: s."""
 AUTO_UPDATE_POLL_S = 20.0
+"""While waiting for a quiet moment the rig is checked this often.
+source: design choice. unit: s."""
 
 
 def _rig_busy() -> list[str]:
@@ -11527,7 +12824,7 @@ def _rig_busy() -> list[str]:
         if state.get("running"):
             why.append(f"{name} running")
     if _GRID_CLOSED:
-        why.append(f"grid commanded closed on {sorted(_GRID_CLOSED)[:6]}")
+        why.append(f"grid commanded closed on {sorted(_GRID_CLOSED)[:MSG_BOARDS_SHOWN]}")
     now = time.monotonic()
     with _SAFETY_LOCK:
         last_fil = max(_SAFETY_TOUCH_FIL.values(), default=0.0)
@@ -11685,7 +12982,7 @@ def _update_watch_loop() -> None:
     gave_up = None
     while not _STOPPING.is_set():
         _UPDATE_WAKE.clear()
-        if time.monotonic() - _UPDATE_CHECKED_AT[0] < 15.0:      # the GUI just checked
+        if time.monotonic() - _UPDATE_CHECKED_AT[0] < UPDATE_RECHECK_MIN_S:      # the GUI just checked
             with UPDATE_LOCK:
                 st = dict(UPDATE_STATUS)
         else:
@@ -11697,7 +12994,7 @@ def _update_watch_loop() -> None:
                         st.get("current"),
                         "applied automatically once the rig is quiet" if AUTO_UPDATE
                         else "restart the backend to apply it (CT_AUTO_UPDATE=0)")
-        deadline = time.monotonic() + max(60.0, UPDATE_CHECK_S)
+        deadline = time.monotonic() + max(UPDATE_DEADLINE_MIN_S, UPDATE_CHECK_S)
         if (AUTO_UPDATE and st.get("available") and latest
                 and os.environ.get("CT_AUTOUPDATE_TRIED") == str(latest)):
             if gave_up != latest:
@@ -11719,7 +13016,7 @@ def _update_watch_loop() -> None:
                     log.info("auto-update to %s waiting: %s", latest, "; ".join(why))
                 time.sleep(AUTO_UPDATE_POLL_S)
         while not _STOPPING.is_set() and time.monotonic() < deadline:
-            if _UPDATE_WAKE.wait(5.0):
+            if _UPDATE_WAKE.wait(UPDATE_POLL_S):
                 break
 
 
@@ -11746,7 +13043,7 @@ def _backend_already_running(port: int) -> str | None:
     there, or a restart's old socket being released) is None."""
     import urllib.request
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/version", timeout=1.5) as r:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/version", timeout=LOCAL_HTTP_TIMEOUT_S) as r:
             v = json.loads(r.read().decode("utf-8", "replace"))
     except Exception:
         return None
@@ -11792,19 +13089,19 @@ def main() -> None:
     # must not run a watchdog or a monitor, or log that it started.
     # After an in-place restart the port may still be in TIME_WAIT or being
     # released, so the bind is retried briefly instead of failing at once.
-    for attempt in range(40):
+    for attempt in range(BIND_ATTEMPTS):
         try:
             server = _CtHTTPServer((host, port), CtHandler)
             break
         except OSError as exc:
-            if attempt == 39:
+            if attempt == BIND_ATTEMPTS - 1:
                 log.error("backend NOT started: port %d is in use by another program (%s) -- on "
                           "control2 that is the Spellman backend's 8770: start this one with "
                           "CT_GUI_PORT=<free port> and point the clients at it", port, exc)
                 print(f"[ct] backend NOT started: port {port} is in use by another program ({exc}). "
                       f"Set CT_GUI_PORT to a free port.", flush=True)
                 raise
-            time.sleep(0.25)
+            time.sleep(BIND_RETRY_S)
     log.info("=== backend start — listening on http://%s:%d (%s) ===", host, port,
              BACKEND_VERSION.get("commit") or "unknown version")
     if not os.environ.get("CT_NO_AUTO_UPDATE"):
@@ -11820,12 +13117,12 @@ def main() -> None:
     # Spellman V/I + vacuum from control2, read-only (see _spellman_loop).
     try:
         log.info("trend plot: %d points of the last %.0f min read back from %s",
-                 series_load(), SERIES_KEEP_S / 60, SERIES_DIR)
+                 series_load(), SERIES_KEEP_S / S_PER_MIN, SERIES_DIR)
     except Exception as exc:
         log.warning("trend plot history not read back: %s", exc)
     threading.Thread(target=lambda: log.info("trend plot: %d readings of the last %.0f h read "
                                              "into the zoom envelope", series_env_fill(),
-                                             SERIES_RANGE_KEEP_S / 3600),
+                                             SERIES_RANGE_KEEP_S / SECONDS_PER_HOUR),
                      name="series_env_fill", daemon=True).start()
     threading.Thread(target=_series_flush_loop, name="series_writer", daemon=True).start()
     # Incident evidence at full resolution, kept for good (see incident_note).
