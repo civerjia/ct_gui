@@ -11,11 +11,89 @@ import { rigDefaults } from './defaults.js';
 import { $ as $p, setMsg, clampNumberInputs } from './dom.js';
 import { postJ, sleep } from './net.js';
 import { state } from './state.js';
-import { beat } from './liveness.js';
+import { beat, MS_PER_S } from './liveness.js';
 import { filamentToBoard, ringOfFid, userOfFid, onNumbers } from './numbering.js';
+import { MVMA_PER_W, MUX_CHANNELS, MUX_POSITIONS_PER_CHANNEL } from './ct/constants.js';
 import { noteFailure } from './failures.js';
 
-let pwTarget = 1;                       // selected controller (1 or 2) — boards/HV-grid
+// ---- constants (first half) ----
+/** Smallest power at which V/I resistance (and the temperature from it) is above sense noise/offset. source: design choice. unit: W */
+const R_MIN_POWER_W = 0.1;
+/** Tungsten R(T)/R0 fit: quadratic coefficient. source: tungsten resistivity fit R(T)/R0 = -0.524 + 4.66e-3 T + 2.84e-7 T^2. unit: 1/K^2 */
+const TUNGSTEN_R_QUAD_PER_K2 = 2.84e-7;
+/** Tungsten R(T)/R0 fit: linear coefficient. source: tungsten resistivity fit (see TUNGSTEN_R_QUAD_PER_K2). unit: 1/K */
+const TUNGSTEN_R_LIN_PER_K = 4.66e-3;
+/** Tungsten R(T)/R0 fit: constant term. source: tungsten resistivity fit (see TUNGSTEN_R_QUAD_PER_K2). unit: ratio */
+const TUNGSTEN_R_OFFSET = -0.524;
+/** Mask of one register byte. source: TPS55289 8-bit registers. unit: bit mask */
+const REG_BYTE_MASK = 0xFF;
+/** IOUT_LIMIT (TPS reg 0x02) enable bit. source: TPS55289 datasheet IOUT_LIMIT register bit 7. unit: bit mask */
+const IOUT_LIMIT_EN_MASK = 0x80;
+/** IOUT_LIMIT (TPS reg 0x02) current-limit code field. source: TPS55289 datasheet IOUT_LIMIT register bits 6:0. unit: bit mask */
+const IOUT_LIMIT_CODE_MASK = 0x7F;
+/** VOUT_SR (TPS reg 0x03) OCP_DELAY[5:4] + SR[1:0] fields together. source: TPS55289 datasheet VOUT_SR register. unit: bit mask */
+const VOUT_SR_FIELDS_MASK = 0x33;
+/** VOUT_SR (TPS reg 0x03) OCP_DELAY field, bits 5:4. source: TPS55289 datasheet VOUT_SR register. unit: bit mask */
+const VOUT_SR_OCP_DELAY_MASK = 0x30;
+/** VOUT_SR (TPS reg 0x03) slew-rate field, bits 1:0 (also the 2-bit index mask after shifting OCP_DELAY down). source: TPS55289 datasheet VOUT_SR register. unit: bit mask */
+const VOUT_SR_SLEW_MASK = 0x03;
+/** Entries requested per CH_GET_INA219 page: one per board slot of a controller. source: backend page size = all boards of one controller. unit: entries */
+const INA219_PAGE_MAX_ENTRIES = MUX_CHANNELS * MUX_POSITIONS_PER_CHANNEL;
+/** Default arg-field value remembered for the IDLE state. source: GUI default. unit: mA */
+const ARG_DEFAULT_IDLE_MA = 1000;
+/** Default arg-field value remembered for the ACTIVE state. source: GUI default. unit: mA */
+const ARG_DEFAULT_ACTIVE_MA = 3000;
+/** Default arg-field value remembered for the VOLTAGE state. source: GUI default. unit: mV */
+const ARG_DEFAULT_VOLTAGE_MV = 800;
+/** Elapsed times below this show one decimal in the seconds readout. source: design choice. unit: ms */
+const SECS_ONE_DECIMAL_BELOW_MS = 10000;
+/** Lost-board names listed in the status line before an ellipsis. source: design choice. unit: boards */
+const LOST_LIST_MAX = 8;
+/** Filament impedance sweep: shortest allowed dwell per step. source: design choice. unit: ms */
+const Z_DWELL_MIN_MS = 100;
+/** Filament impedance sweep: dwell used when the field is empty. source: design choice (matches the field default). unit: s */
+const Z_DWELL_DEFAULT_S = 3;
+/** Filament impedance sweep: first voltage step. source: design choice (sweep 0.8 to 1.5 V). unit: mV */
+const Z_START_MV = 800;
+/** Filament impedance sweep: minimum span from start to end voltage. source: design choice. unit: mV */
+const Z_MIN_SPAN_MV = 100;
+/** Filament impedance sweep: end voltage used when the field is empty. source: design choice (matches the field default). unit: V */
+const Z_END_DEFAULT_V = 1.5;
+/** Filament impedance sweep: largest allowed voltage step. source: design choice. unit: mV */
+const Z_STEP_MAX_MV = 1000;
+/** Filament impedance sweep: smallest allowed voltage step. source: design choice. unit: mV */
+const Z_STEP_MIN_MV = 10;
+/** Filament impedance sweep: step used when the field is empty. source: design choice (matches the field default). unit: V */
+const Z_STEP_DEFAULT_V = 0.1;
+/** Impedance plot: padding left of and below the axes. source: design choice. unit: px */
+const Z_PLOT_PAD_PX = 26;
+/** Impedance plot: margin above the axes and right of the plot. source: design choice. unit: px */
+const Z_PLOT_MARGIN_PX = 6;
+/** Impedance plot: axis range headroom above the largest point. source: design choice. unit: ratio */
+const Z_AXIS_HEADROOM = 1.1;
+/** Impedance plot: "I (A)" label distance from the right edge. source: design choice. unit: px */
+const Z_I_LABEL_RIGHT_PX = 34;
+/** Impedance plot: "I (A)" label distance from the bottom edge. source: design choice. unit: px */
+const Z_I_LABEL_BOTTOM_PX = 8;
+/** Impedance plot: "V" label x position. source: design choice. unit: px */
+const Z_V_LABEL_X_PX = 6;
+/** Impedance plot: "V" label y position. source: design choice. unit: px */
+const Z_V_LABEL_Y_PX = 14;
+/** Impedance plot: fitted-curve line width. source: design choice. unit: px */
+const Z_FIT_LINE_WIDTH_PX = 1.2;
+/** Impedance plot: line segments used to draw the fitted curve. source: design choice. unit: segments */
+const Z_FIT_SEGMENTS = 60;
+/** Attempts for a DS3502 wiper set before giving up. source: design choice. unit: attempts */
+const DS3502_SET_ATTEMPTS = 8;
+/** Backoff between DS3502 wiper-set retries. source: design choice. unit: ms */
+const DS3502_SET_RETRY_MS = 600;
+/** Pause between transient-busy retries of a power command. source: design choice. unit: ms */
+const POWER_CMD_RETRY_MS = 200;
+/** Switches toggled between re-arms of the auto-expiring poll pause during the toggle test. source: design choice (one channel of boards). unit: switches */
+const TOGGLE_TEST_REPAUSE_EVERY = 8;
+
+let pwTarget = 1;                      // selected controller (1 or 2) — boards/HV-grid
+
 // The STM32 (HV monitor/setpoints + ADC waveform/pulses) lives only on the MASTER
 // controller; those calls route there regardless of the selected target.
 const masterId = () => state.master || 1;
@@ -26,17 +104,19 @@ const masterConnected = () => !!connectedSet[masterId()];
 // (state.scheduleRunning, set by app.js's run monitor): that already has its
 // own dedicated status polling, so the boards matrix doesn't need to chase
 // 10 Hz too and compete for the link with firing.
-const POLL_MS_FAST = 250;   // = backend MONITOR_PERIOD_S: faster would only re-read the same snapshot
+/** Fast board-poll period; faster would only re-read the same snapshot. source: backend MONITOR_PERIOD_S = 0.25 s (tools/ct_gui/ct/server/_monitor.py). unit: ms */
+const POLL_MS_FAST = 250;
+/** Board-poll period while a hardware schedule is armed/running. source: design choice. unit: ms */
 const POLL_MS_RUN = 500;
 const pollMs = () => (state.scheduleRunning ? POLL_MS_RUN : POLL_MS_FAST);
-const pollHz = () => Math.round(1000 / pollMs());
+const pollHz = () => Math.round(MS_PER_S / pollMs());
 const powerCmd = (command, extra) => postJ('/api/power-cmd', { controller: pwTarget, command, ...extra });
 
 // ---- boards matrix ----------------------------------------------------------
 // 64 placeholder boards so the 8×8 grid always renders, even disconnected.
 function emptyBoards() {
   const out = [];
-  for (let ch = 0; ch < 8; ch++) for (let mux = 0; mux < 8; mux++) {
+  for (let ch = 0; ch < MUX_CHANNELS; ch++) for (let mux = 0; mux < MUX_POSITIONS_PER_CHANNEL; mux++) {
     out.push({
       channel: ch, mux_port: mux, label: `CH${ch + 1}.${mux + 1}`,
       present: false, tps_present: false, ina_present: false,
@@ -50,16 +130,24 @@ let boardCache = emptyBoards();         // 64 board objects from /api/board-snap
 let boardPrimary = { channel: 0, mux_port: 0 };
 
 // TPS register read-back: OCP threshold (reg 0x02) + VOUT_SR (reg 0x03).
+/** OCP delay labels indexed by VOUT_SR OCP_DELAY[5:4]. source: TPS55289 datasheet. unit: us / ms (text) */
 const OCP_DELAY_LABELS = ['128 µs', '3.07 ms', '6.14 ms', '12.3 ms'];
+/** Output slew-rate labels indexed by VOUT_SR SR[1:0]. source: TPS55289 datasheet. unit: mV/us (text) */
 const SLEW_LABELS = ['1.25', '2.5', '5', '10'];
-const OCP_MA_PER_CODE = 0.5 / 0.015;     // 0.5 mV LSB / 0.015 Ω sense ≈ 33.3 mA/code
-const V_MAX_MV = 15000;                   // kCurrentLoopMaxMv
-const OCP_MAX_MA = Math.round(0x7F * OCP_MA_PER_CODE);  // ~4233 mA (IOUT_LIMIT ceiling)
-const I_MAX_MA = OCP_MAX_MA;              // current capability = hardware ceiling 4233 mA
+/** IOUT_LIMIT current per register code: 0.5 mV LSB / 0.015 ohm sense = 33.3 mA/code. source: TPS55289 datasheet + board sense resistor. unit: mA/code */
+const OCP_MA_PER_CODE = 0.5 / 0.015;
+/** Highest voltage the current loop may command. source: firmware kCurrentLoopMaxMv. unit: mV */
+const V_MAX_MV = 15000;
+/** IOUT_LIMIT ceiling, about 4233 mA. source: TPS55289 7-bit IOUT_LIMIT code * OCP_MA_PER_CODE. unit: mA */
+const OCP_MAX_MA = Math.round(IOUT_LIMIT_CODE_MASK * OCP_MA_PER_CODE);
+/** Current capability = hardware ceiling 4233 mA. source: OCP_MAX_MA. unit: mA */
+const I_MAX_MA = OCP_MAX_MA;
 
 // power-state ladder (CH_SET_POWER_STATE arg = mA for Idle/Active, mV for Voltage)
+/** Power-state codes of the CH_SET_POWER_STATE ladder. source: firmware power-state enum (STOP 1 .. VOLTAGE 6; see PS_NAME). unit: state code */
 const STATE_STANDBY = 3, STATE_IDLE = 4, STATE_ACTIVE = 5, STATE_VOLTAGE = 6;
-const PS_NAME = { 1: 'STOP', 2: 'SLEEP', 3: 'STANDBY', 4: 'IDLE', 5: 'ACTIVE', 6: 'VOLTAGE' };
+/** Power-state code -> name. source: firmware power-state enum. unit: state code */
+const PS_NAME ={ 1: 'STOP', 2: 'SLEEP', 3: 'STANDBY', 4: 'IDLE', 5: 'ACTIVE', 6: 'VOLTAGE' };
 let bmState = STATE_IDLE;
 // Batch power-state selector (applies to every selected board), independent of
 // the single-board one above — same UI reflection logic, parameterized (was
@@ -97,7 +185,7 @@ function reflectBatchStateArg() {
 // and reflects the UI. Shared by the single-board and batch selectors, each
 // with its own state variable (via getState/setState) and its own memory.
 function wireStateSeg(segSel, dataAttr, argId, getState, setState, reflect) {
-  const memory = { [STATE_IDLE]: 1000, [STATE_ACTIVE]: 3000, [STATE_VOLTAGE]: 800 };
+  const memory = { [STATE_IDLE]: ARG_DEFAULT_IDLE_MA, [STATE_ACTIVE]: ARG_DEFAULT_ACTIVE_MA, [STATE_VOLTAGE]: ARG_DEFAULT_VOLTAGE_MV };
   document.querySelectorAll(segSel).forEach((b) =>
     b.addEventListener('click', () => {
       const prev = getState();
@@ -131,8 +219,8 @@ const chEnabled = (ch) => !!((state.channelMask >> ch) & 1);
 function pruneMaskedSelection() {
   for (const k of [...boardSel]) if (!chEnabled(keyTo(k).channel)) boardSel.delete(k);
   if (!chEnabled(boardPrimary.channel)) {
-    let ch = 0; while (ch < 8 && !chEnabled(ch)) ch++;
-    boardPrimary = { channel: ch < 8 ? ch : 0, mux_port: 0 };
+    let ch = 0; while (ch < MUX_CHANNELS && !chEnabled(ch)) ch++;
+    boardPrimary = { channel: ch < MUX_CHANNELS ? ch : 0, mux_port: 0 };
   }
 }
 
@@ -142,7 +230,7 @@ function pruneMaskedSelection() {
 export function renderMaskBits(containerId) {
   const el = $p(containerId); if (!el) return;
   el.innerHTML = '';
-  for (let ch = 0; ch < 8; ch++) {
+  for (let ch = 0; ch < MUX_CHANNELS; ch++) {
     const b = document.createElement('button');
     b.className = 'mask-bit' + (chEnabled(ch) ? ' on' : '');
     b.textContent = ch + 1;
@@ -166,6 +254,7 @@ state.renderBoardMask = () => {
   pruneHvMaskedSelection(); renderMaskBits('hvMaskBits'); renderHvGrid();
 };
 
+/** Markup of the Boards card. source: design choice (DOM ids are wired in wireBoards). unit: HTML */
 const BOARDS_HTML = `
   <div class="legend bm-legend">
     <span class="legend-item"><span class="dot on">P</span> present</span>
@@ -362,6 +451,7 @@ function buildTileParts(tile) {
 }
 
 // Short power-state labels for the tile chip (full name in the tooltip).
+/** Power-state name -> short label for the narrow board cells. source: design choice. unit: text */
 const PS_SHORT = { STOP: 'STOP', SLEEP: 'SLEEP', STANDBY: 'STBY', IDLE: 'IDLE', 'IDLE(V)': 'IDLE V', ACTIVE: 'ACTIVE', VOLTAGE: 'VOLT' };
 
 function renderBoardGrid() {
@@ -380,20 +470,20 @@ function renderBoardGrid() {
     let tile = boardTiles.get(k);
     if (!tile) {
       tile = document.createElement('div');
-      const channel = b.channel, mux_port = b.mux_port;   // fixed identity, captured once
+      const channel = b.channel, muxPort = b.mux_port;   // fixed identity, captured once
       tile.addEventListener('click', (e) => {
         if (!chEnabled(channel)) return;                  // masked-off channel: non-selectable
         if (e.shiftKey) {
           // Rectangular block from the anchor (boardPrimary) to this cell —
           // selects every enabled board in channels [r0..r1] × ports [c0..c1].
-          selectRect(boardSel, boardPrimary, { channel, mux_port }, 'channel', 'mux_port', chEnabled);
+          selectRect(boardSel, boardPrimary, { channel, mux_port: muxPort }, 'channel', 'mux_port', chEnabled);
           renderBoardGrid();                               // anchor stays put so the block can be re-dragged
         } else if (e.ctrlKey || e.metaKey) {
           if (boardSel.has(k)) boardSel.delete(k); else boardSel.add(k);
-          boardPrimary = { channel, mux_port };   // move anchor for the next shift-block
+          boardPrimary = { channel, mux_port: muxPort };   // move anchor for the next shift-block
           renderBoardGrid();
         } else {
-          boardSel.clear(); boardSel.add(k); boardPrimary = { channel, mux_port };
+          boardSel.clear(); boardSel.add(k); boardPrimary = { channel, mux_port: muxPort };
           renderBoardGrid(); renderOneBoard(); readTpsRegs(); readStartupOcp();   // read OCP/delay/slew + startup OCP
         }
       });
@@ -435,7 +525,7 @@ function renderBoardGrid() {
     // A lost/dark board's last V/I are not current -- show the failure instead.
     const showVi = (b.present || b.unregulated) && !b.lost && !b.channel_dark;
     p.dash.hidden = showVi; p.vSpan.hidden = !showVi; p.iSpan.hidden = !showVi;
-    const secs = (ms) => (ms == null ? '?' : (ms / 1000).toFixed(ms < 10000 ? 1 : 0));
+    const secs = (ms) => (ms == null ? '?' : (ms / MS_PER_S).toFixed(ms < SECS_ONE_DECIMAL_BELOW_MS ? 1 : 0));
     p.dash.textContent = b.channel_dark ? 'dark' : b.lost ? `lost ${secs(b.lost_for_ms)}s` : '—';
     tile.title = b.gate_stuck
       ? `${b.label} (filament #${b.fid}): its MOSFET gate reads ON on BOTH feedback sources (165 Vg + TCA9554) `
@@ -461,7 +551,7 @@ function renderBoardGrid() {
     if (showVi) {
       // null = not a reading (aged out / not measured) -- shown as a dash,
       // never as 0 V / 0 mA.
-      p.vSpan.textContent = b.bus_mV == null ? '— V' : (b.bus_mV / 1000).toFixed(2) + ' V';
+      p.vSpan.textContent = b.bus_mV == null ? '— V' : (b.bus_mV / MV_PER_V).toFixed(2) + ' V';
       p.iSpan.textContent = b.current_mA == null ? '— mA' : b.current_mA + ' mA';
     }
   }
@@ -483,29 +573,29 @@ function renderOneBoard() {
   badge('bmbIso', b && b.iso_enabled, false, !b || b.iso_enabled_valid);
   badge('bmbFault', b && b.tps_fault, b && b.tps_fault, !b || b.tps_fault_valid);
   const v = (b && b.present) ? b.bus_mV : null, i = (b && b.present) ? b.current_mA : null;
-  $p('bmOneV').textContent = v != null ? (v / 1000).toFixed(3) + ' V' : '—';
+  $p('bmOneV').textContent = v != null ? (v / MV_PER_V).toFixed(3) + ' V' : '—';
   $p('bmOneI').textContent = i != null ? i + ' mA' : '—';
-  const P = (v != null && i) ? (v * i / 1e6) : null;                                            // P = V·I (W)
+  const P = (v != null && i) ? (v * i / MVMA_PER_W) : null;                                     // P = V·I (W)
   $p('bmOneP').textContent = P != null ? P.toFixed(2) + ' W' : '—';
   // Below 0.1 W the V/I resistance (and the temperature derived from it) is
   // dominated by sense noise/offset, so report Load R and Temp as invalid.
-  const R = (P != null && P >= 0.1) ? (v / i) : null;                                          // R = V/I (Ω)
+  const R = (P != null && P >= R_MIN_POWER_W) ? (v / i) : null;                                          // R = V/I (Ω)
   $p('bmOneR').textContent = R != null ? R.toFixed(2) + ' Ω' : '—';
-  const R0room = +$p('bmZR0').value;
-  const T = R != null ? estimateTempK(R, R0room) : null;
-  const ratio = (R != null && R0room > 0) ? R / R0room : null;
+  const r0room = +$p('bmZR0').value;
+  const T = R != null ? estimateTempK(R, r0room) : null;
+  const ratio = (R != null && r0room > 0) ? R / r0room : null;
   $p('bmOneT').textContent = T != null ? `${Math.round(T)} K · ${ratio.toFixed(1)}` : '—';
 }
 
 // Tungsten filament temperature from R(T)/R0 = -0.524 + 4.66e-3·T + 2.84e-7·T²
 // (T in K). Solve the quadratic for the positive root; R0 = room-temp resistance.
-function estimateTempK(R, R0room) {
-  if (!(R > 0) || !(R0room > 0)) return null;
-  const ratio = R / R0room;
-  const A = 2.84e-7, B = 4.66e-3, C = -0.524 - ratio;
-  const disc = B * B - 4 * A * C;
+function estimateTempK(R, r0room) {
+  if (!(R > 0) || !(r0room > 0)) return null;
+  const ratio = R / r0room;
+  const qa = TUNGSTEN_R_QUAD_PER_K2, qb = TUNGSTEN_R_LIN_PER_K, qc = TUNGSTEN_R_OFFSET - ratio;
+  const disc = qb * qb - 4 * qa * qc;
   if (disc < 0) return null;
-  const T = (-B + Math.sqrt(disc)) / (2 * A);
+  const T = (-qb + Math.sqrt(disc)) / (2 * qa);
   return T > 0 ? T : null;
 }
 
@@ -526,13 +616,13 @@ async function readTpsRegs(silent) {
     const sr = await powerCmd('CH_READ_TPS_REGISTER', { ...t, reg: 0x03, width_bytes: 1 });
     const od = ocp.response && ocp.response.decoded, sd = sr.response && sr.response.decoded;
     if (od && od.value != null) {
-      const ov = od.value & 0xFF;
-      $p('bmOcpRead').textContent = (ov & 0x80) ? Math.round((ov & 0x7F) * OCP_MA_PER_CODE) + ' mA' : 'off';
+      const ov = od.value & REG_BYTE_MASK;
+      $p('bmOcpRead').textContent = (ov & IOUT_LIMIT_EN_MASK) ? Math.round((ov & IOUT_LIMIT_CODE_MASK) * OCP_MA_PER_CODE) + ' mA' : 'off';
     } else if (!silent) { $p('bmOcpRead').textContent = '—'; }
     if (sd && sd.value != null) {
-      const sv = sd.value & 0xFF;
-      $p('bmDelayRead').textContent = OCP_DELAY_LABELS[(sv >> 4) & 0x03];
-      $p('bmSlewRead').textContent = SLEW_LABELS[sv & 0x03] + ' mV/µs';
+      const sv = sd.value & REG_BYTE_MASK;
+      $p('bmDelayRead').textContent = OCP_DELAY_LABELS[(sv >> 4) & VOUT_SR_SLEW_MASK];
+      $p('bmSlewRead').textContent = SLEW_LABELS[sv & VOUT_SR_SLEW_MASK] + ' mV/µs';
     } else if (!silent) { $p('bmDelayRead').textContent = '—'; $p('bmSlewRead').textContent = '—'; }
   } finally { tpsBusy = false; }
 }
@@ -554,42 +644,42 @@ function zMathML(a, R0) {
 
 function drawZ() {
   const c = $p('bmZCanvas'); if (!c) return;
-  const ctx = c.getContext('2d'), W = c.width, H = c.height, pad = 26;
+  const ctx = c.getContext('2d'), W = c.width, H = c.height, pad = Z_PLOT_PAD_PX;
   ctx.clearRect(0, 0, W, H); ctx.fillStyle = '#070b0e'; ctx.fillRect(0, 0, W, H);
   if (!zPoints.length) return;
-  const iMax = Math.max(...zPoints.map((p) => p.i)) * 1.1 || 1;
-  const vMax = Math.max(...zPoints.map((p) => p.v)) * 1.1 || 1;
-  const X = (i) => pad + (i / iMax) * (W - pad - 6);
-  const Y = (v) => H - pad - (v / vMax) * (H - pad - 6);
-  ctx.strokeStyle = '#243038'; ctx.beginPath(); ctx.moveTo(pad, 6); ctx.lineTo(pad, H - pad); ctx.lineTo(W - 6, H - pad); ctx.stroke();
-  ctx.fillStyle = '#8b97a0'; ctx.font = '9px monospace'; ctx.fillText('I (A)', W - 34, H - 8); ctx.fillText('V', 6, 14);
+  const iMax = Math.max(...zPoints.map((p) => p.i)) * Z_AXIS_HEADROOM || 1;
+  const vMax = Math.max(...zPoints.map((p) => p.v)) * Z_AXIS_HEADROOM || 1;
+  const xPx = (i) => pad + (i / iMax) * (W - pad - Z_PLOT_MARGIN_PX);
+  const yPx = (v) => H - pad - (v / vMax) * (H - pad - Z_PLOT_MARGIN_PX);
+  ctx.strokeStyle = '#243038'; ctx.beginPath(); ctx.moveTo(pad, Z_PLOT_MARGIN_PX); ctx.lineTo(pad, H - pad); ctx.lineTo(W - Z_PLOT_MARGIN_PX, H - pad); ctx.stroke();
+  ctx.fillStyle = '#8b97a0'; ctx.font = '9px monospace'; ctx.fillText('I (A)', W - Z_I_LABEL_RIGHT_PX, H - Z_I_LABEL_BOTTOM_PX); ctx.fillText('V', Z_V_LABEL_X_PX, Z_V_LABEL_Y_PX);
   if (zFit) {   // fitted curve V = (a·I² + R0)·I
-    ctx.strokeStyle = '#f2c14e'; ctx.lineWidth = 1.2; ctx.beginPath();
-    for (let n = 0; n <= 60; n++) { const i = (n / 60) * iMax, v = (zFit.a * i * i + zFit.R0) * i; n ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v)); }
+    ctx.strokeStyle = '#f2c14e'; ctx.lineWidth = Z_FIT_LINE_WIDTH_PX; ctx.beginPath();
+    for (let n = 0; n <= Z_FIT_SEGMENTS; n++) { const i = (n / Z_FIT_SEGMENTS) * iMax, v = (zFit.a * i * i + zFit.R0) * i; n ? ctx.lineTo(xPx(i), yPx(v)) : ctx.moveTo(xPx(i), yPx(v)); }
     ctx.stroke();
   }
   ctx.fillStyle = '#3fb6a0';
-  for (const p of zPoints) { ctx.beginPath(); ctx.arc(X(p.i), Y(p.v), 3, 0, 2 * Math.PI); ctx.fill(); }
+  for (const p of zPoints) { ctx.beginPath(); ctx.arc(xPx(p.i), yPx(p.v), 3, 0, 2 * Math.PI); ctx.fill(); }
 }
 
 async function measureImpedance() {
   if (!boardTargetConnected()) { $p('bmZResult').textContent = `Power ${pwTarget} not connected`; return; }
   const ch = boardPrimary.channel, mux = boardPrimary.mux_port;
-  const dwell = Math.max(100, Math.round((+$p('bmZDwell').value || 3) * 1000));   // seconds → ms
-  const startMv = 800;
-  const endMv = Math.min(V_MAX_MV, Math.max(startMv + 100, Math.round((+$p('bmZEndV').value || 1.5) * 1000)));
-  const stepMv = Math.min(1000, Math.max(10, Math.round((+$p('bmZStepV').value || 0.1) * 1000)));   // step ≤ 1 V
+  const dwell = Math.max(Z_DWELL_MIN_MS, Math.round((+$p('bmZDwell').value || Z_DWELL_DEFAULT_S) * MS_PER_S));   // seconds → ms
+  const startMv = Z_START_MV;
+  const endMv = Math.min(V_MAX_MV, Math.max(startMv + Z_MIN_SPAN_MV, Math.round((+$p('bmZEndV').value || Z_END_DEFAULT_V) * MV_PER_V)));
+  const stepMv = Math.min(Z_STEP_MAX_MV, Math.max(Z_STEP_MIN_MV, Math.round((+$p('bmZStepV').value || Z_STEP_DEFAULT_V) * MV_PER_V)));   // step ≤ 1 V
   const setV = (mv) => postJ('/api/cmd', { controller: pwTarget, command: 'CH_SET_POWER_STATE', channel: ch, mux_port: mux, state: STATE_VOLTAGE, arg: mv });
   zPoints = []; zFit = null;
   $p('bmZMeasure').disabled = true;
   try {
     for (let mv = startMv; mv <= endMv; mv += stepMv) {
       await setV(mv);
-      $p('bmZResult').textContent = `sweeping ${mv} mV… (dwell ${(dwell / 1000).toFixed(1)} s)`;
+      $p('bmZResult').textContent = `sweeping ${mv} mV… (dwell ${(dwell / MS_PER_S).toFixed(1)} s)`;
       await sleep(dwell);
       const r = await powerCmd('CH_GET_INA219', { target: 'single', channel: ch, mux_port: mux });
       const d = r.response && r.response.decoded;
-      if (d && d.present && d.current_mA > 0) { zPoints.push({ v: d.bus_mV / 1000, i: d.current_mA / 1000 }); drawZ(); }
+      if (d && d.present && d.current_mA > 0) { zPoints.push({ v: d.bus_mV / MV_PER_V, i: d.current_mA / MA_PER_A }); drawZ(); }
     }
   } finally {
     // Back to STANDBY (the firmware's own 0.8 V detection floor) -- a ladder
@@ -618,7 +708,7 @@ async function readStartupOcp() {
   const j = await postJ('/api/cmd', { controller: pwTarget, command: 'CH_STARTUP_OCP' });
   const raw = j.response && j.response.raw;
   if (raw && raw[0] === 0 && raw.length >= 3) {
-    const ma = raw[1] | (raw[2] << 8);
+    const ma = raw[1] | (raw[2] << BITS_PER_BYTE);
     $p('bmStartOcpRead').textContent = ma + ' mA';
     $p('bmStartOcpMetric').textContent = ma + ' mA';
     $p('bmStartOcp').value = ma;
@@ -668,7 +758,7 @@ async function refreshBoards() {
   const lost = boardCache.filter((b) => b.lost).map((b) => b.label);
   const dark = j.dark_channels && j.dark_channels.length ? ` · DARK: CH${j.dark_channels.join(', CH')}` : '';
   bmMsg(`Power ${pwTarget} — ${boardCache.filter((b) => b.present).length}/64 present`
-    + (lost.length ? ` · ⚠ ${lost.length} LOST (retrying): ${lost.slice(0, 8).join(', ')}${lost.length > 8 ? ' …' : ''}` : '')
+    + (lost.length ? ` · ⚠ ${lost.length} LOST (retrying): ${lost.slice(0, LOST_LIST_MAX).join(', ')}${lost.length > LOST_LIST_MAX ?' …' : ''}` : '')
     + dark + ` · current refresh ${pollHz()} Hz.`);
 }
 state.refreshBoards = refreshBoards;
@@ -686,8 +776,8 @@ const batchExtra = () => ({ board_mask: boardMask() });
 // board. Register write is single-board only, so batch loops this per board.
 async function voutSrOne({ channel, mux_port }, ocp, sr) {
   const rd = await powerCmd('CH_READ_TPS_REGISTER', { target: 'single', channel, mux_port, reg: 0x03, width_bytes: 1 });
-  const cur = ((rd.response && rd.response.decoded && rd.response.decoded.value) || 0) & 0xFF;
-  const next = (cur & ~0x33) | ((ocp << 4) & 0x30) | (sr & 0x03);
+  const cur = ((rd.response && rd.response.decoded && rd.response.decoded.value) || 0) & REG_BYTE_MASK;
+  const next = (cur & ~VOUT_SR_FIELDS_MASK) | ((ocp << 4) & VOUT_SR_OCP_DELAY_MASK) | (sr & VOUT_SR_SLEW_MASK);
   const j = await powerCmd('CH_WRITE_TPS_REGISTER', { target: 'single', channel, mux_port, reg: 0x03, width_bytes: 1, value: next });
   return j.ok;
 }
@@ -700,11 +790,11 @@ function wireBoards() {
   const anchorFromSel = () => {
     const ks = [...boardSel].sort();
     if (ks.length) { boardPrimary = keyTo(ks[0]); return; }
-    let c = 0; while (c < 8 && !chEnabled(c)) c++;
-    boardPrimary = { channel: c < 8 ? c : 0, mux_port: 0 };
+    let c = 0; while (c < MUX_CHANNELS && !chEnabled(c)) c++;
+    boardPrimary = { channel: c < MUX_CHANNELS ? c : 0, mux_port: 0 };
   };
   $p('bmSelPresent').onclick = () => { boardSel.clear(); boardCache.forEach((b) => b.present && chEnabled(b.channel) && boardSel.add(bKey(b))); anchorFromSel(); renderBoardGrid(); };
-  $p('bmSelAll').onclick = () => { boardSel.clear(); for (let c = 0; c < 8; c++) { if (!chEnabled(c)) continue; for (let m = 0; m < 8; m++) boardSel.add(`${c}.${m}`); } anchorFromSel(); renderBoardGrid(); };
+  $p('bmSelAll').onclick = () => { boardSel.clear(); for (let c = 0; c < MUX_CHANNELS; c++) { if (!chEnabled(c)) continue; for (let m = 0; m < MUX_POSITIONS_PER_CHANNEL; m++) boardSel.add(`${c}.${m}`); } anchorFromSel(); renderBoardGrid(); };
   $p('bmSelClear').onclick = () => { boardSel.clear(); anchorFromSel(); renderBoardGrid(); };
   // Dead list from the matrix: the selected cells' FIDs (cells with no FID,
   // i.e. no filament mapped there, are left out and said so).
@@ -765,7 +855,7 @@ function wireBoards() {
   $p('bmIsoOff').onclick = () => run(powerCmd('CH_SET_ISO_ENABLE', { ...batchExtra(), enable: false }));
   $p('bmTpsOn').onclick = () => run(powerCmd('CH_SET_TPS_ENABLE', { ...batchExtra(), enable: true }));
   $p('bmTpsOff').onclick = () => run(powerCmd('CH_SET_TPS_ENABLE', { ...batchExtra(), enable: false }));
-  $p('bmReadIna').onclick = () => runLive(powerCmd('CH_GET_INA219', { ...batchExtra(), page_start: 0, max_entries: 64 }));
+  $p('bmReadIna').onclick = () => runLive(powerCmd('CH_GET_INA219', { ...batchExtra(), page_start: 0, max_entries: INA219_PAGE_MAX_ENTRIES }));
   $p('bmSetV').onclick = () => run(powerCmd('CH_SET_TPS_VOLTAGE', { ...batchExtra(), millivolts: Math.min(V_MAX_MV, +$p('bmTpsMv').value), enable_after_set: true }));
   $p('bmSetOcp').onclick = () => run(powerCmd('CH_SET_TPS_OCP_THRESHOLD', { ...batchExtra(), threshold_mA: Math.min(OCP_MAX_MA, +$p('bmOcp').value) }));
   $p('bmOneIsoOn').onclick = () => run(powerCmd('CH_SET_ISO_ENABLE', { ...single(), enable: true }));
@@ -843,14 +933,15 @@ const hvBit = (m, ch, b) => (m[ch] >> b) & 1;
 function pruneHvMaskedSelection() {
   for (const k of [...hvSel]) if (!chEnabled(keyTo(k).channel)) hvSel.delete(k);
   if (!chEnabled(hvPrimary.channel)) {
-    let ch = 0; while (ch < 8 && !chEnabled(ch)) ch++;
-    hvPrimary = { channel: ch < 8 ? ch : 0, bit: 0 };
+    let ch = 0; while (ch < MUX_CHANNELS && !chEnabled(ch)) ch++;
+    hvPrimary = { channel: ch < MUX_CHANNELS ? ch : 0, bit: 0 };
   }
 }
 
 // Setpoint rows + enable buttons, rendered twice: the Direct Power Control HV
 // card (suffix='') and index.html's "HV Control & Monitor" card (suffix='2').
 // One template and one set of handlers (HV_SUFFIXES) -- only the ids differ.
+/** Element-id suffixes of the two HV cards (Direct Power Control '' and index.html's '2'). source: index.html element ids. unit: id suffix */
 const HV_SUFFIXES = ['', '2'];
 function hvSetpointRowsHtml(suffix) {
   return `
@@ -888,6 +979,7 @@ function hvEnableRowHtml(suffix) {
     <div id="dsStatus${suffix}" class="summary"></div>`;
 }
 
+/** Markup of the HV card. source: design choice (DOM ids are wired in wireHv). unit: HTML */
 const HV_HTML = `
   <div class="batch-box">
     <div class="block-title">HV grid <button id="hvMonitor" class="xs">Monitor: ON</button> <span class="hint">click=toggle · shift/ctrl=multi</span></div>
@@ -1028,11 +1120,11 @@ const HV_HTML = `
 // the transient.
 async function ds3502SetRetry(ch, wiper, label) {
   let j;
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < DS3502_SET_ATTEMPTS; i++) {
     j = await postJ('/api/stm32/ds3502-set', { controller: masterId(), ch, wiper });
-    if (j.ok || j.status !== 502) return j;     // only retry the busy-bus 502
-    hvFb(`${label}: HV loop busy on I²C, retrying ${i + 1}/8…`);
-    await sleep(600);
+    if (j.ok || j.status !== HTTP_STATUS_BAD_GATEWAY) return j;     // only retry the busy-bus 502
+    hvFb(`${label}: HV loop busy on I²C, retrying ${i + 1}/${DS3502_SET_ATTEMPTS}…`);
+    await sleep(DS3502_SET_RETRY_MS);
   }
   return j;
 }
@@ -1041,7 +1133,7 @@ function renderHvGrid() {
   const grid = $p('hvGrid'); if (!grid) return;
   grid.innerHTML = '';
   let on = 0, mm = 0;
-  for (let ch = 0; ch < 8; ch++) for (let b = 0; b < 8; b++) {
+  for (let ch = 0; ch < MUX_CHANNELS; ch++) for (let b = 0; b < MUX_POSITIONS_PER_CHANNEL; b++) {
     const d = hvBit(hvDesired, ch, b), f = hvBit(hvFeedback, ch, b), mis = d !== f;
     if (d) on++; if (mis && chEnabled(ch)) mm++;
     const k = `${ch}.${b}`;
@@ -1082,7 +1174,7 @@ function renderHvGrid() {
     grid.appendChild(tile);
   }
   // HV grid refreshes once every POLL_PHASES base ticks (see pollPower), not every tick.
-  const hvRefreshS = ((pollMs() * POLL_PHASES) / 1000).toFixed(1) + ' s';
+  const hvRefreshS = ((pollMs() * POLL_PHASES) / MS_PER_S).toFixed(1) + ' s';
   const s = $p('hvStatus'); if (s) s.textContent = `${on}/64 on · ${mm} mismatch${hvMonitorOn ? ' · refresh ' + hvRefreshS : ' · monitor off'}`;
 }
 
@@ -1166,7 +1258,7 @@ async function powerCmdRetry(command, extra) {
   for (let i = 0; i < 4; i++) {
     r = await powerCmd(command, extra);
     if (!hvCmdTransient(r)) break;
-    await sleep(200);
+    await sleep(POWER_CMD_RETRY_MS);
   }
   return r;
 }
@@ -1204,9 +1296,9 @@ async function hvForceReadBit(c, b, value) {
 async function hvSwitchTest() {
   if (!boardTargetConnected()) { $p('hvStatus').textContent = 'connect the target controller first'; return; }
   const keys = [];
-  for (let c = 0; c < 8; c++) { if (!chEnabled(c)) continue; for (let b = 0; b < 8; b++) keys.push(`${c}.${b}`); }
+  for (let c = 0; c < MUX_CHANNELS; c++) { if (!chEnabled(c)) continue; for (let b = 0; b < MUX_POSITIONS_PER_CHANNEL; b++) keys.push(`${c}.${b}`); }
   if (!keys.length) { $p('hvStatus').textContent = 'all channels masked off — enable a channel first'; return; }
-  const nch = keys.length / 8;
+  const nch = keys.length / MUX_POSITIONS_PER_CHANNEL;
   if (!confirm(`Toggle test exercises every HV switch on ${nch} enabled channel(s) of P${pwTarget} (${keys.length} switches, ON→settled read-back→OFF). Best run with HV voltage at 0. Continue?`)) return;
   hvTest = new Map();
   hvTestAbort = false;
@@ -1219,7 +1311,7 @@ async function hvSwitchTest() {
     let i = 0;
     for (const k of keys) {
       if (hvTestAbort) { aborted = true; break; }
-      if (i++ % 8 === 0) pollPause(true);                  // re-arm the auto-expiring pause on long runs
+      if (i++ % TOGGLE_TEST_REPAUSE_EVERY === 0) pollPause(true);                 // re-arm the auto-expiring pause on long runs
       const [c, b] = k.split('.').map(Number);
       $p('hvStatus').textContent = `toggle test CH${c + 1}.${b + 1}… (${hvTest.size + 1}/${keys.length})`;
       const s1 = await hvForceReadBit(c, b, true);       // settled read #1
@@ -1268,6 +1360,92 @@ async function hvSwitchTest() {
       : `toggle test: all ${keys.length} switch(es) verified ✓`;
 }
 
+// ---- constants (second half) ----
+import { MV_PER_V, US_PER_MS, HEX_RADIX, DS3502_WIPER_MAX, SHV_NO_FILAMENT, SHV_VERIFY_MISMATCH_US } from './ct/constants.js';
+import { BITS_PER_BYTE, MA_PER_A } from './shared_constants.js';
+/** ms per second, for s <-> ms conversions in this half. source: SI. unit: ms/s */
+const HV_MS_PER_S = 1000;
+/** STM32 ADC window sample rate: 1 MSPS = 1000 samples per ms. source: STM32 hsadc config (1 MSPS). unit: samples/ms */
+const ADC_SAMPLES_PER_MS = 1000;
+/** Smallest ADC window the field accepts. source: design choice. unit: ms */
+const ADC_WIN_MIN_MS = 0.1;
+/** HTTP status the backend returns when the STM32 UART is busy. source: backend /api/stm32/hv-enable busy-bus reply. unit: HTTP status */
+const HTTP_STATUS_BAD_GATEWAY = 502;
+/** Wait between hv-enable retries; one STM32 firmware ACK window. source: STM32 firmware ACK window (250 ms). unit: ms */
+const HV_ENABLE_RETRY_MS = 250;
+/** ADS auto-read period while no schedule runs. source: design choice. unit: ms */
+const ADS_AUTO_POLL_MS = 100;
+/** Per-board test: longest wait for an HV setpoint to settle. source: design choice. unit: ms */
+const SB_HV_WAIT_TIMEOUT_MS = 8000;
+/** Per-board test: HV settle pause after writing the LUT wiper. source: design choice. unit: ms */
+const SB_HV_SETTLE_MS = 600;
+/** Per-board test: default steady-state wait timeout. source: design choice. unit: ms */
+const SB_STEADY_TIMEOUT_MS = 12000;
+/** Emission-voltage gate: minimum tolerance. source: design choice. unit: V */
+const SB_EMV_TOL_MIN_V = 8;
+/** Gate tolerance as a fraction of the target (emission V and heating mA). source: design choice. unit: fraction of target */
+const SB_TOL_FRAC = 0.05;
+/** Emission-voltage gate: minimum plateau band. source: design choice. unit: V */
+const SB_EMV_BAND_MIN_V = 3;
+/** Emission-voltage gate: plateau band as a fraction of the target. source: design choice. unit: fraction of target */
+const SB_EMV_BAND_FRAC = 0.02;
+/** Emission-voltage gate timeout (HV ramps take seconds). source: design choice. unit: ms */
+const SB_EMV_TIMEOUT_MS = 15000;
+/** Heating-current gate: minimum tolerance. source: design choice. unit: mA */
+const SB_HEAT_TOL_MIN_MA = 15;
+/** Heating-current gate: minimum plateau band. source: design choice. unit: mA */
+const SB_HEAT_BAND_MIN_MA = 8;
+/** Heating-current gate: plateau band as a fraction of the target. source: design choice. unit: fraction of target */
+const SB_HEAT_BAND_FRAC = 0.03;
+/** Heating-current gate timeout. source: design choice. unit: ms */
+const SB_HEAT_TIMEOUT_MS = 10000;
+/** Default pulse width for the per-board emission/calibration shots. source: design choice. unit: us */
+const SB_PULSE_WIDTH_DEFAULT_US = 1000;
+/** Calibration sweep default start voltage. source: design choice. unit: mV */
+const SB_CALIB_FROM_MV_DEFAULT = 800;
+/** Calibration sweep default end voltage. source: design choice. unit: mV */
+const SB_CALIB_TO_MV_DEFAULT = 3000;
+/** Calibration sweep default step. source: design choice. unit: mV */
+const SB_CALIB_STEP_MV_DEFAULT = 100;
+/** Calibration sweep default settle time per level. source: design choice. unit: ms */
+const SB_CALIB_SETTLE_MS_DEFAULT = 200;
+/** Float slack so the sweep's last level is included. source: design choice. unit: mV */
+const SB_SWEEP_EPS_MV = 1e-6;
+/** Impedance sweep start voltage. source: design choice. unit: mV */
+const SB_IMP_START_MV = 800;
+/** Impedance sweep default end voltage. source: design choice. unit: mV */
+const SB_IMP_END_MV_DEFAULT = 1500;
+/** Impedance sweep default step. source: design choice. unit: mV */
+const SB_IMP_STEP_MV_DEFAULT = 100;
+/** Impedance sweep shortest allowed dwell. source: design choice. unit: ms */
+const SB_IMP_DWELL_MIN_MS = 100;
+/** Impedance sweep default dwell per step. source: design choice. unit: s */
+const SB_IMP_DWELL_S_DEFAULT = 1.5;
+/** LUT calibration: number of wiper steps. source: design choice. unit: steps */
+const HV_LUT_CAL_STEPS = 10;
+/** LUT calibration: settle time per step. source: design choice. unit: ms */
+const HV_LUT_CAL_SETTLE_MS = 700;
+/** Max pulse events kept in the GUI list. source: design choice. unit: events */
+const PULSE_LIST_MAX = 4096;
+/** Shot-site label recompute period. source: design choice. unit: ms */
+const SHOT_SITE_REFRESH_MS = 2000;
+/** Shot status poll period. source: design choice. unit: ms */
+const SHOT_POLL_MS = 700;
+/** Default pulses count of a new ShV schedule row. source: design choice. unit: pulses */
+const SHV_ENTRY_PULSES_DEFAULT = 5;
+/** Default width of a new ShV schedule row. source: design choice. unit: us */
+const SHV_ENTRY_WIDTH_DEFAULT_US = 1000;
+/** ShV simulate status poll period. source: design choice. unit: ms */
+const SHV_SIM_POLL_MS = 400;
+/** Default width of the first capability-test row. source: design choice. unit: us */
+const SHV_CAP_WIDTH_FIRST_US = 500;
+/** Default width of the second capability-test row. source: design choice. unit: us */
+const SHV_CAP_WIDTH_SECOND_US = 1500;
+/** Sync card refresh period while open. source: design choice. unit: ms */
+const SYNC_REFRESH_MS = 1000;
+/** Main poll loop period. source: design choice. unit: ms */
+const MAIN_LOOP_MS = 1000;
+
 function wireHv() {
   $p('hvCard').innerHTML = HV_HTML;
   clampNumberInputs($p('hvCard'));
@@ -1309,15 +1487,15 @@ function wireHv() {
     if (hvMonitorOn) refreshHv(true);
   };
   $p('hvPulse').onclick = async () => {
-    const widthUs = +$p('hvPulseUs').value, verify_mode = +$p('hvPulseVerify').value;
-    const j = await powerCmd('HV_PULSE', { hv_mask: hvSelMask(), width_us: widthUs, verify_mode });
+    const widthUs = +$p('hvPulseUs').value, verifyMode = +$p('hvPulseVerify').value;
+    const j = await powerCmd('HV_PULSE', { hv_mask: hvSelMask(), width_us: widthUs, verify_mode: verifyMode });
     if (!j.ok) { $p('hvStatus').textContent = j.error || 'pulse failed'; refreshHv(); return; }
     // decoded.measured_width_us/on_error_mask/off_error_mask only come back
     // non-trivial for verify_mode Pre+Post(1)/Pre+Post+Level(2) — see
     // HvScheduleEngine::manualPulse on the RP2350; PostOnly never measures.
     const d = j.response && j.response.decoded;
     const parts = ['pulse fired'];
-    if (d && verify_mode > 0) {
+    if (d && verifyMode > 0) {
       parts.push(`measured ${d.measured_width_us} µs (requested ${widthUs})`);
       const bad = (mask) => (mask || []).some((b) => b !== 0);
       const onErr = bad(d.on_error_mask), offErr = bad(d.off_error_mask);
@@ -1338,17 +1516,17 @@ function wireHv() {
   // conversion (imported, not re-derived here); affine, so mean/min/max
   // map directly and pk-pk/σ scale by the slope (the DC offset cancels in
   // a difference/spread).
-  const EMI_MA_PER_COUNT = peakToMa(1) - peakToMa(0);
+  const emiMaPerCount = peakToMa(1) - peakToMa(0);
   $p('adcWinBtn').onclick = async () => {
-    const ms = Math.max(0.1, parseFloat($p('adcWinMs').value) || 1);
-    const n = Math.max(1, Math.round(ms * 1000));   // 1 MSPS → samples
+    const ms = Math.max(ADC_WIN_MIN_MS, parseFloat($p('adcWinMs').value) || 1);
+    const n = Math.max(1, Math.round(ms * ADC_SAMPLES_PER_MS));   // 1 MSPS → samples
     const st = $p('adcWinStatus');
     const measure = async () => { try { return await (await fetch(`/api/stm32/adc-window?n=${n}`)).json(); } catch (e) { return { ok: false, error: String(e) }; } };
     st.textContent = 'measuring…';
     const j = await measure();         // backend arms the ADC itself if it's idle
     if (!j.ok) { st.textContent = `ADC summary failed: ${j.error || 'is the ADC/STM32 up?'}`; return; }
     const meanMa = peakToMa(j.mean), minMa = peakToMa(j.min), maxMa = peakToMa(j.max);
-    const ppMa = j.pp * EMI_MA_PER_COUNT, stdMa = j.std * EMI_MA_PER_COUNT;
+    const ppMa = j.pp * emiMaPerCount, stdMa = j.std * emiMaPerCount;
     st.textContent =
       `${ms} ms · ${j.n} samp — Ie mean ${meanMa.toFixed(2)} mA · σ ${stdMa.toFixed(2)} mA · ` +
       `min ${minMa.toFixed(2)} · max ${maxMa.toFixed(2)} · pk-pk ${ppMa.toFixed(2)} mA ` +
@@ -1428,9 +1606,9 @@ function wireHv() {
     let j;
     for (let i = 0; i < 4; i++) {
       j = await postJ('/api/stm32/hv-enable', { controller: masterId(), ch: chan, on: want });
-      if (j.ok || j.status !== 502) break;     // only retry the busy-bus 502
+      if (j.ok || j.status !== HTTP_STATUS_BAD_GATEWAY) break;     // only retry the busy-bus 502
       hvFb(`${label}: STM32 link busy, retrying ${i + 1}/4…`);
-      await sleep(250);
+      await sleep(HV_ENABLE_RETRY_MS);
     }
     if (!j.ok) setHvEnBtn(prefix, label, prev === '' ? null : prev === '1');   // command failed → undo the optimistic highlight
     hvFb(j.ok ? `${label} ${want ? 'ON' : 'OFF'}` : `${label} ${hvErr(j)}`, j.ok ? 'ok' : 'bad');
@@ -1469,12 +1647,13 @@ function wireHv() {
   // needs that link quiet: 2 Hz while a schedule is running.
   // Self-rescheduling (not setInterval) so the rate follows the run state, and
   // the next tick is only scheduled once this one's requests are done.
-  const ADS_AUTO_MS = 100, ADS_AUTO_RUN_MS = 500;
+  const adsAutoMs = ADS_AUTO_POLL_MS, adsAutoRunMs = POLL_MS_RUN;
   let adsAutoOn = false;
   const adsLoop = async () => {
     if (!adsAutoOn) return;
     try { await tick(); } catch (e) { noteFailure('power: adsLoop', e); /* keep polling */ }
-    if (adsAutoOn) adsTimer = setTimeout(adsLoop, state.scheduleRunning ? ADS_AUTO_RUN_MS : ADS_AUTO_MS);
+    if (adsAutoOn) adsTimer = setTimeout(adsLoop, state.scheduleRunning ? adsAutoRunMs : adsAutoMs);
+
   };
   const adsAutoApply = (on) => {
     clearTimeout(adsTimer); adsTimer = null; adsAutoOn = on;
@@ -1492,12 +1671,12 @@ function wireHv() {
 let sbBusy = false, sbAbort = false, sbSel = 2, sbCtrl = 1;
 const sbMsg = (m) => setMsg('sbResult', m);
 function sbSetRunning(on) { sbBusy = on; $p('sbRun').disabled = on; $p('sbAbort').disabled = !on; }
-async function sbWaitHv(chan, magV, timeoutMs = 8000) {
+async function sbWaitHv(chan, magV, timeoutMs = SB_HV_WAIT_TIMEOUT_MS) {
   // LUT setpoint (no closed loop): map V→wiper, write it, let it settle. Returns
   // false only if there's no LUT or the target is outside its calibrated range.
   const r = await calApi.lutSetV(chan, magV);
   if (!r.ok) { sbMsg(`HV ${chan}: ${r.error || 'set failed'} — calibrate the LUT first.`); return false; }
-  await calApi.tSleep(Math.min(timeoutMs, 600));
+  await calApi.tSleep(Math.min(timeoutMs, SB_HV_SETTLE_MS));
   return !r.clamped;
 }
 async function sbFilamentIndex(ctrl, ch, pos) {
@@ -1508,8 +1687,8 @@ async function sbFilamentIndex(ctrl, ch, pos) {
 async function sbInaR(ctrl, ch, pos) {
   const r = await calApi.inaSingle(ctrl, ch, pos), d = r && r.response && r.response.decoded;
   if (!d || !d.present) return null;
-  const mA = d.current_mA || 0, V = (d.bus_mV || 0) / 1000;
-  return { V, mA, R: mA > 0 ? V / (mA / 1000) : Infinity };
+  const mA = d.current_mA || 0, V = (d.bus_mV || 0) / MV_PER_V;
+  return { V, mA, R: mA > 0 ? V / (mA / MA_PER_A) : Infinity };
 }
 // Gate primitive: poll `read()` until the value is STEADY (plateaued) — `need`
 // consecutive samples within `band` of each other — THEN judge it against target.
@@ -1519,7 +1698,7 @@ async function sbInaR(ctrl, ch, pos) {
 //   ok:true,  steady:true  → settled AT/above target → safe to fire
 //   ok:false, steady:true  → plateaued BELOW target (supply/regulator can't reach it)
 //   ok:false, steady:false → never settled before timeout (still moving)
-async function sbWaitSteady(read, target, { tol, band, need = 3, pollMs = 250, timeoutMs = 12000 }) {
+async function sbWaitSteady(read, target, { tol, band, need = 3, pollMs = POLL_MS_FAST, timeoutMs = SB_STEADY_TIMEOUT_MS }) {
   const t0 = Date.now();
   let last = NaN, prev = NaN, stable = 0;
   while (Date.now() - t0 < timeoutMs) {
@@ -1541,14 +1720,14 @@ async function sbWaitEmV(targetV) {
   return sbWaitSteady(async () => {
     const j = await calApi.readAds();
     return (j && j.ok && j.emiss_v != null) ? Math.abs(+j.emiss_v) : null;
-  }, targetV, { tol: Math.max(8, targetV * 0.05), band: Math.max(3, targetV * 0.02), timeoutMs: 15000 });
+  }, targetV, { tol: Math.max(SB_EMV_TOL_MIN_V, targetV * SB_TOL_FRAC), band: Math.max(SB_EMV_BAND_MIN_V, targetV * SB_EMV_BAND_FRAC), timeoutMs: SB_EMV_TIMEOUT_MS });
 }
 // Gate: heating current (filament INA219) must settle STEADY at the commanded target.
 async function sbWaitHeat(ctrl, ch, pos, targetMa) {
   const r = await sbWaitSteady(async () => {
     const x = await sbInaR(ctrl, ch, pos);
     return x ? x.mA : null;
-  }, targetMa, { tol: Math.max(15, targetMa * 0.05), band: Math.max(8, targetMa * 0.03), timeoutMs: 10000 });
+  }, targetMa, { tol: Math.max(SB_HEAT_TOL_MIN_MA, targetMa * SB_TOL_FRAC), band: Math.max(SB_HEAT_BAND_MIN_MA, targetMa * SB_HEAT_BAND_FRAC), timeoutMs: SB_HEAT_TIMEOUT_MS });
   return { ...r, mA: r.v };   // callers read .mA
 }
 
@@ -1560,7 +1739,7 @@ async function sbEmission(ctrl, ch, pos) {
   // Minimal: the user sets heating current + emission voltage MANUALLY beforehand.
   // This just arms the detector (it free-runs), fires one pulse on the selected
   // board, and reports the per-pulse measurement. No HV/heat setup, no gating.
-  const w = +$p('sb2Width').value || 1000;
+  const w = +$p('sb2Width').value || SB_PULSE_WIDTH_DEFAULT_US;
   await calApi.pulseArm();                       // ensure the STM32 detector is running
   const cur = { id: await calApi.pulseCursor() };
   sbMsg(`firing ${w} µs HV pulse on CH${ch + 1}.${pos + 1}…`);
@@ -1579,11 +1758,11 @@ async function sbEmission(ctrl, ch, pos) {
 async function sbCalib(ctrl, ch, pos) {
   // Sweep the filament HEATING VOLTAGE (mV) and read the per-pulse emission
   // current at each step. Emission voltage is set MANUALLY by the user, not here.
-  const from = +$p('sb3From').value || 800, to = +$p('sb3To').value || 3000, step = Math.max(1, +$p('sb3Step').value || 100);
-  const settle = +$p('sb3Settle').value || 200;
+  const from = +$p('sb3From').value || SB_CALIB_FROM_MV_DEFAULT, to = +$p('sb3To').value || SB_CALIB_TO_MV_DEFAULT, step = Math.max(1, +$p('sb3Step').value || SB_CALIB_STEP_MV_DEFAULT);
+  const settle = +$p('sb3Settle').value || SB_CALIB_SETTLE_MS_DEFAULT;
   const fil = await sbFilamentIndex(ctrl, ch, pos);
   if (fil == null) { sbMsg('board not mapped to a filament — cannot save curve'); return; }
-  const levels = []; for (let mv = from; mv <= to + 1e-6; mv += step) levels.push(Math.round(mv));
+  const levels = []; for (let mv = from; mv <= to + SB_SWEEP_EPS_MV; mv += step) levels.push(Math.round(mv));
   const pts = [], curve = [], cur = { id: await calApi.pulseCursor() };
   let sbSkipped = 0;
   await calApi.pulseArm();
@@ -1592,9 +1771,9 @@ async function sbCalib(ctrl, ch, pos) {
       if (sbAbort) break;
       const mv = levels[i];
       sbMsg(`F${fil} @ ${mv} mV (${i + 1}/${levels.length})…`);
-      await calApi.setState(ctrl, ch, pos, 6, mv);                 // VOLTAGE mode = manual heating voltage
+      await calApi.setState(ctrl, ch, pos, STATE_VOLTAGE, mv);                 // VOLTAGE mode = manual heating voltage
       await calApi.tSleep(settle);
-      const r = await calApi.fireAndMeasure(cur, ctrl, ch, pos, 1000);
+      const r = await calApi.fireAndMeasure(cur, ctrl, ch, pos, SB_PULSE_WIDTH_DEFAULT_US);
       // An unmeasurable point goes into the curve as null with the reason, and
       // is NOT plotted. It used to become 0 mA, which draws as a real "no
       // emission at this heating voltage" datum and is then fitted as one.
@@ -1619,16 +1798,16 @@ async function sbCalib(ctrl, ch, pos) {
 }
 
 async function sbImpedance(ctrl, ch, pos) {
-  const startMv = 800, endMv = Math.round(+$p('sb4End').value || 1500);
-  const stepMv = Math.max(1, Math.round(+$p('sb4Step').value || 100)), dwell = Math.max(100, (+$p('sb4Dwell').value || 1.5) * 1000);
+  const startMv = SB_IMP_START_MV, endMv = Math.round(+$p('sb4End').value || SB_IMP_END_MV_DEFAULT);
+  const stepMv = Math.max(1, Math.round(+$p('sb4Step').value || SB_IMP_STEP_MV_DEFAULT)), dwell = Math.max(SB_IMP_DWELL_MIN_MS, (+$p('sb4Dwell').value || SB_IMP_DWELL_S_DEFAULT) * HV_MS_PER_S);
   const fil = await sbFilamentIndex(ctrl, ch, pos);
   const pts = [], curve = [];
   try {
     for (let mv = startMv; mv <= endMv && !sbAbort; mv += stepMv) {
       sbMsg(`sweep ${mv} mV…`);
-      await calApi.setState(ctrl, ch, pos, 6, mv); await calApi.tSleep(dwell);
+      await calApi.setState(ctrl, ch, pos, STATE_VOLTAGE, mv); await calApi.tSleep(dwell);
       const r = await sbInaR(ctrl, ch, pos);
-      if (r && r.mA > 0) { pts.push({ x: r.mA, y: r.V * 1000 }); curve.push({ v: +r.V.toFixed(4), i: +(r.mA / 1000).toFixed(4) }); calApi.drawCurve('sbPlot', pts, { yLabel: 'mV', xUnit: 'mA' }); }
+      if (r && r.mA > 0) { pts.push({ x: r.mA, y: r.V * MV_PER_V }); curve.push({ v: +r.V.toFixed(4), i: +(r.mA / MA_PER_A).toFixed(4) }); calApi.drawCurve('sbPlot', pts, { yLabel: 'mV', xUnit: 'mA' }); }
     }
     await calApi.setState(ctrl, ch, pos, 2, 0);
   } finally { await calApi.setState(ctrl, ch, pos, 2, 0); }
@@ -1670,19 +1849,20 @@ function wireSingleBoardTests() {
   };
 }
 // DS3502 wiper (0–127) → estimated HV output (HV design doc / ds3502 scaling memo).
+/** Estimated full-scale HV output at wiper 127 per DS3502 channel (ev emission V, ei emission I, fv focus V). source: tools/ct_gui/ct/hw_scale.py EM_I_FULL_MA (85.7) and the HV design doc (-350 V emission, -495 V focus). unit: V or mA (per unit field) */
 const POT_EST = { ev: { full: -350, unit: 'V' }, ei: { full: 85.7, unit: 'mA' }, fv: { full: -495, unit: 'V' } };
 function potEstText(ch, wiper) {
   const s = POT_EST[ch];
-  const w = Number.isFinite(wiper) ? Math.min(127, Math.max(0, wiper)) : 0;
-  return `~${((w / 127) * s.full).toFixed(s.unit === 'mA' ? 1 : 0)} ${s.unit}`;
+  const w = Number.isFinite(wiper) ? Math.min(DS3502_WIPER_MAX, Math.max(0, wiper)) : 0;
+  return `~${((w / DS3502_WIPER_MAX) * s.full).toFixed(s.unit === 'mA' ? 1 : 0)} ${s.unit}`;
 }
 // Emission-I is entered in mA; the DS3502 only has 128 steps, so show the step
 // that will actually be written rather than pretend the typed value is exact.
 function eiMaToWiper(ma) {
   const v = Number.isFinite(ma) ? ma : 0;
-  return Math.min(127, Math.max(0, Math.round((v / POT_EST.ei.full) * 127)));
+  return Math.min(DS3502_WIPER_MAX, Math.max(0, Math.round((v / POT_EST.ei.full) * DS3502_WIPER_MAX)));
 }
-function eiWiperToMa(w) { return (Math.min(127, Math.max(0, +w || 0)) / 127) * POT_EST.ei.full; }
+function eiWiperToMa(w) { return (Math.min(DS3502_WIPER_MAX, Math.max(0, +w || 0)) / DS3502_WIPER_MAX) * POT_EST.ei.full; }
 function eiEstText(ma) {
   const w = eiMaToWiper(ma);
   const real = eiWiperToMa(w);
@@ -1730,7 +1910,7 @@ async function hvLutCalibrate(chan) {
   try {
     hvFb(`${chan}: calibrating LUT …`);
     const r = await calApi.lutCalibrate(chan, {
-      steps: 10, settleMs: 700,
+      steps: HV_LUT_CAL_STEPS, settleMs: HV_LUT_CAL_SETTLE_MS,
       onStep: (i, n, w, v) => hvFb(`${chan} cal ${i}/${n}: wiper ${w} → ${v == null ? '—' : v.toFixed(1) + ' V'}`),
     });
     if (!r.ok) { hvFb(`${chan} cal ${hvErr(r)}`, 'bad'); return; }
@@ -1836,6 +2016,7 @@ function setHvPin(id, on) {
 // hv_status emission_on/focus_on are now correct in firmware (the earlier reversed
 // polarity is fixed), so we consume them straight. If a future firmware regresses,
 // flip HV_STATUS_POLARITY_REVERSED to true to invert here again.
+/** Invert hv_status emission_on/focus_on if a firmware regresses to the old reversed polarity. source: design choice (firmware polarity is correct now). unit: boolean */
 const HV_STATUS_POLARITY_REVERSED = false;
 const hvFix = (v) => (v == null ? null : (HV_STATUS_POLARITY_REVERSED ? !v : v));
 // Reads hv_status and updates the monitor tiles every call. syncButtons=true ALSO
@@ -1936,17 +2117,20 @@ const resolveFilament = (f) => {
   const mismatch = b.controller !== pwTarget ? ` ⚠ not target P${pwTarget}` : '';
   return `→ P${b.controller}.CH${b.channel + 1}.${b.mux + 1}${mismatch}`;
 };
+/** Column spec of the ShV schedule entry table (filament, pulses, width). source: firmware ShvSetEntries field ranges (filament 0-95, pulses 1-255, width 1-65535 us). unit: per column */
 const SHV_ENTRY_COLS = [
   { key: 'filament', label: 'filament', min: 0, max: 95, def: 0, title: 'Global filament index 0-95 — see Filament → Power for its board.', resolve: resolveFilament },
   { key: 'numPulses', label: 'pulses', min: 1, max: 255, def: 5, title: 'How many pulses to fire on this filament.' },
   { key: 'width', label: 'µs', min: 1, max: 65535, def: 1000, title: 'Pulse width, microseconds.' },
 ];
+/** Column spec of the ShV capability-test table (switch bit 1-8 shown, width). source: firmware ShvCapabilityTest (0x7B) fields (bit 0-7, width 1-65535 us). unit: per column */
 const SHV_CAP_COLS = [
   { key: 'bit', label: 'bit', min: 0, max: 7, def: 0, offset: 1, title: 'HV switch bit within the channel — shown 1-8 to match the rest of this GUI; sent to the board as 0-7.' },
   { key: 'width', label: 'µs', min: 1, max: 65535, def: 500, title: 'Pulse width, microseconds.' },
 ];
 
 // ---- Emission & Schedule card: per-pulse + ShV -------------------------------
+/** HTML template of the Emission & Schedule card. source: design choice. unit: HTML */
 const EMI_HTML = `
   <div class="batch-box shot-panel">
     <div class="block-title shot-panel-title">Single shot <span class="hint">— fire_single_pulse in the backend: heat → fire (simulated trigger) → measure → back to IDLE</span></div>
@@ -2086,7 +2270,8 @@ const EMI_HTML = `
 
 let pulseList = [], pulseSince = 0, pulseTimer = null, pulseArmed = false;
 
-const PULSE_WIN = 50;        // rows shown at once
+/** Pulse rows shown at once. source: design choice. unit: rows */
+const PULSE_WIN = 50;
 let pulseFollow = true;      // auto-track the newest pulses (slider pinned right)
 // Background measurement, in SAMPLES. ONE symmetric pair applied to BOTH sides
 // of the envelope: settle for `gap`, then average `window` —
@@ -2099,7 +2284,10 @@ let pulseFollow = true;      // auto-track the newest pulses (slider pinned righ
 // background looks exactly like this. Used ONLY to tell "the window was short"
 // from "the window was full" — if a (gap, window) pair ever becomes settable
 // from this card, compare against the REQUEST instead of these.
-const PULSE_BG_WINDOW = 50, PULSE_BG_GAP = 200;
+/** Background averaging window on each side of the envelope. source: STM32 pulse-detector default (background window). unit: samples */
+const PULSE_BG_WINDOW = 50;
+/** Background settle gap before each averaging window. source: STM32 pulse-detector default (background gap). unit: samples */
+const PULSE_BG_GAP = 200;
 // Top-level background_windowing from the last /api/pulse-events response:
 // true = this firmware windows the background exactly, false = it does not,
 // null = it does not say (fw_build < 0x00030000). null and false are different
@@ -2169,18 +2357,21 @@ async function pulseTick() {
     if (was !== pulseBgWindowing && pulseList.length) renderPulses();
   }
   if (j.ok && j.events && j.events.length) {
-    pulseList.push(...j.events); if (pulseList.length > 4096) pulseList = pulseList.slice(-4096);
+    pulseList.push(...j.events); if (pulseList.length > PULSE_LIST_MAX) pulseList = pulseList.slice(-PULSE_LIST_MAX);
     pulseSince = j.events[j.events.length - 1].id; renderPulses();
   }
 }
 const shv = (op, extra) => postJ('/api/shv', { controller: pwTarget, op, ...extra });
 // names from the current firmware (simple_hv_schedule.h enums)
+/** ShV run-state names, indexed by the firmware state code. source: firmware simple_hv_schedule.h state enum. unit: names by code */
 const SHV_STATE = ['Idle', 'Armed', 'Running', 'Complete', 'Fault'];
+/** ShV stop-reason names, indexed by the firmware stop code. source: firmware simple_hv_schedule.h stop enum. unit: names by code */
 const SHV_STOP = ['None', 'Complete', 'Mismatch', 'InterPulseTimeout', 'TotalTimeout', 'Fault', 'Disarmed'];
 // index 0 (no rejection) means something different per op: "armed and
 // waiting for a trigger" for arm(), but "fired, no rejection" for the
 // capability test -- keep the bare name here and append the op-specific
 // gloss only where it actually applies (see the two call sites below).
+/** ShV reject-reason names, indexed by the firmware reject code. source: firmware simple_hv_schedule.h reject enum. unit: names by code */
 const SHV_REJECT = ['None', 'IndexOutOfWindow', 'WidthTooLarge', 'EmptyTable', 'TpsDisabled', 'TpsFault', 'IsoOff', 'NotReady', 'StateConflict'];
 const nm = (arr, i) => (i == null ? '?' : (arr[i] || i));
 
@@ -2191,11 +2382,11 @@ function shvShow(j, label) {
   if (j && j.status) {
     const s = j.status;
     t = `state ${nm(SHV_STATE, s.state)} · stop ${nm(SHV_STOP, s.stopReason)}\n`
-      + `entry ${s.entryIndex}/${s.entryCount} · filament ${s.filamentIndex === 255 ? '—' : s.filamentIndex} · pulses ${s.totalPulsesDone}/${s.totalPulsesTarget}\n`
-      + `elapsed ${s.elapsedMs} ms` + (s.faultFilament !== 255 ? ` · fault fil ${s.faultFilament}` : '');
+      + `entry ${s.entryIndex}/${s.entryCount} · filament ${s.filamentIndex === SHV_NO_FILAMENT ?'—' : s.filamentIndex} · pulses ${s.totalPulsesDone}/${s.totalPulsesTarget}\n`
+      + `elapsed ${s.elapsedMs} ms` + (s.faultFilament !== SHV_NO_FILAMENT ? ` · fault fil ${s.faultFilament}` : '');
   } else if (j && j.reject != null && j.results) {            // capability test (0xFFFF = 165 verify mismatch)
     // r.bit comes back over the wire 0-based; +1 to match the 1-based input above.
-    t = `reject: ${nm(SHV_REJECT, j.reject)}\n` + j.results.map((r) => `  bit ${r.bit + 1}: ${r.measuredUs === 0xFFFF ? 'verify MISMATCH' : 'measured ' + r.measuredUs + ' µs'}`).join('\n');
+    t = `reject: ${nm(SHV_REJECT, j.reject)}\n` + j.results.map((r) => `  bit ${r.bit + 1}: ${r.measuredUs === SHV_VERIFY_MISMATCH_US ? 'verify MISMATCH' : 'measured ' + r.measuredUs + ' µs'}`).join('\n');
   } else if (j && j.reject != null) {                          // arm
     t = `${j.ok ? '✓ armed' : '✗ arm rejected'} — ${nm(SHV_REJECT, j.reject)}${j.reject === 0 ? ' (armed, waiting for trigger)' : ''}`;
   } else if (j && j.records) {                                 // pulse log
@@ -2206,11 +2397,11 @@ function shvShow(j, label) {
     t = `${j.records.length}/${j.total} records (${j.record_bytes || '?'}-byte)\n` + j.records.map((r) => {
       const fl = [r.on_mismatch && 'ON-MISMATCH', r.hv_stuck_on && 'STUCK-ON', r.unverified && 'unverified'].filter(Boolean).join(' ');
       const at = r.heat_meas_dt_ms == null ? '' : ` @${r.heat_meas_dt_ms >= 0 ? '+' : ''}${r.heat_meas_dt_ms}ms${r.trigger_time_approx ? '~' : ''}${r.heat_from_cache ? ' cache' : ''}`;
-      return `  fil ${r.filament} #${r.seq} t ${(r.tOnUs / 1000).toFixed(1)}ms ${r.durationUs}µs · heat ${v(r.heat_meas_mA, r.heat_meas_unavailable)}/${v(r.heat_target_mA, r.heat_target_unavailable)} mA`
+      return `  fil ${r.filament} #${r.seq} t ${(r.tOnUs / US_PER_MS).toFixed(1)}ms ${r.durationUs}µs · heat ${v(r.heat_meas_mA, r.heat_meas_unavailable)}/${v(r.heat_target_mA, r.heat_target_unavailable)} mA`
         + ` ${v(r.heat_bus_mV, r.heat_bus_unavailable)}/${v(r.heat_cmd_mV, r.heat_cmd_unavailable)} mV${at}${fl ? ' · ' + fl : ''}`;
     }).join('\n');
   } else if (j && j.entryCount != null) {                      // table info
-    t = `✓ table: ${j.entryCount} entries · crc 0x${(j.crc >>> 0).toString(16).toUpperCase()}`;
+    t = `✓ table: ${j.entryCount} entries · crc 0x${(j.crc >>> 0).toString(HEX_RADIX).toUpperCase()}`;
   } else if (j && j.heatCount != null) {                       // heat-table info
     t = `✓ heat entries ${j.heatCount}/${j.maxHeatEntries}`;
   } else if (j && j.interPulseMs != null) {                    // get config
@@ -2221,7 +2412,7 @@ function shvShow(j, label) {
     t = `✓ active list: ${j.mapped}/64 power slots mapped`;
   } else if (j && j.count != null) {                           // set_entries (upload)
     const res = j.resolved && j.resolved.length
-      ? ' → fil [' + j.resolved.map((f) => f === 255 ? '?' : f).join(', ') + ']' : '';
+      ? ' → fil [' + j.resolved.map((f) => f === SHV_NO_FILAMENT ? '?' : f).join(', ') + ']' : '';
     t = `${j.ok ? '✓' : '✗'} ${lab} — ${j.count} entr${j.count === 1 ? 'y' : 'ies'}${res}`;
   } else {
     t = (j && j.ok) ? `✓ ${lab}` : `✗ ${lab} failed${j && j.error ? ': ' + j.error : ''}`;
@@ -2252,7 +2443,7 @@ function renderShot(r) {
       e.path_conducted === false && 'no current'].filter(Boolean).join(' ');
     const at = rec.heat_meas_dt_ms == null ? '—'
       : `${rec.heat_meas_dt_ms >= 0 ? '+' : ''}${rec.heat_meas_dt_ms.toFixed(1)}${rec.trigger_time_approx ? '~' : ''}${rec.heat_from_cache ? ' cache' : ''}`;
-    return `<tr${fl ? ' style="color:var(--danger)"' : ''}><td>${i + 1}</td><td>${f(rec.tOnUs / 1000, 1)}</td>`
+    return `<tr${fl ? ' style="color:var(--danger)"' : ''}><td>${i + 1}</td><td>${f(rec.tOnUs / US_PER_MS, 1)}</td>`
       + `<td>${na(rec.heat_meas_mA, rec.heat_meas_unavailable)}</td><td>${na(rec.heat_target_mA, rec.heat_target_unavailable)}</td>`
       + `<td>${na(rec.heat_bus_mV, rec.heat_bus_unavailable)}</td><td>${na(rec.heat_cmd_mV, rec.heat_cmd_unavailable)}</td>`
       + `<td>${at}</td><td>${paired ? f(e.emission_ma, 2) : '—'}</td><td>${paired ? f(e.plateau_net_ma, 2) : '—'}</td>`
@@ -2278,8 +2469,9 @@ function wireShot() {
   $p('shotFil').addEventListener('input', shotSite); shotSite();
   // The mapping and the filament order arrive after start-up and can change:
   // recompute the label (local only, no request) instead of keeping the first one.
-  setInterval(shotSite, 2000);
+  setInterval(shotSite, SHOT_SITE_REFRESH_MS);
   fetch('/api/defaults').then((r) => r.json()).then((d) => { if (d && d.idle_ma != null && !$p('shotIdle').value) $p('shotIdle').value = d.idle_ma; }).catch((e) => noteFailure('power: /api/defaults for the shot panel', e));
+
   $p('shotFire').onclick = async () => {
     const fid = +$p('shotFil').value, mode = $p('shotMode').value, heat = +$p('shotHeat').value;
     const idle = $p('shotIdle').value === '' ? null : +$p('shotIdle').value;
@@ -2300,7 +2492,7 @@ function wireShot() {
       let st; try { st = await (await fetch('/api/shot')).json(); } catch (e) { noteFailure('power: wireShot', e); return; }
       $p('shotStatus').textContent = shotSummary(st);
       if (!st.running) { clearInterval(shotTimer); shotTimer = null; $p('shotFire').disabled = false; renderShot(st.result); }
-    }, 700);
+    }, SHOT_POLL_MS);
   };
 }
 
@@ -2328,7 +2520,7 @@ function wireEmission() {
     const j = await postJ('/api/adc/pulse-arm', { controller: pwTarget, rate: PULSE_ARM_RATE_HZ });
     if (!j.ok) { $p('pulseSummary').textContent = `can't arm STM32 — ${j.error || j.message || 'arm failed'}`; return; }
     pulseArmed = true;
-    pulseTimer = setInterval(pulseTick, 500); $p('pulseStream').classList.add('danger'); pulseTick();
+    pulseTimer = setInterval(pulseTick, POLL_MS_RUN); $p('pulseStream').classList.add('danger'); pulseTick();
     if (j.shared) $p('pulseSummary').textContent = `armed — sharing the detector with: ${(j.other_users || []).join(', ')}`;
     else if (!pulseList.length) $p('pulseSummary').textContent = 'armed — waiting for pulses…';
   };
@@ -2364,7 +2556,7 @@ function wireEmission() {
     if (j.ok) $p('shvTrigDelay').value = j.delayUs;
     shvShow(j, 'trigger delay set');
   };
-  rowTableAddRow('shvEntries', SHV_ENTRY_COLS, [0, 5, 1000]);
+  rowTableAddRow('shvEntries', SHV_ENTRY_COLS, [0, SHV_ENTRY_PULSES_DEFAULT, SHV_ENTRY_WIDTH_DEFAULT_US]);
   $p('shvAddRow').onclick = () => rowTableAddRow('shvEntries', SHV_ENTRY_COLS);
   $p('shvUpload').onclick = () => shvDo('uploaded', 'set_entries', { entries: parseShvEntries() });
   $p('shvClear').onclick = () => shvDo('device table cleared', 'clear_table');
@@ -2398,22 +2590,22 @@ function wireEmission() {
     const tableTotal = parseShvEntries().reduce((s, e) => s + (e.numPulses || 0), 0);
     if (tableTotal > 0) $p('shvSimCount').value = tableTotal;
     const count = Math.max(1, +$p('shvSimCount').value);
-    const interval_ms = Math.max(1, +$p('shvSimInterval').value);
+    const intervalMs = Math.max(1, +$p('shvSimInterval').value);
     $p('shvSimStatus').textContent = 'starting…';
-    const j = await postJ('/api/sync/simulate', { controller: pwTarget, count, interval_ms });
+    const j = await postJ('/api/sync/simulate', { controller: pwTarget, count, interval_ms: intervalMs });
     if (!j.ok) { $p('shvSimStatus').textContent = 'failed: ' + (j.error || 'unknown'); return; }
     $p('shvSimStatus').textContent = `running — 0/${count} pulses fired`;
     shvSimSetRunning(true);
     if (shvSimTimer) clearInterval(shvSimTimer);
-    shvSimTimer = setInterval(shvSimPoll, 400);
+    shvSimTimer = setInterval(shvSimPoll, SHV_SIM_POLL_MS);
   };
   $p('shvSimStop').onclick = async () => {
     await postJ('/api/sync/simulate-stop', {});
     $p('shvSimStatus').textContent = 'stopping…';
   };
   // capability test (ShvCapabilityTest 0x7B) — FIRES HV
-  rowTableAddRow('shvCapPairs', SHV_CAP_COLS, [0, 500]);
-  rowTableAddRow('shvCapPairs', SHV_CAP_COLS, [1, 1500]);
+  rowTableAddRow('shvCapPairs', SHV_CAP_COLS, [0, SHV_CAP_WIDTH_FIRST_US]);
+  rowTableAddRow('shvCapPairs', SHV_CAP_COLS, [1, SHV_CAP_WIDTH_SECOND_US]);
   $p('shvCapAddRow').onclick = () => rowTableAddRow('shvCapPairs', SHV_CAP_COLS);
   $p('shvCapRun').onclick = async () => {
     // Guard against a double-click (or an impatient repeat click while the
@@ -2449,7 +2641,7 @@ function wireEmission() {
   let syncTimer = null;
   $p('syncDetails').addEventListener('toggle', (e) => {
     clearInterval(syncTimer); syncTimer = null;
-    if (e.target.open) { syncRefresh(); syncTimer = setInterval(syncRefresh, 1000); }
+    if (e.target.open) { syncRefresh(); syncTimer = setInterval(syncRefresh, SYNC_REFRESH_MS); }
   });
 }
 
@@ -2571,7 +2763,8 @@ function wireSupplyMonitor() {
       tick();
     };
   });
-  const loop = async () => { try { await tick(); } catch (e) { noteFailure('power: loop', e); /* keep polling */ } setTimeout(loop, 1000); };
+  const loop = async () => { try { await tick(); } catch (e) { noteFailure('power: loop', e); /* keep polling */ } setTimeout(loop, MAIN_LOOP_MS); };
+
   loop();
 }
 
@@ -2628,7 +2821,8 @@ async function selectController(n, btn) {
 let pollBusy = false;
 let prevConn = false;
 let pollTick = 0;
-const POLL_PHASES = 5;   // HV grid bits every 5th tick
+/** Poll tick cycle length; the HV grid bits are read every POLL_PHASES-th tick. source: design choice. unit: ticks */
+const POLL_PHASES = 5;
 // True only when the matrix is actually on screen. When it's not (different tab /
 // backgrounded), skip its reads so the single-client link stays free for the CT
 // geometry live view. Robust check: checkVisibility() where available, else box size.

@@ -4,10 +4,13 @@
  * the bus. One object now; same read/write pattern (mutate a field, call a
  * stashed callback), just an explicit import instead of an implicit global.
  */
+/** Default host-side channel-enable mask: bit c = channel c, 0x3F = CH1-6. source: ct/server/_server.py SCAN_MASK (0x3F). unit: bit mask */
+export const DEFAULT_CHANNEL_MASK = 0x3F;
+
 export const state = {
   master: null,             // masterId() (controllers.js) -> power.js
   connected: null,          // {1,2} connected map (controllers.js) -> app.js
-  channelMask: 0x3F,        // shared host-side channel-enable mask (app.js <-> power.js)
+  channelMask: DEFAULT_CHANNEL_MASK, // shared host-side channel-enable mask (app.js <-> power.js)
   maskChanged: null,        // fn (app.js) <- power.js — re-render every mask mirror
   filamentController: null, // fn: filament idx -> controller id (mapping.js) -> app.js
   refreshRunGate: null,     // fn (app.js) <- controllers.js

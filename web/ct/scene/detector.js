@@ -3,10 +3,21 @@
 
 import { CT, D2R } from '../constants.js';
 
+/** Gap of the dashed detector-ring guide. source: design choice. unit: px */
+const RING_DASH_GAP_PX = 6;
+/** Half length of the field-of-view centre cross. source: design choice. unit: mm */
+const FOV_CROSS_HALF_MM = 5;
+/** Detector housing depth behind the panel. source: design choice. unit: mm */
+const HOUSING_DEPTH_MM = 9;
+/** Number of grid ticks drawn across the panel. source: design choice. unit: count */
+const GRID_TICKS = 32;
+/** Gap between the housing and the panel label. source: design choice. unit: mm */
+const LABEL_GAP_MM = 9;
+
 export function drawDetectorRing(r) {
   const ctx = r.ctx;
   ctx.strokeStyle = 'rgba(91,155,213,0.18)';
-  ctx.setLineDash([3, 6]); ctx.lineWidth = 1;
+  ctx.setLineDash([3, RING_DASH_GAP_PX]); ctx.lineWidth = 1;
   ctx.beginPath(); ctx.arc(r._cx, r._cy, r._s(CT.R_DETECTOR), 0, 2 * Math.PI); ctx.stroke();
   ctx.setLineDash([]);
 }
@@ -22,7 +33,7 @@ export function drawFOV(r) {
   ctx.beginPath(); ctx.arc(r._cx, r._cy, rad, 0, 2 * Math.PI); ctx.stroke();
   ctx.setLineDash([]);
   ctx.strokeStyle = 'rgba(180,200,210,0.35)'; ctx.lineWidth = 1;
-  const c = r._s(5);
+  const c = r._s(FOV_CROSS_HALF_MM);
   ctx.beginPath();
   ctx.moveTo(r._cx - c, r._cy); ctx.lineTo(r._cx + c, r._cy);
   ctx.moveTo(r._cx, r._cy - c); ctx.lineTo(r._cx, r._cy + c);
@@ -37,7 +48,7 @@ export function drawDetector(r) {
   const e0 = { x: c.x - tx * hw, y: c.y - ty * hw }, e1 = { x: c.x + tx * hw, y: c.y + ty * hw };
 
   // housing
-  const hwH = hw + 4, depth = 9;
+  const hwH = hw + 4, depth = HOUSING_DEPTH_MM;
   const h0 = { x: c.x - tx * hwH, y: c.y - ty * hwH }, h1 = { x: c.x + tx * hwH, y: c.y + ty * hwH };
   ctx.fillStyle = 'rgba(34,46,56,0.95)'; ctx.strokeStyle = 'rgba(120,150,165,0.4)'; ctx.lineWidth = 1;
   ctx.beginPath();
@@ -60,7 +71,7 @@ export function drawDetector(r) {
 
   if (r.opts.detGrid) {
     ctx.strokeStyle = 'rgba(12,22,30,0.5)'; ctx.lineWidth = 0.5; ctx.beginPath();
-    const ticks = 32;
+    const ticks = GRID_TICKS;
     for (let k = 0; k <= ticks; k++) {
       const fr = k / ticks, px = e0.x + (e1.x - e0.x) * fr, py = e0.y + (e1.y - e0.y) * fr;
       ctx.moveTo(r._x(px), r._y(py)); ctx.lineTo(r._x(px + nx * th), r._y(py + ny * th));
@@ -69,7 +80,7 @@ export function drawDetector(r) {
   }
 
   // label — parallel to the panel (tangent), rotating with the detector
-  const lr = CT.R_DETECTOR + depth + 9;
+  const lr = CT.R_DETECTOR + depth + LABEL_GAP_MM;
   let rot = Math.atan2(-Math.cos(a), -Math.sin(a)); // tangent in screen space
   if (rot > Math.PI / 2) rot -= Math.PI;            // keep upright
   if (rot < -Math.PI / 2) rot += Math.PI;

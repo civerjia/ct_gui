@@ -233,8 +233,7 @@ every per-channel mask byte. source: RP2350b uart_protocol.md; GEOMETRY
 boards_per_channel. unit: positions."""
 
 
-BITS_PER_BYTE = 8
-"""Bits in one byte, for little-endian shifts. source: byte width. unit: bits."""
+from ct.protocol import BYTE_BITS as BITS_PER_BYTE  # noqa: E402  (one definition)
 
 U32_MAX = (1 << 4 * BITS_PER_BYTE) - 1
 """Largest u32: the firmware's 'never' for an age counter.
@@ -587,10 +586,9 @@ US_PER_MS = MS_PER_S
 HZ_PER_KHZ = 1000
 """Hertz per kilohertz (integer, for // in log lines). source: SI. unit: Hz/kHz."""
 
-S_PER_MIN = 60
-"""Seconds per minute (integer). source: SI. unit: s/min."""
+from ct.units import S_PER_MIN  # noqa: E402  (one definition)
 
-PERCENT = 100.0
+from ct.units import PERCENT  # noqa: E402  (one definition)
 """Percent per unit fraction. source: definition. unit: %."""
 
 LONG_AGO_S = -1e9

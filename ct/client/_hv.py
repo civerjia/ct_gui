@@ -16,9 +16,54 @@ from ._base import *  # noqa: F401,F403
 from ct import hw_scale
 from ct.failures import note_failure  # noqa: E402
 
+_DIAG165_TEST_BYTE = 0x55
+"""Default bit pattern written and read back by read_hv_diag165 (alternating
+bits, the usual shift-register test pattern).
+source: design choice. unit: raw byte"""
+
+_DIAG165_SETTLE_MS = 5
+"""Default wait between the raw 165 write and the read-back (valid 0-100).
+source: design choice (uart_protocol.md allows 0-100). unit: ms"""
+
+_I2C_SCAN_PORTS = (0, 1, 2, 3, 4, 5, 6, 7, 8)
+"""Default i2c_scan ports: 0 = main bus, 1-8 = behind that TCA9548 port.
+source: RP2350 uart_protocol.md CH_I2C_SCAN. unit: port index"""
+
 
 
 class HvMixin:
+    _HV_GRID_TIMEOUT_S = 20.0
+    """HTTP timeout for the /api/hv-grid switch toggle (many filaments, each
+    verified on the 165 read-back).
+    source: design choice. unit: s"""
+
+    _SLEW_CMD_TIMEOUT_S = 10.0
+    """HTTP timeout for one CH_SLEW_RATE get/set command.
+    source: design choice. unit: s"""
+
+    _SLEW_RESP_LEN = 7
+    """Minimum CH_SLEW_RATE response length: status byte + three u16 rates.
+    source: RP2350 uart_protocol.md CH_SLEW_RATE reply (1 + 3*2 bytes).
+    unit: bytes"""
+
+    _SLEW_BYTE_BITS = 8
+    """Shift that joins two little-endian bytes into one u16 rate.
+    source: wire format (u16 little-endian). unit: bits"""
+
+    _SLEW_WARM_OFFSET = 5
+    """Byte offset of the `warm` rate in the CH_SLEW_RATE reply (below at 1,
+    above at 3, warm at 5, each a u16 after the status byte).
+    source: RP2350 uart_protocol.md CH_SLEW_RATE reply. unit: byte offset"""
+
+    _DIAG165_TIMEOUT_S = 5.0
+    """HTTP timeout for the HC165 bench diagnostic.
+    source: design choice. unit: s"""
+
+    _I2C_SCAN_TIMEOUT_S = 30.0
+    """HTTP timeout for the remote I2C address sweep (up to nine ports, each
+    128 addresses).
+    source: design choice. unit: s"""
+
     # ── HV grid switch (ISO relay) — Force toggle ────────────────────────────
 
     def hv_grid_set(self, filament: int, on: bool, force: bool = True) -> dict:
@@ -75,7 +120,7 @@ class HvMixin:
         body: dict = {"on": bool(on), "force": bool(force)}
         if live is not None:
             body["filaments"] = live
-        r = self._reindex_response(self._post("/api/hv-grid", body, timeout=20.0),
+        r = self._reindex_response(self._post("/api/hv-grid", body, timeout=self._HV_GRID_TIMEOUT_S),
                                  keys=("applied", "failed", "excluded", "touched",
                                             "not_this_controller", "unslotted",
                                             "mismatched", "unstable"))
@@ -148,20 +193,22 @@ class HvMixin:
         the operating point is deliberately slow.
         """
         r = self._post("/api/cmd", {"controller": int(controller),
-                                    "command": "CH_SLEW_RATE"}, timeout=10.0)
+                                    "command": "CH_SLEW_RATE"}, timeout=self._SLEW_CMD_TIMEOUT_S)
         raw = ((r.get("response") or {}).get("raw")) if r.get("ok") else None
-        if not raw or len(raw) < 7 or raw[0] != 0:
+        if not raw or len(raw) < self._SLEW_RESP_LEN or raw[0] != 0:
             return {"ok": False, "error": r.get("error") or "bad CH_SLEW_RATE response"}
-        le = lambda o: raw[o] | (raw[o + 1] << 8)
+        le = lambda o: raw[o] | (raw[o + 1] << self._SLEW_BYTE_BITS)
         return {"ok": True, "below_mV_per_s": le(1), "above_mV_per_s": le(3),
-                "warm_mV_per_s": le(5)}
+                "warm_mV_per_s": le(self._SLEW_WARM_OFFSET)}
 
-    # SOFTWARE floor, well above the firmware's own 1 mV/s. The firmware will
-    # happily install 1, which is not "unlimited" but "ramp 10 V in about three
-    # hours" -- and it came back ok=True, so the bench sat at 1/1/1 until a
-    # readback caught it. 400 is the stock `below` rate, so clamping up to it
-    # leaves a working bench rather than a stalled one.
     _SLEW_MIN_MV_PER_S = 400
+    """SOFTWARE floor, well above the firmware's own 1 mV/s. The firmware will
+    happily install 1, which is not "unlimited" but "ramp 10 V in about three
+    hours" -- and it came back ok=True, so the bench sat at 1/1/1 until a
+    readback caught it. 400 is the stock `below` rate, so clamping up to it
+    leaves a working bench rather than a stalled one.
+    source: design choice (the stock `below` rate in SLEW_DEFAULTS).
+    unit: mV/s"""
 
     def _set_slew_rates_one(self, below_mV_per_s: int, above_mV_per_s: int,
                        warm_mV_per_s: int, controller: int = 1) -> dict:
@@ -195,18 +242,18 @@ class HvMixin:
         # ceilings, but a value over 65535 would fail to serialise and the call
         # would error instead of clamping, contradicting the contract the
         # read-back is built on.
-        w = lambda v: max(0, min(65535, int(v)))
+        w = lambda v: max(0, min(self._U16_MAX, int(v)))
         asked = (w(below_mV_per_s), w(above_mV_per_s), w(warm_mV_per_s))
         r = self._post("/api/cmd", {"controller": int(controller),
                                     "command": "CH_SLEW_RATE",
                                     "below_mV_per_s": asked[0],
                                     "above_mV_per_s": asked[1],
-                                    "warm_mV_per_s": asked[2]}, timeout=10.0)
+                                    "warm_mV_per_s": asked[2]}, timeout=self._SLEW_CMD_TIMEOUT_S)
         raw = ((r.get("response") or {}).get("raw")) if r.get("ok") else None
-        if not raw or len(raw) < 7 or raw[0] != 0:
+        if not raw or len(raw) < self._SLEW_RESP_LEN or raw[0] != 0:
             return {"ok": False, "error": r.get("error") or "bad CH_SLEW_RATE response"}
-        le = lambda o: raw[o] | (raw[o + 1] << 8)
-        got = (le(1), le(3), le(5))
+        le = lambda o: raw[o] | (raw[o + 1] << self._SLEW_BYTE_BITS)
+        got = (le(1), le(3), le(self._SLEW_WARM_OFFSET))
         return {"ok": True, "below_mV_per_s": got[0], "above_mV_per_s": got[1],
                 "warm_mV_per_s": got[2],
                 # Compared against what was actually SENT (post-u16 clamp), so a
@@ -306,10 +353,10 @@ class HvMixin:
     def read_hv_diag165(self, controller: int = 1,
                         channel: int = 0,          # 0-7, which HV channel's
                                                     # 165 shift register to test
-                        test_byte: int = 0x55,     # bit pattern written and
+                        test_byte: int = _DIAG165_TEST_BYTE,     # bit pattern written and
                                                     # read back (bench diagnostic
                                                     # only — no HV needs to be on)
-                        settle_ms: int = 5) -> dict:  # wait between write and
+                        settle_ms: int = _DIAG165_SETTLE_MS) -> dict:  # wait between write and
                                                         # read-back, 0-100
         """Raw HC165 shift-register readback diagnostic for one channel —
         writes `test_byte`, reads it back twice, and clears. Safe at any
@@ -325,11 +372,11 @@ class HvMixin:
         return self._post("/api/hv-diag165", {
             "controller": int(controller), "channel": int(channel),
             "test_byte": int(test_byte), "settle_ms": int(settle_ms),
-        }, timeout=5.0)
+        }, timeout=self._DIAG165_TIMEOUT_S)
 
     def i2c_scan(self, controller: int = 1,
                  channel: int = 0,          # 0-7 (CH1 = 0)
-                 ports=(0, 1, 2, 3, 4, 5, 6, 7, 8)) -> dict:  # 0 = main bus, 1-8 = behind that
+                 ports=_I2C_SCAN_PORTS) -> dict:  # 0 = main bus, 1-8 = behind that
                                             # TCA9548 port
         """Raw I2C address sweep, remote: what ACKs on a channel's main bus and
         behind each mux port (CH_I2C_SCAN 0x67, same as the console 'i2cscan').
@@ -343,7 +390,7 @@ class HvMixin:
         """
         return self._post("/api/i2c-scan", {"controller": int(controller),
                                             "channel": int(channel),
-                                            "ports": [int(p) for p in ports]}, timeout=30.0)
+                                            "ports": [int(p) for p in ports]}, timeout=self._I2C_SCAN_TIMEOUT_S)
 
     def _set_hv_shift_hz_one(self, hz: int, controller: int = 1) -> dict:
         """Set the HC165 readback bit-bang SCK frequency (Hz) — for
@@ -390,8 +437,8 @@ class HvMixin:
         """
         return self._post("/api/hv/set-i", {"ma": abs(ma)})
 
-    #: mA at wiper DS3502_WIPER_MAX on the "ei" DS3502 (ct.hw_scale, shared with the backend).
     EM_I_FULL_MA = hw_scale.EM_I_FULL_MA
+    """: mA at wiper DS3502_WIPER_MAX on the "ei" DS3502 (ct.hw_scale, shared with the backend)."""
 
     def read_emission_i_limit(self) -> float | None:
         """The emission current limit in force (mA), read back from the "ei"

@@ -13,13 +13,18 @@ import { CT } from './ct/constants.js';
 
 /** Filaments on the ring (CT.N_FILAMENTS, ct/constants.js -- the GUI's one copy). unit: filaments. */
 const N = CT.N_FILAMENTS;
-const REFRESH_MS = 15000;     // a file read on the backend, no hardware
+/** Dead-list / notes refresh period (a file read on the backend, no hardware). source: design choice. unit: ms */
+const REFRESH_MS = 15000;
+/** Note length limit assumed until the backend reports its own. source: ct/server/_server.py NOTE_MAX_CHARS (2000). unit: characters */
+const DEFAULT_NOTE_MAX_CHARS = 2000;
+/** Length of an ISO timestamp shown as 'YYYY-MM-DD HH:MM'. source: ISO 8601 layout. unit: characters */
+const WHEN_CHARS = 16;
 
 let dead = {};                // fid -> {reason, by, at}
 let notes = {};               // fid -> {note, by, at}
 let where = {};               // fid -> "P1 CH1.1"
 let ringOf = {};              // fid -> ring position
-let maxChars = 2000;
+let maxChars = DEFAULT_NOTE_MAX_CHARS;
 let readOnly = null;          // why notes cannot be written, or null
 let filter = 'all';
 let query = '';
@@ -30,9 +35,10 @@ const marking = new Set();    // fids whose "mark dead" reason box is open
 const $f = (id) => document.getElementById(id);
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>"]/g,
   (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const when = (iso) => (iso ? String(iso).replace('T', ' ').slice(0, 16) : '');
+const when = (iso) => (iso ? String(iso).replace('T', ' ').slice(0, WHEN_CHARS) : '');
 const msg = (text, kind) => { const e = $f('filmMsg'); if (e) { e.textContent = text; e.className = 'summary ' + (kind || ''); } };
 
+/** Markup of the filament dead-list / notes card. source: design choice. unit: HTML */
 const CARD_HTML = `
   <div class="row compact film-tools">
     <div class="seg sm" id="filmFilter">

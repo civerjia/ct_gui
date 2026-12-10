@@ -9,22 +9,26 @@
  */
 
 import { state } from './state.js';
-import { reloadNumbers } from './numbering.js';
+import { reloadNumbers, N, SLOTS_PER_CONTROLLER } from './numbering.js';
 import { noteFailure } from './failures.js';
+import { DEFAULT_GROUP_SIZE } from './shared_constants.js';
+import { DECIMAL_RADIX } from './ct/constants.js';
+
+
 
 const mapApi = async (path, opts) => (await fetch(path, opts)).json();
 const mapPost = (body) => mapApi('/api/mapping', {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
 });
 
-let mapAssign = new Array(96).fill(null);   // 0 = Power 1, 1 = Power 2, null = unassigned
-let mapGroupSize = 12;
+let mapAssign = new Array(N).fill(null);   // 0 = Power 1, 1 = Power 2, null = unassigned
+let mapGroupSize = DEFAULT_GROUP_SIZE;
 let mapRows = {};                            // last server slot/ch/pos detail per filament
 
 function renderMapGrid() {
   const grid = document.getElementById('mapGrid'); if (!grid) return;
   grid.innerHTML = '';
-  for (let f = 0; f < 96; f++) {
+  for (let f = 0; f < N; f++) {
     const c = mapAssign[f];
     const cell = document.createElement('button');
     cell.className = 'map-cell ' + (c === 0 ? 'p1' : c === 1 ? 'p2' : 'none');
@@ -49,7 +53,7 @@ function updateMapCounts() {
   if (el) el.textContent = `P1 ${p1} · P2 ${p2}${none ? ' · ' + none + ' unassigned' : ''}`;
   const st = document.getElementById('mapStatus');
   if (st && !st.dataset.busy) {
-    const over = [p1 > 64 ? 'P1>64' : '', p2 > 64 ? 'P2>64' : ''].filter(Boolean);
+    const over = [p1 > SLOTS_PER_CONTROLLER ? 'P1>64' : '', p2 > SLOTS_PER_CONTROLLER ? 'P2>64' : ''].filter(Boolean);
     st.textContent = over.length ? `⚠ ${over.join(' ')} — exceeds 64 power slots; extra filaments can't fire.` : '';
     st.className = 'summary' + (over.length ? ' bad' : '');
   }
@@ -59,7 +63,7 @@ function ingestMapping(meta) {
   if (!meta) return;
   mapGroupSize = meta.group_size || mapGroupSize;
   const g = document.getElementById('mapGroup'); if (g) g.value = mapGroupSize;
-  mapAssign = new Array(96).fill(null);
+  mapAssign = new Array(N).fill(null);
   mapRows = {};
   (meta.filaments || []).forEach((r) => {
     mapAssign[r.filament] = (r.controller === 0 || r.controller === 1) ? r.controller : null;
@@ -74,9 +78,9 @@ export async function initMapping() {
   const applyBtn = document.getElementById('mapApplyBtn');
   const groupInp = document.getElementById('mapGroup');
   if (altBtn) altBtn.addEventListener('click', () => {
-    const g = Math.max(1, Math.min(96, parseInt(groupInp.value, 10) || 12));
+    const g = Math.max(1, Math.min(N, parseInt(groupInp.value, DECIMAL_RADIX) || DEFAULT_GROUP_SIZE));
     mapGroupSize = g;
-    for (let f = 0; f < 96; f++) mapAssign[f] = Math.floor(f / g) % 2;   // 0=P1, 1=P2
+    for (let f = 0; f < N; f++) mapAssign[f] = Math.floor(f / g) % 2;   // 0=P1, 1=P2
     mapRows = {}; renderMapGrid(); updateMapCounts();
   });
   if (applyBtn) applyBtn.addEventListener('click', async () => {

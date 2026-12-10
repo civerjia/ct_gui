@@ -23,11 +23,6 @@ class DecodeMixin:
     # raises: an unrecognized dict still gets the generic summary, and a
     # non-dict input is just str()'d.
 
-    # ShvArm's rejection reasons (RP2350 SimpleHvReject, simple_hv_schedule.h).
-    # Mirrored here because the arm result carried a bare integer: "arm rejected
-    # (code 7)" gives the caller nothing to act on, and the two codes that
-    # actually occur on this bench mean opposite things -- IsoOff is "you forgot
-    # to power the filament", NotReady is "the controller itself is not set up".
     _SHV_REJECT_NAMES = {
         0: "none",
         1: "IndexOutOfWindow — channel >= 8 or bit > 7",
@@ -44,9 +39,19 @@ class DecodeMixin:
            "check that channel's I2C",
         8: "StateConflict — already armed or running; disarm first",
     }
+    """ShvArm's rejection reasons (RP2350 SimpleHvReject, simple_hv_schedule.h).
+    Mirrored here because the arm result carried a bare integer: "arm rejected
+    (code 7)" gives the caller nothing to act on, and the two codes that
+    actually occur on this bench mean opposite things -- IsoOff is "you forgot
+    to power the filament", NotReady is "the controller itself is not set up". source: RP2350 simple_hv_schedule.h SimpleHvReject. unit: none (enum names)."""
 
-    _SHV_STATE_NAMES = SHV_STATE_NAMES            # one table, in _base
+    _NO_LIVE_FILAMENT = 0xFF
+    """filamentIndex value meaning no filament is live. source: RP2350 simple_hv_schedule.h ShvGetStatus filamentIndex (0xFF = none). unit: filament index."""
+
+    _SHV_STATE_NAMES = SHV_STATE_NAMES
+    """one table, in _base"""
     _SHV_STOP_REASON_NAMES = SHV_STOP_REASON_NAMES
+    """one table, in _base. source: RP2350 simple_hv_schedule.h. unit: none (enum names)."""
 
     def describe(self, result: dict) -> str:
         """One short English sentence describing any result dict this
@@ -176,7 +181,7 @@ class DecodeMixin:
             state = self._SHV_STATE_NAMES.get(r.get("state"), r.get("state"))
             reason = self._SHV_STOP_REASON_NAMES.get(r.get("stopReason"), r.get("stopReason"))
             fil = r.get("filamentIndex")
-            fil_txt = f", live filament {fil}" if fil not in (None, 0xFF, 255) else ""
+            fil_txt = f", live filament {fil}" if fil not in (None, self._NO_LIVE_FILAMENT) else ""
             return (f"SHV engine: {state} (stop reason: {reason}){fil_txt}, "
                     f"{r.get('totalPulsesDone', '?')}/{r.get('totalPulsesTarget', '?')} "
                     f"pulses done, entry {r.get('entryIndex', '?')}/{r.get('entryCount', '?')}, "
@@ -259,7 +264,7 @@ class DecodeMixin:
 
         # stop_one/sleep_one/standby_one/idle_one/active_one/voltage_one() via
         # _state_one(): {"ok","filament","state": 1-6,"arg", ...}
-        if "filament" in r and isinstance(r.get("state"), int) and 1 <= r["state"] <= 6:
+        if "filament" in r and isinstance(r.get("state"), int) and r["state"] in _STATE_NAMES:
             state_name = _STATE_NAMES.get(r["state"], r["state"])
             base = f"Filament {r.get('filament')} commanded to {state_name}"
             arg = r.get("arg")

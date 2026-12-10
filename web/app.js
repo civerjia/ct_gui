@@ -19,7 +19,7 @@
 // on every /api call, so no module can issue an unidentified request.
 import { lock } from './client.js';
 import { rigDefaults as fetchRigDefaults } from './defaults.js';
-import { CT, mod as ctMod, filamentBaseAngle as ctFilamentBaseAngle } from './ct/constants.js';
+import { CT, mod as ctMod, filamentBaseAngle as ctFilamentBaseAngle, MV_PER_V, MVMA_PER_W as MV_MA_PER_W, HALF_TURN_DEG, DEG_PER_TURN as FULL_TURN_DEG, FILAMENT0_ANGLE_DEG as RING_ORIGIN_DEG } from './ct/constants.js';
 import { CTGeometry } from './ct/renderer.js';
 import { initControllers } from './controllers.js';
 import { initScheduleTable } from './schedule.js';
@@ -38,14 +38,62 @@ import { postJ as postJSON } from './net.js';
 // aliased: this file's own `state` (below) is unrelated CT-geometry sim state
 import { state as ctState } from './state.js';
 import { noteFailure } from './failures.js';
+import { MS_PER_S, MA_PER_A, US_PER_S, PERCENT, GANTRY_STEPS_DEFAULT, SETTLE_EPS_MS, US_PER_MS } from './shared_constants.js';
+import { DECIMAL_RADIX, GANTRY_MAX_DEFAULT_DEG } from './ct/constants.js';
 
 const setStatus = (msg) => setMsg('statusBar', msg);
-let HALF = (CT.COVERAGE - 1) / 2; // window half-width (# active = 2·HALF+1)
+let half = (CT.COVERAGE - 1) / 2; // window half-width (# active = 2·half+1)
+/** Number of filaments on the ring (one per ring position). source: ct/constants.js CT.N_FILAMENTS. unit: filaments */
 const N = CT.N_FILAMENTS;
 
+// ---- constants (first half) ----
+/** Watts per kilowatt (W <-> kW). source: SI. unit: W/kW */
+const W_PER_KW = 1000;
+/** Bias that makes ((a + bias) % 360) - 180 wrap an angle into [-180, 180). source: FULL_TURN_DEG + HALF_TURN_DEG. unit: deg */
+const ANGLE_WRAP_BIAS_DEG = FULL_TURN_DEG + HALF_TURN_DEG;
+/** Per-board OCP default shown in the debug popup (firmware default 4 A). source: RP2350b firmware default OCP limit. unit: mA */
+const OCP_DEFAULT_MA = 4000;
+/** Demo current used to integrate mAs for a simulated shot. source: design choice (demo only). unit: mA */
+const DEMO_SHOT_MA = 1150;
+/** Floor of the mAs normaliser so a bar scale is never zero. source: design choice. unit: mAs */
+const MAS_SCALE_FLOOR = 1e-6;
+/** Gantry angle match tolerance when re-syncing the schedule row. source: design choice. unit: deg */
+const GANTRY_MATCH_TOL_DEG = 0.01;
+/** Default play speed when the speed input is empty. source: design choice. unit: frames/s */
+const DEFAULT_PLAY_FPS = 12;
+/** Shortest dry-run step. source: design choice. unit: ms */
+const DRYRUN_STEP_MIN_MS = 40;
+/** Longest dry-run step. source: design choice. unit: ms */
+const DRYRUN_STEP_MAX_MS = 600;
+/** Minimum raw length of a CH_GET_POWER_STATE reply (state at [3], fault at [4]). source: RP2350b protocol CH_GET_POWER_STATE reply layout. unit: bytes */
+const POWER_STATE_REPLY_MIN_LEN = 5;
+/** Heating voltage shown in the popup when the board reads 0 V (Standby detection voltage). source: RP2350b firmware Standby 0.8 V detection. unit: V */
+const STANDBY_DETECT_V = 0.8;
+/** Fallback popup width before it is laid out. source: design choice. unit: px */
+const POPUP_FALLBACK_W_PX = 250;
+/** Fallback popup height before it is laid out. source: design choice. unit: px */
+const POPUP_FALLBACK_H_PX = 380;
+/** Popup margin from the window edge. source: design choice. unit: px */
+const POPUP_MARGIN_PX = 8;
+/** Debug popup state poll period. source: design choice. unit: ms */
+const HEAT_POLL_MS = 1000;
+/** Inner radius of the collimator hit area as a fraction of the source radius. source: design choice. unit: fraction of R_SOURCE */
+const COLL_HIT_INNER_FRAC = 0.86;
+/** Outer radius of the collimator hit area (start of the gantry hit area) as a fraction of the source radius. source: design choice. unit: fraction of R_SOURCE */
+const COLL_HIT_OUTER_FRAC = 0.985;
+/** Radial half-tolerance of the detector hit area. source: design choice. unit: mm */
+const DET_HIT_RADIAL_MM = 22;
+/** Angular half-width of the detector hit area. source: design choice. unit: deg */
+const DET_HIT_HALF_DEG = 16;
+/** Hover/click margin inside the source ring. source: design choice. unit: mm */
+const RING_HIT_INNER_MM = 8;
+
 // ---- firmware PowerState mirror --------------------------------------------
+/** Firmware PowerState enum mirror. source: RP2350b firmware PowerState. unit: enum code */
 const STATE = { STOP: 1, SLEEP: 2, STANDBY: 3, IDLE: 4, ACTIVE: 5, VOLTAGE: 6 };
+/** Display name per PowerState code. source: RP2350b firmware PowerState. unit: label */
 const STATE_NAME = { 1: 'Stop', 2: 'Sleep', 3: 'Standby', 4: 'Idle', 5: 'Active', 6: 'Voltage' };
+/** Display colour per PowerState code. source: design choice. unit: CSS colour */
 const STATE_COLOR = {
   1: '#3b444c', // Stop    — dark, fully off
   2: '#4d6fae', // Sleep   — cool blue, INA only
@@ -54,17 +102,22 @@ const STATE_COLOR = {
   5: '#ff5d5d', // Active  — red, ~3 A closed-loop CC
   6: '#9a6ed2', // Voltage — violet, manual mV
 };
+/** Display name per power-fault code. source: RP2350b firmware fault code. unit: label */
 const FAULT_NAME = { 0: 'none', 1: 'open', 2: 'OCP' };
-const V_MAX = 5000;   // mV full-scale for the outward voltage bar
-const I_MAX = 3500;   // mA full-scale for the outward current bar (heating ≤ ~3 A)
+/** Full-scale of the outward voltage bar. source: design choice. unit: mV */
+const V_MAX = 5000;
+/** Full-scale of the outward current bar (heating is at most about 3 A). source: design choice. unit: mA */
+const I_MAX = 3500;
 // Scan-schedule UI shows V/A (firmware payloads stay mV/mA). Trim trailing zeros.
-const maToA = (ma) => (ma / 1000).toFixed(3).replace(/\.?0+$/, '') + ' A';
-const mvToV = (mv) => (mv / 1000).toFixed(3).replace(/\.?0+$/, '') + ' V';
-const SHOT_S = 0.0005; // demo dwell per fired filament (s) for mAs integration
+const maToA = (ma) => (ma / MA_PER_A).toFixed(3).replace(/\.?0+$/, '') + ' A';
+const mvToV = (mv) => (mv / MV_PER_V).toFixed(3).replace(/\.?0+$/, '') + ' V';
+/** Demo dwell per fired filament for mAs integration. source: design choice (demo only). unit: s */
+const SHOT_S = 0.0005;
 
 // ---- hardware topology ------------------------------------------------------
 // 2 power controllers (ESP32 bridges). 6 of 8 channels used per controller,
 // 8 boards/channel = 48 filaments each. Filaments 0-47 -> power1, 48-95 -> power2.
+/** Channels used per controller (of 8; CH7/CH8 never used). source: hardware topology. unit: channels */
 const CH_USED = 6;
 // RING POSITION <-> PHYSICAL FILAMENT (FID). The backend's filament order
 // (/api/filament-order, set by the scripts: order[userIndex] = FID) says where
@@ -103,13 +156,15 @@ function filamentToHw(ring) {
 // filamentToBoard: numbering.js (the live ACTIVE-LIST mapping).
 
 // ---- per-filament telemetry + per-filament pulse/heating plan ---------------
+/** Default pulses per filament. source: design choice. unit: pulses */
 const DEFAULT_PULSES = 1;
-const DEFAULT_DUR_US = 1000; // 1 ms, shown in µs
+/** Default pulse duration (1 ms, shown in us). source: design choice. unit: us */
+const DEFAULT_DUR_US = 1000;
 const filaments = Array.from({ length: N }, () => ({
   state: STATE.STOP, voltage_mV: 0, current_mA: 0, mAs: 0,
   pulses: DEFAULT_PULSES, durationUs: DEFAULT_DUR_US,
   idleA: null, activeA: 3,   // cathode heating currents (A); idleA from the backend (loadRigDefaults)
-  ocp: 4000, dcHv: false, // debug: per-board OCP (mA, firmware default 4 A), DC HV bit
+  ocp: OCP_DEFAULT_MA, dcHv: false, // debug: per-board OCP (mA, firmware default 4 A), DC HV bit
   dead: false,            // disabled filament — omitted from the schedule (§8.4)
   noHv: false,            // heats normally but fires no HV pulse (excluded from emission schedule)
   noHeat: false,          // fires HV pulse but receives no heating deltas (always at idle current)
@@ -122,10 +177,12 @@ const filaments = Array.from({ length: N }, () => ({
 // per-filament defaults; the rest are plan-wide.
 // holdMs = stay ACTIVE this long after the last pulse before demoting to IDLE.
 // activeCount = max filaments allowed ACTIVE at once (the hot-band cap).
-const heatingSchedule = { tSettleMs: 4000, rotationMs: 30000, holdMs: 200, activeCount: 43 };
+/** Heating-plan defaults: tSettleMs lead before emission, rotationMs per rotation, holdMs ACTIVE hold after last pulse, activeCount hot-band cap. source: docs/heating_schedule_design.md. unit: ms (count for activeCount) */
+const HEATING_SCHEDULE = { tSettleMs: 4000, rotationMs: 30000, holdMs: 200, activeCount: 43 };
 // per-filament power for the PLAN total-power estimate (W). Live mode uses the
 // real measured P = V·I instead.
-const powerEst = { idleW: 1.8, activeW: 32 };
+/** Per-filament power estimate for the plan total (idle / active). source: design estimate. unit: W */
+const POWER_EST = { idleW: 1.8, activeW: 32 };
 
 // view mode: 'live' (hardware position + sensors), 'plan' (edit + play sim),
 // 'debug' (per-filament heating / debug pulses, right-click to edit power)
@@ -134,17 +191,17 @@ let viewMode = 'live';
 const state = {
   mode: 'stationary',
   collimatorCenter: 0,
-  windowPos: HALF,
+  windowPos: half,
   collimatorDir: +1,    // +1 CCW collimator ring step, -1 CW
   filamentDir: +1,      // +1 CCW gantry rotation, -1 CW
-  gantryMax: 10,
-  gantrySteps: 5,
+  gantryMax: GANTRY_MAX_DEFAULT_DEG,
+  gantrySteps: GANTRY_STEPS_DEFAULT,
   gantryIndex: 0,
   sweepDir: +1,
   gantryAngle: 0,
   ringStep: 0,
   get activeFilament() {
-    return ctMod(this.collimatorCenter - HALF + this.windowPos, N);
+    return ctMod(this.collimatorCenter - half + this.windowPos, N);
   },
 };
 
@@ -190,25 +247,25 @@ function refreshStates() {
     if (f.dead) { f.state = STATE.STOP; f.voltage_mV = 0; f.current_mA = 0; continue; }
     if (isActiveAt(i, t)) {
       f.state = STATE.ACTIVE;
-      f.current_mA = f.activeA * 1000;
-      f.voltage_mV = f.activeA > 0 ? powerEst.activeW / f.activeA * 1000 : 0; // V·I = activeW
+      f.current_mA = f.activeA * MA_PER_A;
+      f.voltage_mV = f.activeA > 0 ? POWER_EST.activeW / f.activeA * MV_PER_V : 0; // V·I = activeW
     } else {
       f.state = STATE.IDLE;       // warm pool — ready to promote
-      f.current_mA = f.idleA * 1000;
-      f.voltage_mV = f.idleA > 0 ? powerEst.idleW / f.idleA * 1000 : 0;       // V·I = idleW
+      f.current_mA = f.idleA * MA_PER_A;
+      f.voltage_mV = f.idleA > 0 ? POWER_EST.idleW / f.idleA * MV_PER_V : 0;       // V·I = idleW
     }
   }
 }
 
 // integrate mAs for one fired filament
 function fireFilament(i) {
-  filaments[i].mAs += (1150 / 1000) * SHOT_S * 1000; // mA·s -> mAs (scaled for demo)
+  filaments[i].mAs += (DEMO_SHOT_MA / MA_PER_A) * SHOT_S * MA_PER_A; // mA·s -> mAs (scaled for demo)
 }
 
 function maxMAs() {
   let m = 0;
   for (const f of filaments) if (f.mAs > m) m = f.mAs;
-  return Math.max(1e-6, m);
+  return Math.max(MAS_SCALE_FLOOR, m);
 }
 
 // hook for real telemetry later: ingestTelemetry([{index, state, bus_mV, current_mA}])
@@ -239,7 +296,8 @@ window.ingestTelemetry = ingestTelemetry;
 // ---- scan schedule ----------------------------------------------------------
 // The schedule is the materialized full scan (one row per firing). The geometry
 // IS the schedule's current row, so Play/Step/row-click all keep them in sync.
-const MAX_ROWS = 8192;            // firmware schedule cap
+/** Firmware schedule row cap. source: RP2350b firmware schedule table size. unit: rows */
+const MAX_ROWS = 8192;
 let schedule = [];
 let totalTriggers = 0;           // total SyncIn pulses in one rotation
 // (The GUI's own ring-position order is gone: the backend's filament order is
@@ -294,7 +352,7 @@ function buildSchedule() {
   let trig = 0; // pulse-indexed trigger timeline (a burst spans `pulses` triggers)
   while (sim.ringStep < N) {
     if (rows.length >= MAX_ROWS) { scheduleTruncated = true; break; }
-    const logPos = ctMod(sim.collimatorCenter - HALF + sim.windowPos, N);
+    const logPos = ctMod(sim.collimatorCenter - half + sim.windowPos, N);
     const fil = logPos;   // ring position; buildPlan() maps it to the physical filament
     if (!filaments[fil].dead && !filaments[fil].noHv) { // dead/noHv fire nothing
       const burstLen = Math.max(1, filaments[fil].pulses);
@@ -402,9 +460,9 @@ function peakForLead(runs, len, lead, hold) {
 function planHeating() {
   const len = totalTriggers;   // timeline is in pulses, not bursts
   if (!schedule.length || !len) { heatingPlan = null; renderValidation(); return; }
-  const pulseMs = heatingSchedule.rotationMs / len;
+  const pulseMs = HEATING_SCHEDULE.rotationMs / len;
   const triggersPerAngle = len / N;
-  const holdBursts = Math.max(1, Math.ceil(heatingSchedule.holdMs / pulseMs));
+  const holdBursts = Math.max(1, Math.ceil(HEATING_SCHEDULE.holdMs / pulseMs));
 
   // emission bursts per filament, in pulse-trigger units {start, end}
   const burstsByFil = new Map();
@@ -437,7 +495,7 @@ function planHeating() {
   let lo = 0, hi = len, leadBursts = 0;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    if (peakForLead(runs, len, mid, holdBursts) <= heatingSchedule.activeCount) { leadBursts = mid; lo = mid + 1; }
+    if (peakForLead(runs, len, mid, holdBursts) <= HEATING_SCHEDULE.activeCount) { leadBursts = mid; lo = mid + 1; }
     else hi = mid - 1;
   }
   const leadAngles = leadBursts / triggersPerAngle;
@@ -449,8 +507,8 @@ function planHeating() {
     const demote = ctMod(run.lastEnd + holdBursts, len); // hold ACTIVE holdMs after last pulse
     intervals.set(run.fil, { promote, demote });
     // arg16 = CC target current (mA) carried in the heating delta -> downloaded
-    deltas.push({ seq: promote, filament: run.fil, state: STATE.ACTIVE, arg: Math.round(filaments[run.fil].activeA * 1000) });
-    deltas.push({ seq: demote, filament: run.fil, state: STATE.IDLE, arg: Math.round(filaments[run.fil].idleA * 1000) });
+    deltas.push({ seq: promote, filament: run.fil, state: STATE.ACTIVE, arg: Math.round(filaments[run.fil].activeA * MA_PER_A) });
+    deltas.push({ seq: demote, filament: run.fil, state: STATE.IDLE, arg: Math.round(filaments[run.fil].idleA * MA_PER_A) });
   }
   deltas.sort((a, b) => a.seq - b.seq);
   heatingPlan = { len, leadBursts, leadAngles, holdBursts, runs, intervals, deltas };
@@ -481,9 +539,9 @@ function isActiveAt(fil, t) {
 // can't fit in a rotation, or a filament's emission run leaves no room.
 function validatePlan() {
   const len = heatingPlan.len;
-  const pulseMs = heatingSchedule.rotationMs / len;
+  const pulseMs = HEATING_SCHEDULE.rotationMs / len;
   const leadMs = heatingPlan.leadBursts * pulseMs;        // pre-heat time before firing
-  const settleOk = leadMs + 1e-6 >= heatingSchedule.tSettleMs;
+  const settleOk = leadMs + SETTLE_EPS_MS >= HEATING_SCHEDULE.tSettleMs;
 
   // the actual peak ACTIVE at once for the chosen lead (== what the ring shows)
   const peak = peakForLead(heatingPlan.runs, len, heatingPlan.leadBursts, heatingPlan.holdBursts);
@@ -491,8 +549,8 @@ function validatePlan() {
   // decompose the REAL peak into window + lead + hold so the breakdown always
   // adds up: window is the collimator coverage, hold the post-fire tail, and the
   // pre-heat lead is whatever remains.
-  const msPerAngle = heatingSchedule.rotationMs / N;
-  const holdAngles = Math.max(1, Math.ceil(heatingSchedule.holdMs / msPerAngle));
+  const msPerAngle = HEATING_SCHEDULE.rotationMs / N;
+  const holdAngles = Math.max(1, Math.ceil(HEATING_SCHEDULE.holdMs / msPerAngle));
   const windowN = Math.min(CT.COVERAGE, peak);
   const holdN = Math.max(0, Math.min(holdAngles, peak - windowN));
   const leadN = peak - windowN - holdN;   // window + lead + hold === peak by construction
@@ -506,19 +564,19 @@ function renderValidation() {
   if (!el) return;
   const v = heatingPlan && heatingPlan.validation;
   if (!v) { el.textContent = ''; el.className = 'plan-verdict'; return; }
-  const A = heatingSchedule.activeCount, C = CT.COVERAGE, T = heatingSchedule.tSettleMs;
-  const underwindow = A < C;
+  const A = HEATING_SCHEDULE.activeCount, cov = CT.COVERAGE, tSettle = HEATING_SCHEDULE.tSettleMs;
+  const underwindow = A < cov;
   el.className = 'plan-verdict ' + (underwindow ? 'bad' : v.ok ? 'ok' : 'bad');
   el.title = '# active is the target hot-band size. The pre-heat lead is solved so the actual ' +
     'peak ACTIVE count lands on it = collimator window + filaments pre-heated ahead + post-fire hold tail.';
   if (underwindow) {
     let hint = '';
     if (A > 1) {
-      const minRotS = Math.ceil(T * 96 / (A - 1) / 1000);
+      const minRotS = Math.ceil(tSettle * N / (A - 1) / MS_PER_S);
       hint = ` Dev: set coverage=1, rotation ≥ <b>${minRotS} s</b>.`;
     }
-    el.innerHTML = `<div><b>⚠ # active (${A}) &lt; coverage (${C})</b> — ` +
-      `window has ${C} filaments; reduce coverage to ≤ ${A} for this hot-band target.${hint}</div>`;
+    el.innerHTML = `<div><b>⚠ # active (${A}) &lt; coverage (${cov})</b> — ` +
+      `window has ${cov} filaments; reduce coverage to ≤ ${A} for this hot-band target.${hint}</div>`;
     return;
   }
   const tgt = v.peak === A ? '' : ` (target ${A})`;
@@ -526,7 +584,7 @@ function renderValidation() {
   if (!v.settleOk) {
     const lb = heatingPlan.leadBursts, len = heatingPlan.len;
     if (lb > 0) {
-      const minRotS = Math.ceil(T * len / lb / 1000);
+      const minRotS = Math.ceil(tSettle * len / lb / MS_PER_S);
       settleHint = ` Increase rotation to ≥ <b>${minRotS} s</b>, or raise # active.`;
     } else {
       settleHint = ' No lead slots (coverage=# active). Raise # active above coverage, or reduce coverage.';
@@ -535,7 +593,7 @@ function renderValidation() {
   el.innerHTML =
     `<div>Hot band <b>${v.peak}</b> ACTIVE${tgt} = ${v.windowN} window + ${v.leadN} lead + ${v.holdN} hold.</div>` +
     `<div><b>${v.settleOk ? '✓ settle OK' : '✗ settle short'}</b> — pre-heat ` +
-    `<b>${Math.round(v.leadMs)} ms</b> ${v.settleOk ? '≥' : '<'} ${T} ms T settle` +
+    `<b>${Math.round(v.leadMs)} ms</b> ${v.settleOk ? '≥' : '<'} ${tSettle} ms tSettle settle` +
     (v.settleOk ? '.' : settleHint) + `</div>`;
 }
 
@@ -558,7 +616,7 @@ function resyncSchedule() {
   for (let i = 0; i < schedule.length; i++) {
     const r = schedule[i];
     if (r.coll === state.collimatorCenter && r.windowPos === state.windowPos &&
-        Math.abs(r.gantry - state.gantryAngle) < 0.01) {
+        Math.abs(r.gantry - state.gantryAngle) < GANTRY_MATCH_TOL_DEG) {
       liveSeq = i;
       updateTableActive(); // moves the Gantt playhead + list highlight together
       return;
@@ -595,10 +653,10 @@ function reset() {
 }
 
 // ---- derived readouts -------------------------------------------------------
-function detectorCenterAngle() { return ctFilamentBaseAngle(state.collimatorCenter) + 180; }
+function detectorCenterAngle() { return ctFilamentBaseAngle(state.collimatorCenter) + HALF_TURN_DEG; }
 function sourceToDetectorMM() {
-  const fa = (ctFilamentBaseAngle(state.activeFilament) + state.gantryAngle) * Math.PI / 180;
-  const da = detectorCenterAngle() * Math.PI / 180;
+  const fa = (ctFilamentBaseAngle(state.activeFilament) + state.gantryAngle) * Math.PI / HALF_TURN_DEG;
+  const da = detectorCenterAngle() * Math.PI / HALF_TURN_DEG;
   const sx = CT.R_SOURCE * Math.cos(fa), sy = CT.R_SOURCE * Math.sin(fa);
   const dx = CT.R_DETECTOR * Math.cos(da), dy = CT.R_DETECTOR * Math.sin(da);
   return Math.hypot(sx - dx, sy - dy);
@@ -628,13 +686,13 @@ function sync() {
   $('gantrySlider').value = state.gantryAngle.toFixed(2);
   $('gantryVal').textContent = state.gantryAngle.toFixed(2) + '°';
   $('windowRange').textContent =
-    `${ctMod(state.collimatorCenter - HALF, N)}…${ctMod(state.collimatorCenter + HALF, N)}`;
+    `${ctMod(state.collimatorCenter - half, N)}…${ctMod(state.collimatorCenter + half, N)}`;
 
   const famAngle = ctFilamentBaseAngle(state.activeFilament) + state.gantryAngle;
   $('roActive').textContent = state.activeFilament;
   $('roAngle').textContent = famAngle.toFixed(2) + '°';
   $('roColl').textContent = state.collimatorCenter;
-  $('roDet').textContent = ((detectorCenterAngle() + 540) % 360 - 180).toFixed(2) + '°';
+  $('roDet').textContent = ((detectorCenterAngle() + ANGLE_WRAP_BIAS_DEG) % FULL_TURN_DEG - HALF_TURN_DEG).toFixed(2) + '°';
   $('roGantry').textContent = state.gantryAngle.toFixed(2) + '°';
   $('roScan').textContent = `${state.windowPos + 1} / ${CT.COVERAGE}`;
   $('roRing').textContent = `${state.ringStep + 1} / ${N}`;
@@ -644,17 +702,17 @@ function sync() {
   renderPower();
 
   $('modeBadge').textContent = 'Mode: ' + (state.mode === 'precision' ? 'Precision' : 'Stationary');
-  const pct = Math.round((state.ringStep / N) * 100);
+  const pct = Math.round((state.ringStep / N) * PERCENT);
   const pb = $('progressBadge');
   if (dryRunActive) {
-    const dp = schedule.length > 1 ? Math.round((liveSeq / (schedule.length - 1)) * 100) : 0;
+    const dp = schedule.length > 1 ? Math.round((liveSeq / (schedule.length - 1)) * PERCENT) : 0;
     pb.textContent = `Dry run… ${dp}%`; pb.className = 'badge heartbeat-alive';
   } else if (playTimer) { pb.textContent = `Scanning… ring ${pct}%`; pb.className = 'badge heartbeat-alive'; }
   else { pb.textContent = `ring ${pct}%`; pb.className = 'badge heartbeat-idle'; }
 }
 
 // total heating power, split by state.
-//  · Plan  — ESTIMATE: per-filament configured power (powerEst.idleW/activeW)
+//  · Plan  — ESTIMATE: per-filament configured power (POWER_EST.idleW/activeW)
 //            × the number of filaments in each state (no STANDBY estimate).
 //  · Live  — MEASURED: real P = V·I (voltage_mV × current_mA / 1e6) for every
 //            board whose output is on -- STANDBY (0.8 V, ~0.6 A each) and
@@ -668,17 +726,17 @@ function renderPower() {
   for (let i = 0; i < filaments.length; i++) {
     const f = filaments[i];
     if (!f || f.dead) continue;
-    const vi = live ? (f.vi_live ? (f.voltage_mV * f.current_mA) / 1e6 : 0) : null;
+    const vi = live ? (f.vi_live ? (f.voltage_mV * f.current_mA) / MV_MA_PER_W : 0) : null;
     let w = 0;
-    if (f.state === STATE.ACTIVE) { w = live ? vi : powerEst.activeW; active += w; }
+    if (f.state === STATE.ACTIVE) { w = live ? vi : POWER_EST.activeW; active += w; }
     else if (f.state === STATE.VOLTAGE) { w = live ? vi : 0; volt += w; }
-    else if (f.state === STATE.IDLE) { w = live ? vi : powerEst.idleW; idle += w; }
+    else if (f.state === STATE.IDLE) { w = live ? vi : POWER_EST.idleW; idle += w; }
     else if (f.state === STATE.STANDBY) { w = live ? vi : 0; standby += w; }
     else continue;
     const c = getCtrl ? getCtrl(fidOfRing(i)) : -1;   // filamentController takes a FID   // split heating power by the controller that drives it
     if (c === 0) p1 += w; else if (c === 1) p2 += w;
   }
-  const fmt = (w) => (w >= 1000 ? (w / 1000).toFixed(2) + ' kW' : w.toFixed(1) + ' W');
+  const fmt = (w) => (w >= W_PER_KW ? (w / W_PER_KW).toFixed(2) + ' kW' : w.toFixed(1) + ' W');
   $('pwTotal').textContent = fmt(active + idle + standby + volt);
   $('pwActive').textContent = fmt(active);
   $('pwIdle').textContent = fmt(idle);
@@ -693,8 +751,8 @@ function startPlay() {
   if (playTimer) return;
   if (viewMode !== 'plan') setViewMode('plan');
   if (!schedule.length) rebuildSchedule();
-  const fps = parseInt($('speedInput').value, 10) || 12;
-  playTimer = setInterval(advance, 1000 / fps);
+  const fps = parseInt($('speedInput').value, DECIMAL_RADIX) || DEFAULT_PLAY_FPS;
+  playTimer = setInterval(advance, MS_PER_S / fps);
   $('playBtn').textContent = '⏸ Pause';
   $('playBtn').classList.add('playing');
   sync();
@@ -721,7 +779,7 @@ function startDryRun() {
   gotoSeq(0, false);
   dryRunActive = true;
   // spread the plan's rotation time across the schedule rows, clamped so it's watchable
-  const stepMs = Math.min(600, Math.max(40, heatingSchedule.rotationMs / Math.max(1, schedule.length)));
+  const stepMs = Math.min(DRYRUN_STEP_MAX_MS, Math.max(DRYRUN_STEP_MIN_MS,HEATING_SCHEDULE.rotationMs / Math.max(1, schedule.length)));
   const btn = $('dryRunBtn'); if (btn) { btn.textContent = '⏹ Stop'; btn.classList.add('playing'); }
   dryRunTimer = setInterval(() => {
     if (liveSeq + 1 >= schedule.length) { stopDryRun(); return; }   // one rotation → done
@@ -789,7 +847,10 @@ let lastRunActive = false;   // set by pollTelemetry from the run state
 // received stream — so we poll at 50 ms (20 fps) to SEE the power sequence
 // advance smoothly. Idle reads the backend's board monitor (the same snapshot
 // as the boards matrix, no link traffic of its own) at 1 s.
-const TELE_FAST_MS = 50, TELE_IDLE_MS = 1000;
+/** Live-telemetry tick while a transition is animating. source: design choice. unit: ms */
+const TELE_FAST_MS = 50;
+/** Live-telemetry tick when idle (backend board-monitor snapshot). source: design choice. unit: ms */
+const TELE_IDLE_MS = 1000;
 let liveTelemetryGen = 0;   // a tick of an older start() exits instead of rescheduling
 function startLiveTelemetry() {
   if (liveTelemetryTimer || liveTelemetryStop === 'running') return;
@@ -868,9 +929,9 @@ async function pollTelemetry() {
   if (data.view && data.view.center != null) state.collimatorCenter = ctMod(ringOfFid(data.view.center), N);
   if (firing.length) {
     const fi = firing[0];
-    const off = ctMod(fi - (state.collimatorCenter - HALF), N);
-    if (off <= 2 * HALF) state.windowPos = off;
-    else { state.collimatorCenter = ctMod(fi, N); state.windowPos = HALF; }
+    const off = ctMod(fi - (state.collimatorCenter - half), N);
+    if (off <= 2 * half) state.windowPos = off;
+    else { state.collimatorCenter = ctMod(fi, N); state.windowPos = half; }
   }
   // NOTE: do not assign state.activeFilament — it's a derived getter (no setter),
   // and writing it throws in strict mode (ES module), aborting the poll. The
@@ -936,8 +997,8 @@ function highlightState(st) {
 async function dbgSetState(i, st) {
   // UI is in A / V; the firmware arg is mA (Idle/Active) or mV (Voltage).
   let arg = 0;
-  if (st === STATE.IDLE || st === STATE.ACTIVE) arg = Math.round(Math.max(0, parseFloat($('heatI').value) || 0) * 1000);
-  else if (st === STATE.VOLTAGE) arg = Math.round(Math.max(0, parseFloat($('heatV').value) || 0) * 1000);
+  if (st === STATE.IDLE || st === STATE.ACTIVE) arg = Math.round(Math.max(0, parseFloat($('heatI').value) || 0) * MA_PER_A);
+  else if (st === STATE.VOLTAGE) arg = Math.round(Math.max(0, parseFloat($('heatV').value) || 0) * MV_PER_V);
   if ((st === STATE.IDLE || st === STATE.ACTIVE) && !(arg > 0)) { heatMsg('Set the current (A) first -- nothing sent.'); return; }
   const j = fwOk(await cmd(i, 'CH_SET_POWER_STATE', { state: st, arg }));
   const argTxt = st === STATE.VOLTAGE ? mvToV(arg) : (st === STATE.IDLE || st === STATE.ACTIVE) ? maToA(arg) : '';
@@ -952,7 +1013,7 @@ async function dbgSetI(i) {
 // "Set" the manual voltage: switch the channel to Voltage state with heatV.
 async function dbgSetV(i) { await dbgSetState(i, STATE.VOLTAGE); }
 async function dbgSetOcp(i) {
-  const ma = Math.round(Math.max(0, parseFloat($('heatOcp').value) || 0) * 1000);   // A → mA
+  const ma = Math.round(Math.max(0, parseFloat($('heatOcp').value) || 0) * MA_PER_A);   // A → mA
   const j = fwOk(await cmd(i, 'CH_SET_TPS_OCP_THRESHOLD', { threshold_mA: ma }));
   if (j.ok) filaments[i].ocp = ma;   // only once the board took it
   heatMsg(j.ok ? `OCP set to ${maToA(ma)}.` : `OCP: ${j.error}`);
@@ -960,7 +1021,7 @@ async function dbgSetOcp(i) {
 async function dbgReadState(i) {
   const j = await cmd(i, 'CH_GET_POWER_STATE', {});
   const raw = j.ok && j.response && (j.response.raw || (j.response.decoded && j.response.decoded.raw));
-  if (raw && raw.length >= 5) {
+  if (raw && raw.length >= POWER_STATE_REPLY_MIN_LEN) {
     const st = raw[3], fault = raw[4];
     filaments[i].state = st; highlightState(st); sync();
     $('heatStateNow').textContent = `${STATE_NAME[st] || st} · fault ${FAULT_NAME[fault] || fault}`;
@@ -968,11 +1029,11 @@ async function dbgReadState(i) {
 }
 async function dbgFire(i) {
   const f = filaments[i];
-  f.durationUs = Math.max(1, parseInt($('heatPw').value, 10) || 1);
+  f.durationUs = Math.max(1, parseInt($('heatPw').value, DECIMAL_RADIX) || 1);
   const hw = filamentToHw(i);
   if (!hw) { heatMsg(`Fire: ring ${i} has no board -- nothing sent`); return; }
   const j = await cmd(i, 'HV_PULSE', { channel: hw.channel, bit: hw.mux, width_us: f.durationUs, verify_mode: 0 });
-  if (j.ok) { f.mAs += f.activeA * (f.durationUs / 1e6) * 1000; sync(); }
+  if (j.ok) { f.mAs += f.activeA * (f.durationUs / US_PER_S) * MA_PER_A; sync(); }
   heatMsg(j.ok ? `Pulsed ${f.durationUs} µs.` : `Fire: ${j.error}`);
 }
 let popupBusy = false;
@@ -1028,10 +1089,10 @@ function showHeatPopup(clientX, clientY, fil) {
   // inputs in A / V (model stays mV/mA). The current field feeds BOTH Idle and
   // Active; prefilled with the measured current, else the IDLE target -- the
   // active one made the Idle button send 3 A (2026-10-28). Empty when unknown.
-  const iPre = f.current_mA ? f.current_mA / 1000 : f.idleA;
+  const iPre = f.current_mA ? f.current_mA / MA_PER_A : f.idleA;
   $('heatI').value = iPre == null ? '' : +iPre.toFixed(2);
-  $('heatV').value = +((f.voltage_mV > 0 ? f.voltage_mV / 1000 : 0.8)).toFixed(2);
-  $('heatOcp').value = +(f.ocp / 1000).toFixed(2);
+  $('heatV').value = +((f.voltage_mV > 0 ? f.voltage_mV / MV_PER_V : STANDBY_DETECT_V)).toFixed(2);
+  $('heatOcp').value = +(f.ocp / MA_PER_A).toFixed(2);
   $('heatPw').value = f.durationUs;
   $('heatImeas').textContent = f.current_mA ? maToA(f.current_mA) : '— A';
   $('heatVmeas').textContent = f.voltage_mV ? mvToV(f.voltage_mV) : '— V';
@@ -1041,9 +1102,9 @@ function showHeatPopup(clientX, clientY, fil) {
   heatMsg('');
   const p = $('heatPopup');
   p.hidden = false;
-  const w = p.offsetWidth || 250, h = p.offsetHeight || 380;
-  p.style.left = Math.max(8, Math.min(clientX, window.innerWidth - w - 8)) + 'px';
-  p.style.top = Math.max(8, Math.min(clientY, window.innerHeight - h - 8)) + 'px';
+  const w = p.offsetWidth || POPUP_FALLBACK_W_PX, h = p.offsetHeight || POPUP_FALLBACK_H_PX;
+  p.style.left = Math.max(POPUP_MARGIN_PX, Math.min(clientX, window.innerWidth - w - POPUP_MARGIN_PX)) + 'px';
+  p.style.top = Math.max(POPUP_MARGIN_PX, Math.min(clientY, window.innerHeight - h - POPUP_MARGIN_PX)) + 'px';
   dbgReadState(fil); // pull live power-state + fault
   // Live V/I/state + DC HV while the popup is open -- from the backend's board
   // monitor (/api/telemetry, the matrix's own source) and the shared HV
@@ -1053,7 +1114,7 @@ function showHeatPopup(clientX, clientY, fil) {
   if (heatPollTimer) clearInterval(heatPollTimer);
   const poll = () => { if (heatTarget >= 0) popupRefresh(heatTarget); };
   poll();
-  heatPollTimer = setInterval(poll, 1000);
+  heatPollTimer = setInterval(poll, HEAT_POLL_MS);
 }
 let heatPollTimer = null;
 function hideHeatPopup() {
@@ -1099,25 +1160,26 @@ function setFilamentDir(d) {
 // drag the beam      -> switch the collimated (active) filament
 // drag a filament    -> rotate the gantry
 // drag collimator/det-> move the detector (rotate the collimator+detector ring)
-const STEP = 360 / N;
-let WIN_HALF_DEG = HALF * STEP; // half-span of the collimator window (deg)
+/** Angular pitch of one ring position. source: FULL_TURN_DEG / N_FILAMENTS (CT.STEP_DEG). unit: deg */
+const STEP = FULL_TURN_DEG / N;
+let winHalfDeg = half * STEP; // half-span of the collimator window (deg)
 let drag = null;
-const angDist = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
+const angDist = (a, b) => Math.abs(((a - b + ANGLE_WRAP_BIAS_DEG) % FULL_TURN_DEG) - HALF_TURN_DEG);
 // The whole assembly rocks by gantryAngle, so a screen angle maps back to a
 // filament by removing that offset first.
-const filFromAngle = (angDeg) => ctMod(Math.round((90 - (angDeg - state.gantryAngle)) / STEP), N);
+const filFromAngle = (angDeg) => ctMod(Math.round((RING_ORIGIN_DEG - (angDeg - state.gantryAngle)) / STEP), N);
 
 // Decide what the click grabbed. Collimator and detector are bounded to their
 // actual footprints so a click elsewhere doesn't accidentally move the ring.
 function dragModeAt(p) {
-  const Rs = CT.R_SOURCE, Rd = CT.R_DETECTOR;
+  const rs = CT.R_SOURCE, rd = CT.R_DETECTOR;
   const collA = ctFilamentBaseAngle(state.collimatorCenter) + state.gantryAngle; // rocked
   // collimator block: just inside the source ring, within the 35-window arc
-  if (p.r >= Rs * 0.86 && p.r < Rs * 0.985 && angDist(p.ang, collA) <= WIN_HALF_DEG + 2) return 'collimator';
+  if (p.r >= rs * COLL_HIT_INNER_FRAC && p.r < rs * COLL_HIT_OUTER_FRAC && angDist(p.ang, collA) <= winHalfDeg + 2) return 'collimator';
   // detector panel: near the detector ring, opposite the collimator center
-  if (Math.abs(p.r - Rd) <= 22 && angDist(p.ang, collA + 180) <= 16) return 'detector';
+  if (Math.abs(p.r - rd) <= DET_HIT_RADIAL_MM && angDist(p.ang, collA + HALF_TURN_DEG) <= DET_HIT_HALF_DEG) return 'detector';
   // filament ring + spectrum bars (outside the ring): rotate the gantry
-  if (p.r >= Rs * 0.985) return 'gantry';
+  if (p.r >= rs * COLL_HIT_OUTER_FRAC) return 'gantry';
   // inner region along the beam: switch the collimated (active) filament
   return 'beam';
 }
@@ -1125,18 +1187,18 @@ function dragModeAt(p) {
 function applyDrag(p) {
   if (!drag) return;
   if (drag.mode === 'gantry') {
-    const delta = ((p.ang - drag.startAng + 540) % 360) - 180;
+    const delta = ((p.ang - drag.startAng + ANGLE_WRAP_BIAS_DEG) % FULL_TURN_DEG) - HALF_TURN_DEG;
     state.gantryAngle = Math.max(-state.gantryMax, Math.min(state.gantryMax, drag.startGantry + delta));
     if (state.mode === 'stationary') $('gantrySlider').value = state.gantryAngle.toFixed(2);
   } else if (drag.mode === 'collimator') {
     state.collimatorCenter = filFromAngle(p.ang);          // collimator follows the cursor
   } else if (drag.mode === 'detector') {
-    state.collimatorCenter = filFromAngle(p.ang + 180);    // detector is opposite the center
+    state.collimatorCenter = filFromAngle(p.ang + HALF_TURN_DEG);    // detector is opposite the center
   } else { // beam -> nearest covered filament (try both sides of iso-center)
-    const base = state.collimatorCenter - HALF;
+    const base = state.collimatorCenter - half;
     let wp = ctMod(filFromAngle(p.ang) - base, N);
     if (wp > CT.COVERAGE - 1) {
-      const wp2 = ctMod(filFromAngle(p.ang + 180) - base, N);
+      const wp2 = ctMod(filFromAngle(p.ang + HALF_TURN_DEG) - base, N);
       if (wp2 <= CT.COVERAGE - 1) wp = wp2;
     }
     if (wp <= CT.COVERAGE - 1) state.windowPos = wp;
@@ -1145,7 +1207,8 @@ function applyDrag(p) {
 }
 
 // The ring HUD's folded state, per browser (a viewing preference).
-const HUD_FOLD_KEY = 'ct.hudCollapsed';
+/** localStorage key for the ring HUD folded state. source: design choice. unit: key */
+const HUD_FOLD_KEY ='ct.hudCollapsed';
 
 function attachPlotDrag(cv) {
   const at = (e) => {
@@ -1176,7 +1239,7 @@ function attachPlotDrag(cv) {
   cv.addEventListener('contextmenu', (e) => {
     if (viewMode === 'live') return;
     const p = at(e);
-    if (p.r < CT.R_SOURCE - 8 || p.r > geo._bands().outer + 4) return; // on/near the ring
+    if (p.r < CT.R_SOURCE - RING_HIT_INNER_MM || p.r > geo._bands().outer + 4) return; // on/near the ring
     const rect = cv.getBoundingClientRect();
     const i = geo.hitTest(e.clientX - rect.left, e.clientY - rect.top);
     const fil = i >= 0 ? i : filFromAngle(p.ang);
@@ -1199,9 +1262,9 @@ function attachPlotDrag(cv) {
 // Collimator coverage = how many filaments the collimator covers (geometry).
 // Kept odd so the window centers on a filament. Re-derives scan + geometry.
 function setCoverage(n) {
-  HALF = Math.round((Math.max(1, Math.min(N - 1, n | 0)) - 1) / 2); // nearest odd
-  CT.COVERAGE = 2 * HALF + 1;
-  WIN_HALF_DEG = HALF * STEP;
+  half = Math.round((Math.max(1, Math.min(N - 1, n | 0)) - 1) / 2); // nearest odd
+  CT.COVERAGE = 2 * half + 1;
+  winHalfDeg = half * STEP;
   $('covInput').value = CT.COVERAGE;
   $('windowSlider').max = CT.COVERAGE - 1;
   rebuildSchedule();
@@ -1265,6 +1328,63 @@ function refuseHwDead(i) {
 // /api/restart refuses during a run or while someone else holds the lease.
 let updateRunning = null;   // commit the backend runs, to spot the restarted one
 let lastUpdateProblem = null;   // shown in the status bar once per new failure
+
+// ---- constants (second half) ----
+import {
+  SHV_NO_FILAMENT, MUX_CHANNELS, MUX_POSITIONS_PER_CHANNEL, CHANNEL_MASK_ALL,
+  SHV_REJECT_TPS_FAULT, SHV_REJECT_ISO_OFF, SHV_REJECT_NOT_READY, SHV_REJECT_STATE_CONFLICT,
+} from './ct/constants.js';
+/** Radix for hex formatting of masks and CRCs. source: JavaScript toString. unit: radix */
+const RADIX_HEX = 16;
+/** Max polls while waiting for the restarted backend to answer. source: design choice. unit: polls */
+const UPDATE_WAIT_MAX_POLLS = 90;
+/** Interval between polls while waiting for the restarted backend. source: design choice. unit: ms */
+const UPDATE_WAIT_POLL_MS = 2000;
+/** Max polls while waiting for an RP2350 reset to finish. source: design choice. unit: polls */
+const RP2350_RESET_WAIT_MAX_POLLS = 90;
+/** Interval between polls while waiting for an RP2350 reset. source: design choice. unit: ms */
+const RP2350_RESET_WAIT_POLL_MS = 2000;
+/** Filament context-menu width used before it has been laid out. source: design choice. unit: px */
+const FIL_MENU_FALLBACK_W_PX = 140;
+/** Filament context-menu height used before it has been laid out. source: design choice. unit: px */
+const FIL_MENU_FALLBACK_H_PX = 100;
+/** Debounce before the schedule is rebuilt after an edit. source: design choice. unit: ms */
+const REBUILD_DEBOUNCE_MS = 250;
+/** Lower bound of the firmware inter-pulse timeout sent on arm. source: design choice. unit: ms */
+const HW_MIN_INTER_PULSE_MS = 3000;
+/** Lower bound of the firmware max-on time sent on arm. source: design choice. unit: ms */
+const HW_MIN_MAX_ON_MS = 40;
+/** Lower bound of the firmware total-run timeout sent on arm. source: design choice. unit: ms */
+const HW_MIN_TOTAL_MS = 60000;
+/** Download-progress poll interval. source: design choice. unit: ms */
+const DOWNLOAD_PROGRESS_POLL_MS = 400;
+/** Max failed filament indices listed per controller in the message. source: design choice. unit: entries */
+const FAILED_LIST_MAX = 6;
+/** Max faulted slots listed per controller in the message. source: design choice. unit: entries */
+const FAULT_SLOTS_LIST_MAX = 12;
+/** Floor of the active-current estimate used when no filament sets one. source: design choice (typical active heating). unit: A */
+const ACTIVE_CURRENT_FLOOR_A = 2.9;
+/** Delay before the first run-monitor poll. source: design choice. unit: ms */
+const RUN_MONITOR_FIRST_TICK_MS = 100;
+/** Run-monitor poll interval while a scan playhead is interpolated. source: design choice. unit: ms */
+const RUN_MONITOR_INTERP_TICK_MS = 200;
+/** Run-monitor poll interval otherwise. source: design choice. unit: ms */
+const RUN_MONITOR_TICK_MS = 500;
+/** No RP2350 heartbeat for this long means dead/hung. source: design choice. unit: ms */
+const HEARTBEAT_STALE_MS = 6000;
+/** Min poll spacing for a pulse-rate estimate to be trusted. source: design choice. unit: ms */
+const RATE_MIN_DT_MS = 50;
+/** Min rotation time accepted in the heating-schedule input. source: design choice. unit: ms */
+const MIN_ROTATION_MS = 500;
+/** Active-filament count used when the input is not a number. source: design choice. unit: filaments */
+const ACTIVE_COUNT_FALLBACK = 40;
+/** Poll interval for the backend dead-filament list. source: design choice. unit: ms */
+const BACKEND_DEAD_POLL_MS = 10000;
+/** Poll interval for the update badge. source: design choice. unit: ms */
+const UPDATE_STATUS_POLL_MS = 60000;
+/** Delay at load before probing for an already-running firmware. source: design choice. unit: ms */
+const RUN_STATUS_PROBE_DELAY_MS = 2500;
+
 async function pollUpdateStatus() {
   let j;
   try { j = await (await fetch('/api/version')).json(); } catch (e) { noteFailure('app: pollUpdateStatus', e); return; }
@@ -1308,8 +1428,8 @@ async function applyUpdate() {
   // replying), then reload so the page runs the new GUI too: back = it was
   // seen down once, or it reports a different start time / commit.
   let sawDown = false;
-  for (let k = 0; k < 90; k++) {
-    await new Promise((r) => setTimeout(r, 2000));
+  for (let k = 0; k < UPDATE_WAIT_MAX_POLLS; k++) {
+    await new Promise((r) => setTimeout(r, UPDATE_WAIT_POLL_MS));
     try {
       const v = await (await fetch('/api/version', { cache: 'no-store' })).json();
       if (sawDown || (v && v.commit && v.commit !== updateFrom)) { location.reload(); return; }
@@ -1387,7 +1507,7 @@ function showFilMenu(clientX, clientY, fil) {
   filMenuTarget = fil;
   $('filMenuIdx').textContent = fil;
   const m = $('filMenu'); m.hidden = false;
-  const w = m.offsetWidth || 140, h = m.offsetHeight || 100;
+  const w = m.offsetWidth || FIL_MENU_FALLBACK_W_PX, h = m.offsetHeight || FIL_MENU_FALLBACK_H_PX;
   m.style.left = Math.max(4, Math.min(clientX, window.innerWidth - w - 4)) + 'px';
   m.style.top  = Math.max(4, Math.min(clientY, window.innerHeight - h - 4)) + 'px';
 }
@@ -1406,7 +1526,7 @@ function resetGantry() {
 let rebuildTimer = null;
 function scheduleRebuildDebounced() {
   if (rebuildTimer) clearTimeout(rebuildTimer);
-  rebuildTimer = setTimeout(() => { rebuildTimer = null; rebuildSchedule(); }, 250);
+  rebuildTimer = setTimeout(() => { rebuildTimer = null; rebuildSchedule(); }, REBUILD_DEBOUNCE_MS);
 }
 function buildFilList() {
   const el = $('filList');
@@ -1433,7 +1553,7 @@ function buildFilList() {
     const i = +inp.dataset.i, k = inp.dataset.k;
     const boolK = (k === 'noHv' || k === 'noHeat');
     const intK  = (k === 'pulses' || k === 'durationUs');
-    filaments[i][k] = boolK ? inp.checked : intK ? Math.max(1, parseInt(inp.value, 10) || 1) : Math.max(0, parseFloat(inp.value) || 0);
+    filaments[i][k] = boolK ? inp.checked : intK ? Math.max(1, parseInt(inp.value, DECIMAL_RADIX) || 1) : Math.max(0, parseFloat(inp.value) || 0);
     scheduleRebuildDebounced();
   });
 }
@@ -1453,17 +1573,20 @@ async function loadRigDefaults() {
   // Backend unreachable: null -- idleA stays unset and Idle all refuses.
   rigDefaults = await fetchRigDefaults();
   if (rigDefaults) {
-    const idleA = rigDefaults.idle_ma / 1000;
+    const idleA = rigDefaults.idle_ma / MA_PER_A;
     $('hsIdleA').value = idleA;
     for (const f of filaments) if (f.idleA == null) f.idleA = idleA;
   }
   return rigDefaults;
 }
 
-// host-side persistence of the per-filament plan (pulses / duration / currents)
+/** localStorage key of the host-side per-filament plan (pulses / duration / currents). source: design choice. unit: key */
 const FIL_STORE = 'ct_fil_settings';
-// The IDLE default in force when the settings were saved: a saved value equal
-// to it was the default, not a choice, and follows a later default change.
+/**
+ * localStorage key of the IDLE default in force when the settings were saved: a
+ * saved value equal to it was the default, not a choice, and follows a later
+ * default change. source: design choice. unit: key
+ */
 const FIL_STORE_DEFAULT = 'ct_fil_settings_default_idle_ma';
 function saveFilSettings() {
   const data = filaments.map((f) => ({ pulses: f.pulses, durationUs: f.durationUs, idleA: f.idleA, activeA: f.activeA, noHv: f.noHv, noHeat: f.noHeat }));
@@ -1487,8 +1610,8 @@ function loadFilSettings(quiet) {
     const now = rigDefaults.idle_ma;
     let moved = 0;
     for (const f of filaments) {
-      const ma = f.idleA == null ? null : Math.round(f.idleA * 1000);
-      if (ma == null || (ma !== now && was.includes(ma))) { f.idleA = now / 1000; moved++; }
+      const ma = f.idleA == null ? null : Math.round(f.idleA * MA_PER_A);
+      if (ma == null || (ma !== now && was.includes(ma))) { f.idleA = now / MA_PER_A; moved++; }
     }
     try { localStorage.setItem(FIL_STORE_DEFAULT, String(now)); } catch (e) { noteFailure('app: loadFilSettings', e); /* storage off */ }
     if (moved && !quiet) $('schStatus').textContent = `Loaded; ${moved} filament(s) moved to the IDLE default ${now} mA.`;
@@ -1512,7 +1635,7 @@ async function uploadSchedule() {
     if (v && !v.ok && !confirm('Settle time is NOT satisfied for this schedule. Upload anyway?')) { st.textContent = 'Upload cancelled (settle not satisfied).'; return; }
     const res = await fetch('/api/schedule', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rows, heating, settle: { tSettleMs: heatingSchedule.tSettleMs, leadBursts: heatingPlan && heatingPlan.leadBursts } }),
+      body: JSON.stringify({ rows, heating, settle: { tSettleMs: HEATING_SCHEDULE.tSettleMs, leadBursts: heatingPlan && heatingPlan.leadBursts } }),
     });
     const j = await res.json();
     st.textContent = j.ok ? `Staged ${j.rows} emission + ${heating.length} heating deltas.` : `Upload failed: ${j.error || '?'}`;
@@ -1529,9 +1652,10 @@ const hwMsg = (m) => setMsg('hwRunStatus', m, { html: true });
 // ---- guided run-sequence gating --------------------------------------------
 // Each step unlocks the next; later actions stay disabled until prerequisites
 // pass. Hard gates use only state app.js fully owns — schedule (scanReady),
-// operator ack (hwChecked), and runState (download/verify/prep/arm) — so they
+// operator ack (hwChecked), and RUN_STATE (download/verify/prep/arm) — so they
 // can't be wrong. Connection is a live indicator chip fed by controllers.js.
-const runState = { hwChecked: false, downloaded: false, verified: false, prepActive: false, armed: false, override: false };
+/** Hard-gate flags of the run flow (check / download / verify / prep / arm / override). source: design choice. unit: flags */
+const RUN_STATE = { hwChecked: false, downloaded: false, verified: false, prepActive: false, armed: false, override: false };
 const scanReady = () => schedule.length > 0;
 const settleOk = () => !!(heatingPlan && heatingPlan.validation && heatingPlan.validation.ok);
 const hwConnected = () => { const c = ctState.connected || {}; return !!(c[1] || c[2]); };
@@ -1545,7 +1669,7 @@ function lockStep(id, locked) { const e = $(id); if (e) e.classList.toggle('lock
 function refreshRunGate() {
   const conn = hwConnected();
   setGate('hwGateConn', conn, conn ? '① Connected ' : '① Connect ');
-  setGate('hwGateHw', runState.hwChecked, runState.hwChecked ? '② Hardware OK ' : '② Hardware ');
+  setGate('hwGateHw', RUN_STATE.hwChecked, RUN_STATE.hwChecked ? '② Hardware OK ' : '② Hardware ');
   setGate('hwGateSched', scanReady(), scanReady() ? `③ Schedule ${schedule.length}${settleOk() ? '' : ' ⚠'} ` : '③ Schedule ');
   // Verify is the gate for Arm, NOT Download. The schedule may already be in the
   // firmware from a prior session — verify it matches the plan, then arm. Download
@@ -1553,28 +1677,28 @@ function refreshRunGate() {
   // `verified` via invalidateRun). Prep is power-states only — independent of both.
   // Override unlocks every step regardless of order (testing / bring-up). It only
   // relaxes the GUI gate — the firmware still enforces its own arm safety.
-  const ovr = !!runState.override;
+  const ovr = !!RUN_STATE.override;
   // `conn` (hwConnected) already computed above for the gate chips — reuse it:
   // no bridge => nothing to download/verify/prep/arm.
   const canDownload = ovr || (conn && scanReady());
   const canVerify = ovr || (conn && scanReady());
   const canPrep = ovr || (conn && scanReady());
-  const canArm = ovr || (conn && runState.verified && runState.hwChecked && scanReady());
+  const canArm = ovr || (conn && RUN_STATE.verified && RUN_STATE.hwChecked && scanReady());
   enableBtn('hwDownloadBtn', canDownload);
   enableBtn('hwVerifyBtn', canVerify);
   ['hwPrepStop', 'hwPrepSleep', 'hwPrepStandby', 'hwPrepIdle', 'hwPrepActive'].forEach((id) => enableBtn(id, canPrep));
-  enableBtn('hwArmBtn', canArm && !runState.armed);
+  enableBtn('hwArmBtn', canArm && !RUN_STATE.armed);
   // Disarm is an abort/quit — always available when connected, even after a
   // rejected arm or an out-of-band armed state, so there's always a way out.
   enableBtn('hwDisarmBtn', hwConnected());
-  enableBtn('hwTrigBtn', ovr || runState.armed);
-  enableBtn('hwSimBtn', ovr || runState.armed);   // Simulate Scan: same gate as manual trigger
+  enableBtn('hwTrigBtn', ovr || RUN_STATE.armed);
+  enableBtn('hwSimBtn', ovr || RUN_STATE.armed);   // Simulate Scan: same gate as manual trigger
   lockStep('hwStepDownload', !canDownload);
   lockStep('hwStepPrep', !canPrep);
-  lockStep('hwStepArm', !(canArm || runState.armed));
-  lockStep('hwStepTrig', !(ovr || runState.armed));
+  lockStep('hwStepArm', !(canArm || RUN_STATE.armed));
+  lockStep('hwStepTrig', !(ovr || RUN_STATE.armed));
   // baseline arm-state badge (pollRunStatus refines it to Running/Complete/Fault)
-  if (!runState.armed) setArmState('idle', 'idle');
+  if (!RUN_STATE.armed) setArmState('idle', 'idle');
   else if ($('hwArmState') && /idle/.test($('hwArmState').className)) setArmState('● armed', 'armed');
 }
 function setArmState(label, cls) {
@@ -1584,11 +1708,11 @@ function setArmState(label, cls) {
 }
 ctState.refreshRunGate = refreshRunGate;
 // A changed/rebuilt schedule (or lost connection) invalidates a prior download.
-function invalidateRun() { runState.downloaded = runState.verified = runState.prepActive = runState.armed = false; refreshRunGate(); }
+function invalidateRun() { RUN_STATE.downloaded = RUN_STATE.verified = RUN_STATE.prepActive = RUN_STATE.armed = false; refreshRunGate(); }
 // Called by controllers.js on a connected->disconnected transition: a reboot can
 // clear the firmware schedule table, so also drop the hardware-check + arm gate so
 // the operator must re-verify (or Override) before arming again.
-ctState.invalidateRun = () => { runState.hwChecked = false; invalidateRun(); };
+ctState.invalidateRun = () => { RUN_STATE.hwChecked = false; invalidateRun(); };
 
 // Translate the GUI's bound schedule into the host plan (logical filament 0-95;
 // the backend maps to global 0-127 + per-controller split).
@@ -1606,7 +1730,7 @@ function buildPlan() {
   const currents = {};
   filaments.forEach((f, i) => {
     if (f.dead || f.noHeat) return;
-    currents[fidOfRing(i)] = { idle_mA: Math.round(f.idleA * 1000), active_mA: Math.round(f.activeA * 1000) };
+    currents[fidOfRing(i)] = { idle_mA: Math.round(f.idleA * MA_PER_A), active_mA: Math.round(f.activeA * MA_PER_A) };
   });
   // Derive the firmware config from the actual schedule instead of hardcoding:
   //  - maxOnMs MUST exceed the widest pulse or arm() rejects WidthTooLarge.
@@ -1614,14 +1738,14 @@ function buildPlan() {
   //    trip InterPulseTimeout / TotalTimeout mid-run.
   //  - triggerEdge 0 = rising; match this to the target's Sync I/O 'Ext edge'.
   const maxWidthUs = emission.reduce((m, e) => Math.max(m, e.widthUs), 0);
-  const rotationMs = heatingSchedule.rotationMs || 0;
-  const repeats = Math.max(1, parseInt(($('hwRepeats') || {}).value, 10) || 1);
+  const rotationMs = HEATING_SCHEDULE.rotationMs || 0;
+  const repeats = Math.max(1, parseInt(($('hwRepeats') || {}).value, DECIMAL_RADIX) || 1);
   const pulses = totalTriggers || emission.reduce((s, e) => s + e.numPulses, 0) || 1;
   const pulseMs = rotationMs ? rotationMs / pulses : 0;
   const config = {
-    interPulseMs: Math.max(3000, Math.ceil(pulseMs * 4)),
-    maxOnMs: Math.max(40, Math.ceil(maxWidthUs / 1000) + 1),
-    totalMs: Math.max(60000, Math.ceil(rotationMs * repeats * 2)),
+    interPulseMs: Math.max(HW_MIN_INTER_PULSE_MS, Math.ceil(pulseMs * 4)),
+    maxOnMs: Math.max(HW_MIN_MAX_ON_MS, Math.ceil(maxWidthUs / US_PER_MS) + 1),
+    totalMs: Math.max(HW_MIN_TOTAL_MS, Math.ceil(rotationMs * repeats * 2)),
     triggerEdge: 0,
   };
   return { emission, heating, currents, config };
@@ -1649,7 +1773,8 @@ async function hwDownload() {
         .map(([k, s]) => `P${k} ${s.phase} ${s.done}/${s.total}`);
       if (parts.length) hwMsg(`Downloading… ${parts.join(' · ')}`);
     } catch (e) { noteFailure('app: hwDownload', e); /* keep the bar alive */ }
-  }, 400);
+  }, DOWNLOAD_PROGRESS_POLL_MS);
+
   try {
     // ~108 frames per controller must land back-to-back — hold the write lease
     // so another program on the shared API can't interleave a write mid-transfer.
@@ -1657,7 +1782,7 @@ async function hwDownload() {
       () => postJSON('/api/download', { plan: buildPlan() }));
     progDone = true; clearInterval(progTimer); progTimer = null;
     if (!j.ok && j.error) { hwMsg(`Download failed: ${j.error}`); return; }
-    const s = (ms) => ((ms || 0) / 1000).toFixed(1) + 's';
+    const s = (ms) => ((ms || 0) / MS_PER_S).toFixed(1) + 's';
     const parts = (j.results || []).map((r) => {
       const t = r.timing || {};
       const perf = (t.total && r.frames) ? ` · ${Math.round(t.total / r.frames)} ms/frame` : '';
@@ -1669,7 +1794,7 @@ async function hwDownload() {
       return `P${r.controller + 1}: ${r.ok ? '✓' : '✗'} ${r.emit} emit / ${r.heat} heat${breakdown}`;
     });
     hwMsg(`${j.ok ? '✓ Downloaded' : '✗ Partial'} — ${parts.join('<br>')}`);
-    runState.downloaded = !!j.ok; runState.verified = false; runState.armed = false; refreshRunGate();
+    RUN_STATE.downloaded = !!j.ok; RUN_STATE.verified = false; RUN_STATE.armed = false; refreshRunGate();
   } catch (e) { hwMsg('Download failed: ' + e); }
   finally { progDone = true; if (progTimer) clearInterval(progTimer); }
 }
@@ -1686,16 +1811,16 @@ async function hwVerify() {
     const parts = Object.entries(j.results || {}).map(([k, r]) =>
       r.error ? `P${k}: ${r.error}`
         : `P${k}: ${r.match ? '✓' : '✗'} emit ${r.emit}/${r.emitExpected} · heat ${r.heat}/${r.heatExpected}`
-          + (r.crc != null ? ` · crc 0x${(r.crc >>> 0).toString(16).toUpperCase()}` : ''));
+          + (r.crc != null ? ` · crc 0x${(r.crc >>> 0).toString(RADIX_HEX).toUpperCase()}` : ''));
     hwMsg(`${j.ok ? '✓ Firmware matches plan' : '✗ Mismatch — re-download'} — ${parts.join(' · ')}`);
-    runState.verified = !!j.ok; refreshRunGate();
+    RUN_STATE.verified = !!j.ok; refreshRunGate();
   } catch (e) { hwMsg('Verify failed: ' + e); }
 }
 
 async function hwArm() {
-  const repeats = Math.max(1, parseInt($('hwRepeats').value, 10) || 1);
+  const repeats = Math.max(1, parseInt($('hwRepeats').value, DECIMAL_RADIX) || 1);
   if (idleUnknown()) { hwMsg('IDLE current unknown: /api/defaults could not be read -- set "idle A" first. Not armed.'); return; }
-  if (!runState.override && !runState.prepActive && !confirm('Pre-heat (Active first batch) has not been run — the lead filaments may fire cold. Arm anyway?')) return;
+  if (!RUN_STATE.override && !RUN_STATE.prepActive && !confirm('Pre-heat (Active first batch) has not been run — the lead filaments may fire cold. Arm anyway?')) return;
   // The firmware arm gate requires every participating filament at PowerState
   // >= Sleep (isolated-12V on); a board left in Stop => IsoOff. So bring the
   // schedule's filaments UP to Idle here first — but NEVER demote the ones already
@@ -1704,7 +1829,7 @@ async function hwArm() {
   // just-warmed lead filaments back to Idle on Arm.
   const firstBatch = new Set(firstBatchFilaments() || []);
   const parts0 = [...new Set(schedule.map((r) => r.filament)
-    .filter((f) => f != null && f !== 255 && !firstBatch.has(f)))];
+    .filter((f) => f != null && f !== SHV_NO_FILAMENT && !firstBatch.has(f)))];
   if (parts0.length) {
     hwMsg(`Idling ${parts0.length} participating filament(s) (arm prerequisite; keeping ${firstBatch.size} pre-heated Active)…`);
     try {
@@ -1736,19 +1861,19 @@ async function hwArm() {
   try {
     const j = await postJSON('/api/arm', { repeats });
     const parts = Object.entries(j.results || {}).map(([k, r]) => `P${k}: ${r.ok ? 'armed' : (r.error || 'reject ' + (SHV_REJECT[r.reject] || r.reject))}`);
-    runState.armed = !!j.ok; refreshRunGate();
+    RUN_STATE.armed = !!j.ok; refreshRunGate();
     if (j.ok) {
       hwMsg(`✓ Armed (×${repeats}) — ${parts.join(' · ')} — waiting for SyncIn.`);
       setViewMode('live'); startRunMonitor();   // watch the run: plot tracks the firing filament
     } else {
       // it's NOT armed/waiting — surface why, with a fix hint for the common rejects
       const reasons = Object.values(j.results || {}).map((r) => r.reject);
-      const hint = reasons.includes(6) ? ' — a participating filament is still in Stop (its isolated-12V is off). Run Prep → Idle first.'
+      const hint = reasons.includes(SHV_REJECT_ISO_OFF) ? ' — a participating filament is still in Stop (its isolated-12V is off). Run Prep → Idle first.'
         : reasons.includes(4) ? ' — TPS/HV supply is disabled; enable it.'
         : reasons.includes(3) ? ' — schedule table is empty; download first.'
-        : reasons.includes(5) ? ' — TPS fault; clear it then retry.'
-        : reasons.includes(7) ? ' — controller not ready.'
-        : reasons.includes(8) ? ' — state conflict; Disarm then retry.' : '';
+        : reasons.includes(SHV_REJECT_TPS_FAULT) ? ' — TPS fault; clear it then retry.'
+        : reasons.includes(SHV_REJECT_NOT_READY) ? ' — controller not ready.'
+        : reasons.includes(SHV_REJECT_STATE_CONFLICT) ? ' — state conflict; Disarm then retry.' : '';
       hwMsg(`✗ Arm rejected — ${parts.join(' · ')}${hint}`);
     }
   } catch (e) { hwMsg('Arm failed: ' + e); }
@@ -1757,7 +1882,7 @@ async function hwArm() {
 async function hwDisarm() {
   try { await postJSON('/api/disarm', {}); hwMsg('Disarmed — participants → IDLE.'); }
   catch (e) { hwMsg('Disarm failed: ' + e); }
-  runState.armed = false; refreshRunGate();
+  RUN_STATE.armed = false; refreshRunGate();
   stopRunMonitor();
 }
 
@@ -1771,13 +1896,13 @@ async function hwTrigger() {
 
 // The scan the simulation runs is fully DERIVED from the plan — nothing to enter:
 //   triggers = the schedule's total pulse count (totalTriggers) × repeats
-//   duration = the heating-plan rotation time (heatingSchedule.rotationMs) × repeats
+//   duration = the heating-plan rotation time (HEATING_SCHEDULE.rotationMs) × repeats
 // (rotationMs is the same "rotation … ms" field that drives the heating layer, so
 // the sim paces exactly like the real gantry.) Keeps step 7 in sync with the plan.
 function scanSimParams() {
-  const repeats = Math.max(1, parseInt($('hwRepeats').value, 10) || 1);
+  const repeats = Math.max(1, parseInt($('hwRepeats').value, DECIMAL_RADIX) || 1);
   const triggers = Math.max(0, totalTriggers) * repeats;
-  const durationS = (heatingSchedule.rotationMs / 1000) * repeats;
+  const durationS = (HEATING_SCHEDULE.rotationMs / MS_PER_S) * repeats;
   return { repeats, triggers, durationS };
 }
 function updateScanSummary() {
@@ -1795,7 +1920,7 @@ function updateScanSummary() {
 async function hwSimulateScan() {
   // A sim train fired at an un-armed schedule just clocks past an empty window —
   // require Arm (or Override) so the simulation actually exercises the run.
-  if (!runState.armed && !runState.override) {
+  if (!RUN_STATE.armed && !RUN_STATE.override) {
     hwMsg('Arm the schedule before simulating a scan (or enable Override).');
     return;
   }
@@ -1815,7 +1940,7 @@ async function hwSimulateScan() {
   // The scheduled filament set + a nominal active target, so the run recorder can
   // flag any filament that was scheduled to fire but never reached ACTIVE current.
   const expect = [...new Set(schedule.map((r) => fidOfRing(r.filament)))];   // FIDs, as telemetry
-  const activeMa = Math.round(Math.max(...filaments.map((f) => f.activeA || 0), 2.9) * 1000);
+  const activeMa = Math.round(Math.max(...filaments.map((f) => f.activeA || 0), ACTIVE_CURRENT_FLOOR_A) * MA_PER_A);
   try {
     // No controller: the backend fires the current MASTER, the head of the
     // chain, which forwards to the other board. A fixed P1 stops being the
@@ -1844,17 +1969,17 @@ async function hwPrep(state, label, opts) {
     const parts = Object.entries(j.results || {}).map(([k, r]) => {
       const total = r.total != null ? r.total : (r.applied || 0) + (r.failed ? r.failed.length : 0);
       const nf = r.failed ? r.failed.length : 0;
-      return `P${k}: ${r.applied || 0}/${total}` + (nf ? ` · ${nf} failed (${r.failed.slice(0, 6).join(',')})` : '');
+      return `P${k}: ${r.applied || 0}/${total}` + (nf ? ` · ${nf} failed (${r.failed.slice(0, FAILED_LIST_MAX).join(',')})` : '');
     });
     hwMsg(`${j.ok ? '✓ done' : '⚠ partial'} — ${label}: ${parts.join(' · ')}`);
-    if (j.ok && state === STATE.ACTIVE) { runState.prepActive = true; refreshRunGate(); }
+    if (j.ok && state === STATE.ACTIVE) { RUN_STATE.prepActive = true; refreshRunGate(); }
   } catch (e) { hwMsg(`✗ ${label} failed — ` + e); }
 }
 // per-filament CC current (mA) so Idle/Active land on the right setpoint.
 // Keyed by FID: `filaments` is indexed by RING POSITION, the backend takes FIDs.
 function prepCurrents(field) {
   const out = {};
-  filaments.forEach((f, i) => { if (!f.dead && !f.noHeat) out[fidOfRing(i)] = Math.round(f[field] * 1000); });
+  filaments.forEach((f, i) => { if (!f.dead && !f.noHeat) out[fidOfRing(i)] = Math.round(f[field] * MA_PER_A); });
   return out;
 }
 // Ring positions -> the FIDs /api/filament-prep takes. Sending ring positions
@@ -1879,8 +2004,11 @@ function firstBatchFilaments() {
 
 // Poll ShvGetStatus: totalPulsesDone → schedule playhead, firmware filament/state.
 let runMonitorTimer = null;
+/** Firmware simple-HV-schedule state code -> name. source: firmware ShvGetStatus state enum. unit: state code */
 const SHV_STATE_NAME = { 0: 'Idle', 1: 'Armed', 2: 'Running', 3: 'Complete', 4: 'Fault' };
+/** Firmware stop-reason code -> name (index = code). source: firmware ShvGetStatus stop-reason enum. unit: stop code */
 const SHV_STOP_NAME  = ['None', 'Complete', 'Mismatch(HC165)', 'InterPulseTimeout', 'TotalTimeout', 'Fault(HW)', 'Disarmed'];
+/** ShvArm reject code -> name (index = code). source: firmware ShvArm reject enum. unit: reject code */
 const SHV_REJECT = ['None (armed)', 'IndexOutOfWindow', 'WidthTooLarge', 'EmptyTable', 'TpsDisabled', 'TpsFault', 'IsoOff', 'NotReady', 'StateConflict'];
 // Scan interpolation: after each poll, rAF-drives the geometry playhead smoothly
 // between polls using the measured pulses/ms rate. Only active during a live scan.
@@ -1904,7 +2032,7 @@ function _stopScanInterp() {
 let _runMonitorGen = 0;
 function startRunMonitor() {
   if (runMonitorTimer) return;
-  runMonitorTimer = setTimeout(_runMonitorTick, 100);
+  runMonitorTimer = setTimeout(_runMonitorTick, RUN_MONITOR_FIRST_TICK_MS);
   pollRunStatus();
 }
 function stopRunMonitor() {
@@ -1918,7 +2046,7 @@ function _runMonitorTick() {
   const gen = _runMonitorGen;
   pollRunStatus().then(() => {
     if (_runMonitorGen !== gen) return; // stopRunMonitor called during poll
-    runMonitorTimer = setTimeout(_runMonitorTick, _scanInterp ? 200 : 500);
+    runMonitorTimer = setTimeout(_runMonitorTick, _scanInterp ? RUN_MONITOR_INTERP_TICK_MS : RUN_MONITOR_TICK_MS);
   });
 }
 
@@ -1929,19 +2057,19 @@ async function pollRunStatus() {
   let cursor = null, anyRunning = false, fault = null, statePieces = [], firingFil = null;
   let anyArmed = false, anyComplete = false, anyDead = false;
   let doneMax = 0, targetMax = 0;   // for the scan progress bar
-  const HEARTBEAT_STALE_MS = 6000;   // no RP2350 heartbeat this long => dead/hung
+  const heartbeatStaleMs = HEARTBEAT_STALE_MS;   // no RP2350 heartbeat this long => dead/hung
   for (const [k, c] of Object.entries(ctrls)) {
     if (!c.connected) { anyDead = true; statePieces.push(`P${k}: ⚠ DISCONNECTED (bridge down)`); continue; }
     // Connected bridge but the RP2350 behind it is unresponsive: the status poll
     // errored, or the heartbeat has gone stale. Surface it — never skip silently.
-    const stale = (c.rp_age_ms != null && c.rp_age_ms > HEARTBEAT_STALE_MS);
+    const stale = (c.rp_age_ms != null && c.rp_age_ms > heartbeatStaleMs);
     if (!c.status) {
       // The status poll itself FAILED -> genuinely unresponsive (bridge up, RP2350
       // not answering). A stale heartbeat ALONE does NOT mean dead: under heavy scan
       // load the 1 Hz heartbeat can lag while the poll still succeeds, so it must not
       // override a working poll (that would false-flag a running power mid-scan).
       anyDead = true;
-      const age = c.rp_age_ms != null ? ` — heartbeat ${(c.rp_age_ms / 1000).toFixed(0)}s ago` : '';
+      const age = c.rp_age_ms != null ? ` — heartbeat ${(c.rp_age_ms / MS_PER_S).toFixed(0)}s ago` : '';
       statePieces.push(`P${k}: ⚠ RP2350 UNRESPONSIVE${age}`);
       continue;
     }
@@ -1954,9 +2082,9 @@ async function pollRunStatus() {
     if (s.state === 3) anyComplete = true;
     if (s.state === 4) fault = { ctrl: k, fil: s.faultFilament, reason: s.stopReason };
     // firmware-reported live firing filament (255 = none/idle)
-    if (s.filamentIndex != null && s.filamentIndex !== 255) firingFil = ringOfFid(s.filamentIndex);
+    if (s.filamentIndex != null && s.filamentIndex !== SHV_NO_FILAMENT) firingFil = ringOfFid(s.filamentIndex);
     // Both numbers: the ring draws ring positions, the firmware reports FIDs.
-    const fil = (s.filamentIndex == null || s.filamentIndex === 255) ? '—'
+    const fil = (s.filamentIndex == null || s.filamentIndex === SHV_NO_FILAMENT) ? '—'
       : `ring ${ringOfFid(s.filamentIndex)} (FID ${s.filamentIndex})`;
     // Poll succeeded => responsive. A stale heartbeat here is just a soft note.
     const hb = stale ? ' · ⚠hb-stale' : '';
@@ -1980,7 +2108,7 @@ async function pollRunStatus() {
     const prevDone = _scanInterp ? _scanInterp.pulsesDone : 0;
     const prevTs   = _scanInterp ? _scanInterp.ts : performance.now();
     const dtMs = performance.now() - prevTs;
-    const rate = dtMs > 50 ? (doneMax - prevDone) / dtMs : (_scanInterp ? _scanInterp.pulsesPerMs : 0);
+    const rate = dtMs > RATE_MIN_DT_MS ? (doneMax - prevDone) / dtMs : (_scanInterp ? _scanInterp.pulsesPerMs : 0);
     if (!_scanInterp) { _scanInterp = { pulsesDone: doneMax, pulsesTarget: targetMax, pulsesPerMs: rate, ts: performance.now(), raf: 0 }; requestAnimationFrame(_scanInterpFrame); }
     else { _scanInterp.pulsesDone = doneMax; _scanInterp.pulsesTarget = targetMax; _scanInterp.pulsesPerMs = rate; _scanInterp.ts = performance.now(); }
   } else { _stopScanInterp(); }
@@ -1989,15 +2117,15 @@ async function pollRunStatus() {
   // than a re-Arm that would StateConflict, and Simulate stays enabled. Idle/Complete
   // release it so a fresh run can be armed.
   const fwArmed = anyArmed || anyRunning || !!fault;
-  if (fwArmed !== runState.armed) {
-    runState.armed = fwArmed;
-    if (fwArmed) runState.verified = true;   // firmware only arms a verified table
+  if (fwArmed !== RUN_STATE.armed) {
+    RUN_STATE.armed = fwArmed;
+    if (fwArmed) RUN_STATE.verified = true;   // firmware only arms a verified table
     refreshRunGate();
   }
   // arm-state badge (firmware-authoritative). A dead/unresponsive RP2350 is the
   // most critical state — surface it above run state so it can't be missed.
   if (anyDead) setArmState('✗ RP2350 unresponsive', 'fault');
-  else if (fault) setArmState(`✗ fault ${fault.fil == null || fault.fil === 255 ? 'fil —' : `ring ${ringOfFid(fault.fil)} (FID ${fault.fil})`} · ${SHV_STOP_NAME[fault.reason] || fault.reason}`, 'fault');
+  else if (fault) setArmState(`✗ fault ${fault.fil == null || fault.fil === SHV_NO_FILAMENT ? 'fil —' : `ring ${ringOfFid(fault.fil)} (FID ${fault.fil})`} · ${SHV_STOP_NAME[fault.reason] || fault.reason}`, 'fault');
   else if (anyRunning) setArmState('● running', 'running');
   else if (anyArmed) setArmState('● armed', 'armed');
   else if (anyComplete) setArmState('✓ complete', 'complete');
@@ -2010,7 +2138,7 @@ async function pollRunStatus() {
     const active = anyRunning || anyArmed || (anyComplete && !anyDead);
     prog.hidden = !active;
     if (active) {
-      const pct = targetMax > 0 ? Math.min(100, Math.round((doneMax / targetMax) * 100)) : 0;
+      const pct = targetMax > 0 ? Math.min(PERCENT, Math.round((doneMax / targetMax) * PERCENT)) : 0;
       const fill = $('hwProgressFill');
       fill.style.width = pct + '%';
       fill.className = 'hw-progress-fill' + (fault ? ' fault' : (anyComplete && !anyRunning) ? ' done' : '');
@@ -2059,7 +2187,7 @@ async function showRunReport() {
         // slot i on this controller → filament = active_list[i] (returned by get_active_list).
         const slots = fp.faultedSlots || [];
         const extra = fp.mismatchCount > 0 ? ` · ${fp.mismatchCount} HC165 mismatch(es)` : '';
-        faultLines.push(`${label}: ${slots.length ? `${slots.length} faulted slot(s): ${slots.slice(0, 12).join(',')}${slots.length > 12 ? '…' : ''}` : 'no faulted slots'}${extra}`);
+        faultLines.push(`${label}: ${slots.length ? `${slots.length} faulted slot(s): ${slots.slice(0, FAULT_SLOTS_LIST_MAX).join(',')}${slots.length > FAULT_SLOTS_LIST_MAX ? '…' : ''}` : 'no faulted slots'}${extra}`);
       }
       if (faultLines.length) hwMsg(`Fault report — ${faultLines.join(' · ')}`);
     } catch (e) { noteFailure('app: showRunReport', e); /* non-fatal */ }
@@ -2088,7 +2216,7 @@ function buildMaskBits() { renderMaskBits('i2cMaskBits'); }
 // a toggle in either place is reflected in both.
 function maskChanged() { buildMaskBits(); if (ctState.renderBoardMask) ctState.renderBoardMask(); }
 ctState.maskChanged = maskChanged;
-function reflectMask(mask) { if (mask != null) { ctState.channelMask = mask & 0xFF; maskChanged(); } }
+function reflectMask(mask) { if (mask != null) { ctState.channelMask = mask & CHANNEL_MASK_ALL; maskChanged(); } }
 
 // Per-controller diagnostic caches, keyed by controller id (string). Holds the
 // raw present masks, the deep-diagnosis map, the TCA9554 register read, and the
@@ -2096,7 +2224,9 @@ function reflectMask(mask) { if (mask != null) { ctState.channelMask = mask & 0x
 const i2cState = {};
 const i2cCtx = (cid) => (i2cState[cid] ||= {});
 
+/** Chip-state ordering (best = highest) used to pick the best state of a channel. source: design choice. unit: rank */
 const STATE_RANK = { op: 3, reg: 2, addr: 1, missing: 0, na: -1 };
+/** TCA9554 IO-pin kind -> diagnostic read key, test key and direction. source: RP2350 I2C diagnostics reply keys. unit: key map */
 const TCA_READ_MAP = {
   enable_io: { readKey: 'enable', testKey: 'enable_toggle', kind: 'out' },
   fault_io:  { readKey: 'fault',  testKey: 'fault_live',   kind: 'in' },
@@ -2118,7 +2248,7 @@ function chipDotForState(s) {
 function channelChipState(ctx, channel, chipKey, maskByte) {
   if (ctx.diag) {
     let best = 'missing';
-    for (let p = 0; p < 8; p++) {
+    for (let p = 0; p < MUX_POSITIONS_PER_CHANNEL; p++) {
       const e = ctx.diag.get(`${channel}.${p}`);
       const s = e ? e[`${chipKey}_state`] : 'missing';
       if ((STATE_RANK[s] ?? -1) > (STATE_RANK[best] ?? -1)) best = s;
@@ -2150,7 +2280,7 @@ function boardPresence(ctx, channel, port, tpsByte, inaByte) {
 function tcaBitCell(ctx, channel, chipKey, maskByte) {
   const map = TCA_READ_MAP[chipKey];
   const rch = map && ctx.read && ctx.read[channel] && ctx.read[channel].chips && ctx.read[channel].chips[map.readKey];
-  const COL = { ok: '#2c7a6b', fail: '#c0392b', warn: '#b8860b', dim: '#9aa0a6', mute: '#bdbdbd' };
+  const col = { ok: '#2c7a6b', fail: '#c0392b', warn: '#b8860b', dim: '#9aa0a6', mute: '#bdbdbd' };
   // Pin-toggle self-test (CH_TCA9554_SELF_TEST 0x60): per-chip polarity round-trip
   // = expander alive on I²C. map.readKey ('enable'/'fault'/'iso'/'hv') indexes the
   // per-channel result. Shown as a "pol ✓/✗" header above the per-pin rows so a
@@ -2160,31 +2290,31 @@ function tcaBitCell(ctx, channel, chipKey, maskByte) {
     const t = ctx.test.get(channel);
     const pass = t ? t[map.readKey] : undefined;
     const g = pass === true ? 'pol ✓' : pass === false ? 'pol ✗' : 'pol ·';
-    const pc = pass === true ? COL.ok : pass === false ? COL.fail : COL.mute;
+    const pc = pass === true ? col.ok : pass === false ? col.fail : col.mute;
     const tip = pass === true ? 'polarity round-trip OK — expander alive on I²C'
       : pass === false ? 'polarity round-trip FAILED — dead/unresponsive expander chip'
       : 'self-test not run (Pin toggle)';
     polRow = `<div class="tca-pol" style="color:${pc}" title="${tip}">${g}</div>`;
   }
   const sRow = [], dRow = [], lRow = [];
-  for (let b = 0; b < 8; b++) {
+  for (let b = 0; b < MUX_POSITIONS_PER_CHANNEL; b++) {
     const tip = [`CH${channel + 1} board ${b + 1} · ${map ? map.readKey : chipKey}`];
-    let dir = '·', dc = COL.mute, lvl = '·', lc = COL.mute, status = '·', sc = COL.mute;
+    let dir = '·', dc = col.mute, lvl = '·', lc = col.mute, status = '·', sc = col.mute;
     const readOk = !!rch && (rch.ok || 0) !== 0;
     const readNack = !!rch && (rch.ok || 0) === 0;
     if (readOk) {
       const ok = rch.ok, c = (rch.config >> b) & 1, o = (rch.output >> b) & 1, i = (rch.input >> b) & 1;
-      if (ok & 0x01) { dir = c ? 'I' : 'O'; dc = (map.kind === 'out' && c === 1) ? COL.warn : COL.dim; }
+      if (ok & 0x01) { dir = c ? 'I' : 'O'; dc = (map.kind === 'out' && c === 1) ? col.warn : col.dim; }
       const bitVal = map.kind === 'out' ? ((ok & 0x04) ? o : null) : ((ok & 0x02) ? i : null);
-      if (bitVal !== null) { lvl = bitVal ? 'H' : 'L'; lc = bitVal ? COL.ok : COL.dim; }
-      status = '✓'; sc = COL.ok;
+      if (bitVal !== null) { lvl = bitVal ? 'H' : 'L'; lc = bitVal ? col.ok : col.dim; }
+      status = '✓'; sc = col.ok;
       tip.push(`dir=${dir} pin=${(ok & 0x02) ? (i ? 'H' : 'L') : '?'} drive=${(ok & 0x04) ? (o ? 'H' : 'L') : '?'}`);
     } else if (readNack) {
-      status = '✗'; sc = COL.fail; tip.push('no I²C response (NACK)');
+      status = '✗'; sc = col.fail; tip.push('no I²C response (NACK)');
     } else {
       const s = boardChipState(ctx, channel, b, chipKey, maskByte);
       status = chipDotForState(s).glyph;
-      sc = (s === 'op' || s === 'reg') ? COL.ok : s === 'addr' ? COL.warn : s === 'missing' ? COL.fail : COL.mute;
+      sc = (s === 'op' || s === 'reg') ? col.ok : s === 'addr' ? col.warn : s === 'missing' ? col.fail : col.mute;
       tip.push(`diagnosis: ${s} (Read TCA9554 for live regs)`);
     }
     const t = tip.join(' · ');
@@ -2196,15 +2326,15 @@ function tcaBitCell(ctx, channel, chipKey, maskByte) {
 }
 function chipHealthTable(cid, ctx) {
   const pm = ctx.masks || {};
-  const M = (k) => pm[k] || [0, 0, 0, 0, 0, 0, 0, 0];
-  const mux = M('mux_present_mask'), en = M('enable_io_present_mask'), ft = M('fault_io_present_mask');
-  const iso = M('iso_io_present_mask'), hv = M('hv_io_present_mask'), tps = M('tps_present_mask'), ina = M('ina_present_mask');
+  const maskOf = (k) => pm[k] || [0, 0, 0, 0, 0, 0, 0, 0];
+  const mux = maskOf('mux_present_mask'), en = maskOf('enable_io_present_mask'), ft = maskOf('fault_io_present_mask');
+  const iso = maskOf('iso_io_present_mask'), hv = maskOf('hv_io_present_mask'), tps = maskOf('tps_present_mask'), ina = maskOf('ina_present_mask');
   const chanMaskOf = { enable_io: en, fault_io: ft, iso_io: iso, hv_io: hv };
   const goodRank = ctx.diag ? STATE_RANK.reg : STATE_RANK.addr;
   let channelsGood = 0, boardsPresent = 0, boardFaults = 0;
   const boardCell = (ch, chipKey, byte) => {
     const parts = [];
-    for (let p = 0; p < 8; p++) {
+    for (let p = 0; p < MUX_POSITIONS_PER_CHANNEL; p++) {
       if (boardPresence(ctx, ch, p, tps[ch], ina[ch]) === 'empty') { parts.push('<span class="chip-cell missing" title="no board">○</span>'); continue; }
       const st = boardChipState(ctx, ch, p, chipKey, byte), { cls, glyph } = chipDotForState(st);
       parts.push(`<span class="${cls}" title="port ${p + 1}: ${chipKey} ${st}">${glyph}</span>`);
@@ -2212,7 +2342,7 @@ function chipHealthTable(cid, ctx) {
     return `<span class="chip-row">${parts.join('')}</span>`;
   };
   let rows = '';
-  for (let ch = 0; ch < 8; ch++) {
+  for (let ch = 0; ch < MUX_CHANNELS; ch++) {
     const muxState = channelChipState(ctx, ch, 'mux', mux[ch]);
     const muxLive = muxState !== 'missing' && muxState !== 'na';
     let channelOk = (STATE_RANK[muxState] ?? -1) >= goodRank;
@@ -2225,11 +2355,11 @@ function chipHealthTable(cid, ctx) {
     const muxTag = muxLive ? '<span class="summary">✓</span>' : '<span class="bad">✗</span>';
     const tpsCell = muxLive ? boardCell(ch, 'tps', tps[ch]) : '<span class="chip-cell na" title="mux dead">·</span>';
     const inaCell = muxLive ? boardCell(ch, 'ina', ina[ch]) : '<span class="chip-cell na" title="mux dead">·</span>';
-    if (muxLive) for (let p = 0; p < 8; p++) { const pr = boardPresence(ctx, ch, p, tps[ch], ina[ch]); if (pr === 'ok') boardsPresent++; else if (pr === 'fault') { boardsPresent++; boardFaults++; } }
+    if (muxLive) for (let p = 0; p < MUX_POSITIONS_PER_CHANNEL; p++) { const pr = boardPresence(ctx, ch, p, tps[ch], ina[ch]); if (pr === 'ok') boardsPresent++; else if (pr === 'fault') { boardsPresent++; boardFaults++; } }
     rows += `<tr><td><b>CH${ch + 1}</b></td><td>${muxTag} ${chipDotForState(muxState).glyph}</td>${tca}<td>${tpsCell}</td><td>${inaCell}</td></tr>`;
   }
   const err = ctx.present_error || ctx.error || ctx.selftest_error || ctx.tca_error;
-  const maskTag = ctx.channel_mask != null ? `mask 0x${ctx.channel_mask.toString(16).toUpperCase().padStart(2, '0')}` : '';
+  const maskTag = ctx.channel_mask != null ? `mask 0x${ctx.channel_mask.toString(RADIX_HEX).toUpperCase().padStart(2, '0')}` : '';
   const summary = err ? `<span class="bad">${err}</span>`
     : `<span class="summary">channels good ${channelsGood}/8 · boards ${boardsPresent}/64 · faults ${boardFaults}</span>`;
   return `<div class="i2c-ctrl"><b>Power ${cid}</b> <span class="hint">${maskTag}</span> ${summary}`
@@ -2294,9 +2424,9 @@ async function i2cSetMask() {
   try {
     const j = await postJSON('/api/channel-mask', { mask: ctState.channelMask });
     const en = [];
-    for (let c = 0; c < 8; c++) if ((ctState.channelMask >> c) & 1) en.push('CH' + (c + 1));
+    for (let c = 0; c < MUX_CHANNELS; c++) if ((ctState.channelMask >> c) & 1) en.push('CH' + (c + 1));
     i2cMsg('Polling ' + (en.join(', ') || 'no channels') + ' (host scan set, 0x'
-      + (ctState.channelMask & 0xFF).toString(16).toUpperCase().padStart(2, '0') + '). Refreshing boards…');
+      + (ctState.channelMask & CHANNEL_MASK_ALL).toString(RADIX_HEX).toUpperCase().padStart(2, '0') + '). Refreshing boards…');
     if (ctState.refreshBoards) ctState.refreshBoards();
   } catch (e) { i2cMsg('Set mask failed: ' + e); }
 }
@@ -2323,8 +2453,8 @@ async function rpReset(cid) {
   try { j = await postJSON('/api/rp2350-reset', { controller: cid, restore: true }); }
   catch (e) { i2cMsg(`Power ${cid} RP2350 reset failed: ${e}`); return; }
   if (!j.ok) { i2cMsg(`Power ${cid} RP2350 reset refused: ${j.error}`); return; }
-  for (let i = 0; i < 90; i++) {
-    await new Promise((r) => setTimeout(r, 2000));
+  for (let i = 0; i < RP2350_RESET_WAIT_MAX_POLLS; i++) {
+    await new Promise((r) => setTimeout(r, RP2350_RESET_WAIT_POLL_MS));
     let s;
     try { s = await (await fetch('/api/rp2350-reset')).json(); } catch (e) { noteFailure('app: rpReset', e); continue; }
     const job = (s.jobs || {})[String(cid)];
@@ -2394,11 +2524,11 @@ function init() {
   $('hwSimStop').addEventListener('click', hwSimStopScan);
   $('hwRepeats').addEventListener('input', updateScanSummary);   // ×repeats reshapes the derived scan
   updateScanSummary();
-  $('hwCheckBtn').addEventListener('click', () => { runState.hwChecked = !runState.hwChecked; refreshRunGate(); });
+  $('hwCheckBtn').addEventListener('click', () => { RUN_STATE.hwChecked = !RUN_STATE.hwChecked; refreshRunGate(); });
   $('hwOverride').addEventListener('change', (e) => {
-    runState.override = e.target.checked;
-    const note = $('hwOverrideNote'); if (note) note.hidden = !runState.override;
-    $('hwOverrideLbl').classList.toggle('active', runState.override);
+    RUN_STATE.override = e.target.checked;
+    const note = $('hwOverrideNote'); if (note) note.hidden = !RUN_STATE.override;
+    $('hwOverrideLbl').classList.toggle('active', RUN_STATE.override);
     refreshRunGate();
   });
   refreshRunGate();   // initial gate/lock state
@@ -2419,8 +2549,8 @@ function init() {
     hwPrep(STATE.ACTIVE, `Active first batch (${fils.length})`, { filaments: prepFids(fils), currents: prepCurrents('activeA') });
   });
   $('schApplyBtn').addEventListener('click', () => {
-    const pulses = Math.max(1, parseInt($('schPulses').value, 10) || 1);
-    const dur = Math.max(1, parseInt($('schDuration').value, 10) || 1);
+    const pulses = Math.max(1, parseInt($('schPulses').value, DECIMAL_RADIX) || 1);
+    const dur = Math.max(1, parseInt($('schDuration').value, DECIMAL_RADIX) || 1);
     const idleA = Math.max(0, parseFloat($('hsIdleA').value) || 0);
     const activeA = Math.max(0, parseFloat($('hsActiveA').value) || 0);
     for (const f of filaments) { f.pulses = pulses; f.durationUs = dur; f.idleA = idleA; f.activeA = activeA; }
@@ -2485,22 +2615,22 @@ function init() {
 
   // heating-plan parameters: re-derive the bound heating layer on change
   const onPlanParam = (id, key) => $(id).addEventListener('input', (e) => {
-    heatingSchedule[key] = Math.max(0, parseInt(e.target.value, 10) || 0);
+    HEATING_SCHEDULE[key] = Math.max(0, parseInt(e.target.value, DECIMAL_RADIX) || 0);
     planHeating(); applyScheduleView(); updateScheduleHeader(); sync();
   });
   onPlanParam('hsSettle', 'tSettleMs');
   onPlanParam('hsHold', 'holdMs');
   // hsRot is in seconds (user-facing); rotationMs stored in ms internally
   $('hsRotS').addEventListener('input', (e) => {
-    heatingSchedule.rotationMs = Math.max(500, Math.round((parseFloat(e.target.value) || 0) * 1000));
+    HEATING_SCHEDULE.rotationMs = Math.max(MIN_ROTATION_MS, Math.round((parseFloat(e.target.value) || 0) * MS_PER_S));
     planHeating(); applyScheduleView(); updateScheduleHeader(); sync();
   });
   $('hsActive').addEventListener('input', (e) => {
-    heatingSchedule.activeCount = Math.max(1, parseInt(e.target.value, 10) || 40);
+    HEATING_SCHEDULE.activeCount = Math.max(1, parseInt(e.target.value, DECIMAL_RADIX) || ACTIVE_COUNT_FALLBACK);
     planHeating(); applyScheduleView(); updateScheduleHeader(); sync();
   });
   const onPowerW = (id, key) => $(id).addEventListener('input', (e) => {
-    powerEst[key] = Math.max(0, parseFloat(e.target.value) || 0); sync();
+    POWER_EST[key] = Math.max(0, parseFloat(e.target.value) || 0); sync();
   });
   onPowerW('pwActiveW', 'activeW');
   onPowerW('pwIdleW', 'idleW');
@@ -2527,7 +2657,7 @@ function init() {
     b.addEventListener('click', () => setMode(b.dataset.mode)));
 
   $('collimatorSlider').addEventListener('input', (e) => {
-    state.collimatorCenter = parseInt(e.target.value, 10); resyncSchedule(); sync();
+    state.collimatorCenter = parseInt(e.target.value, DECIMAL_RADIX); resyncSchedule(); sync();
   });
   $('dirCcwBtn').addEventListener('click', () => { setCollimatorDir(+1); rebuildSchedule(); });
   $('dirCwBtn').addEventListener('click', () => { setCollimatorDir(-1); rebuildSchedule(); });
@@ -2535,20 +2665,20 @@ function init() {
   $('filCwBtn').addEventListener('click', () => { setFilamentDir(-1); rebuildSchedule(); });
 
   $('windowSlider').addEventListener('input', (e) => {
-    state.windowPos = parseInt(e.target.value, 10); resyncSchedule(); sync();
+    state.windowPos = parseInt(e.target.value, DECIMAL_RADIX); resyncSchedule(); sync();
   });
 
   $('gantrySlider').addEventListener('input', (e) => {
     if (state.mode === 'stationary') { state.gantryAngle = parseFloat(e.target.value); rebuildSchedule(); }
   });
   $('gantryMaxInput').addEventListener('input', (e) => {
-    state.gantryMax = Math.max(1, parseFloat(e.target.value) || 10);
+    state.gantryMax = Math.max(1, parseFloat(e.target.value) || GANTRY_MAX_DEFAULT_DEG);
     $('gantrySlider').min = -state.gantryMax;
     $('gantrySlider').max = state.gantryMax;
     rebuildSchedule();
   });
   $('gantryStepsInput').addEventListener('input', (e) => {
-    state.gantrySteps = Math.max(1, parseInt(e.target.value, 10) || 5);
+    state.gantrySteps = Math.max(1, parseInt(e.target.value, DECIMAL_RADIX) || GANTRY_STEPS_DEFAULT);
     rebuildSchedule();
   });
 
@@ -2570,7 +2700,7 @@ function init() {
     const d = parseFloat(e.target.value);
     if (d > 0) { CT.R_DETECTOR = d / 2; geo._resize(); sync(); }
   });
-  $('covInput').addEventListener('change', (e) => setCoverage(parseInt(e.target.value, 10) || 35));
+  $('covInput').addEventListener('change', (e) => setCoverage(parseInt(e.target.value, DECIMAL_RADIX) || CT.COVERAGE));
 
   $('showBeamChk').addEventListener('change', (e) => geo.setOptions({ beam: e.target.checked }));
   $('ringNumSeg').addEventListener('click', (e) => {
@@ -2610,10 +2740,10 @@ function init() {
   setViewMode('live');  // start on real hardware — no simulated data until Plan is chosen
   onNumbers(onOrderChange);   // ring <-> FID: numbering.js reads it (initNumbering: every 10 s)
   syncBackendOrder();
-  syncBackendDead(); setInterval(syncBackendDead, 10000);   // file read on the backend, no hardware
+  syncBackendDead(); setInterval(syncBackendDead, BACKEND_DEAD_POLL_MS);   // file read on the backend, no hardware
   $('updateBadge').addEventListener('click', applyUpdate);
   $('updateCheckBtn').addEventListener('click', checkUpdateNow);
-  pollUpdateStatus(); setInterval(pollUpdateStatus, 60000);   // the backend does the GitHub check
+  pollUpdateStatus(); setInterval(pollUpdateStatus, UPDATE_STATUS_POLL_MS);   // the backend does the GitHub check
   // On load, detect a firmware that's already armed/running/faulted (e.g. after a
   // page reload mid-run) and start the run monitor, so the GUI reflects it — Arm
   // stays disabled (no StateConflict re-arm), Disarm is available, Simulate works.
@@ -2624,7 +2754,8 @@ function init() {
         (c) => c.status && [1, 2, 4].includes(c.status.state));  // Armed/Running/Fault
       if (active && !runMonitorTimer) { setViewMode('live'); startRunMonitor(); }
     } catch (e) { noteFailure('app: onPowerW', e); /* not connected yet — the next arm/sim starts the monitor */ }
-  }, 2500);
+  }, RUN_STATUS_PROBE_DELAY_MS);
+
 }
 
 document.addEventListener('DOMContentLoaded', init);

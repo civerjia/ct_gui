@@ -21,9 +21,12 @@ import { noteFailure } from './failures.js';
  * `data-nostick-events` restores the value but skips the synthetic events.
  */
 
+/** localStorage key of the JSON blob holding every sticky field. source: design choice. unit: none */
 const STORE_KEY = 'ctgui.inputs.v1';
+/** Delay after the last edit before the blob is written. source: design choice. unit: ms */
 const SAVE_DEBOUNCE_MS = 250;
 
+/** Input types that are never persisted. source: design choice. unit: none */
 const SKIP_TYPES = new Set(['password', 'file', 'hidden', 'submit', 'button', 'reset', 'image']);
 
 let store = {};

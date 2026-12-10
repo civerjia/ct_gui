@@ -12,8 +12,38 @@ import { CT } from './ct/constants.js';
 /** Filaments on the ring (CT.N_FILAMENTS, ct/constants.js -- the GUI's one copy). unit: filaments. */
 const N = CT.N_FILAMENTS;
 
+// ---- layout / drawing constants (design choices) ----------------------------
+/** Fixed canvas height. source: design choice. unit: css px */
+const CANVAS_HEIGHT_PX = 240;
+/** Minimum canvas width. source: design choice. unit: css px */
+const CANVAS_MIN_WIDTH_PX = 280;
+/** Plot margins around the bars (left holds the filament labels). source: design choice. unit: css px */
+const MARGIN_LEFT_PX = 30, MARGIN_RIGHT_PX = 8, MARGIN_TOP_PX = 6, MARGIN_BOTTOM_PX = 16;
+/** Smallest zoomed-in span of the trigger axis. source: design choice. unit: triggers */
+const MIN_SPAN_TRIGGERS = 20;
+/** Zoom factor per wheel notch (zoom in multiplies the span by it, out divides). source: design choice. unit: ratio */
+const WHEEL_ZOOM_FACTOR = 0.82;
+/** First filament of the P2 band shaded on the plot (P1 = 0-47, P2 = 48-95). source: design choice. unit: filament index */
+const P2_FIRST_FILAMENT = 48;
+/** Bar top inset and bar height as a fraction of the row height. source: design choice. unit: ratio of row height */
+const BAR_INSET_FRAC = 0.15, BAR_HEIGHT_FRAC = 0.7;
+/** Minimum drawn width of an emission burst. source: design choice. unit: px */
+const MIN_BURST_W_PX = 0.6;
+/** Spacing of the filament axis labels. source: design choice. unit: filaments */
+const AXIS_LABEL_STEP = 24;
+/** Gap between the filament axis labels and the plot. source: design choice. unit: px */
+const AXIS_LABEL_GAP_PX = 4;
+/** Offset of the 'P2' tag from the plot's left edge and below the band's top. source: design choice. unit: px */
+const P2_TAG_DX_PX = 2, P2_TAG_DY_PX = 7;
+/** Trigger tick labels keep this far from the plot edges. source: design choice. unit: px */
+const TICK_LABEL_EDGE_PX = 8;
+/** Gap between the plot's bottom margin and the trigger tick labels. source: design choice. unit: px */
+const TICK_LABEL_DY_PX = 3;
+/** Hover label: horizontal text padding total, offset right of the cursor, box height, text inset. source: design choice. unit: px */
+const HOVER_PAD_PX = 10, HOVER_DX_PX = 6, HOVER_BOX_H_PX = 15, HOVER_TEXT_INSET_PX = 5;
+
 export class ScheduleGantt {
-  static HEIGHT = 240; // fixed canvas height (css px)
+  static HEIGHT = CANVAS_HEIGHT_PX;
 
   constructor(canvas) {
     this.canvas = canvas;
@@ -47,7 +77,7 @@ export class ScheduleGantt {
   }
 
   _resize() {
-    const w = Math.max(280, this.canvas.parentElement.getBoundingClientRect().width);
+    const w = Math.max(CANVAS_MIN_WIDTH_PX, this.canvas.parentElement.getBoundingClientRect().width);
     const h = ScheduleGantt.HEIGHT;
     if (this.cssW === w && this.cssH === h) return;
     this.canvas.width = Math.round(w * this.dpr);
@@ -58,7 +88,7 @@ export class ScheduleGantt {
     this.draw();
   }
 
-  get _m() { return { l: 30, r: 8, t: 6, b: 16 }; }
+  get _m() { return { l: MARGIN_LEFT_PX, r: MARGIN_RIGHT_PX, t: MARGIN_TOP_PX, b: MARGIN_BOTTOM_PX }; }
   get _plotW() { const m = this._m; return this.cssW - m.l - m.r; }
   _x(t) { return this._m.l + ((t - this.v0) / this.vSpan) * this._plotW; }
   _t(px) { return this.v0 + ((px - this._m.l) / this._plotW) * this.vSpan; }
@@ -67,7 +97,7 @@ export class ScheduleGantt {
 
   _clampView() {
     const len = this._len || 1;
-    const minSpan = Math.min(20, len);
+    const minSpan = Math.min(MIN_SPAN_TRIGGERS, len);
     this.vSpan = Math.max(minSpan, Math.min(this.vSpan || len, len));
     this.v0 = Math.max(0, Math.min(this.v0, len - this.vSpan));
   }
@@ -77,7 +107,7 @@ export class ScheduleGantt {
     e.preventDefault();
     const mx = e.clientX - this.canvas.getBoundingClientRect().left;
     const tAt = this._t(mx);
-    this.vSpan *= e.deltaY < 0 ? 0.82 : 1 / 0.82;
+    this.vSpan *= e.deltaY < 0 ? WHEEL_ZOOM_FACTOR : 1 / WHEEL_ZOOM_FACTOR;
     this._clampView();
     this.v0 = tAt - ((mx - this._m.l) / this._plotW) * this.vSpan; // keep cursor trigger fixed
     this._clampView();
@@ -124,14 +154,14 @@ export class ScheduleGantt {
 
     // controller bands (P2 = 48-95)
     ctx.fillStyle = 'rgba(120,170,210,0.06)';
-    ctx.fillRect(x0, this._y(48), x1 - x0, this._y(96) - this._y(48));
+    ctx.fillRect(x0, this._y(P2_FIRST_FILAMENT), x1 - x0, this._y(N) - this._y(P2_FIRST_FILAMENT));
 
     // ACTIVE bars per filament (clipped to the view)
     ctx.fillStyle = 'rgba(255,93,93,0.32)';
     for (let f = 0; f < N; f++) {
       const iv = s.intervals.get(f);
       if (!iv) continue;
-      const y = this._y(f) + rowH * 0.15, bh = rowH * 0.7;
+      const y = this._y(f) + rowH * BAR_INSET_FRAC, bh = rowH * BAR_HEIGHT_FRAC;
       const seg = (a, b) => { const xa = clampX(this._x(a)), xb = clampX(this._x(b)); if (xb > xa) ctx.fillRect(xa, y, xb - xa, bh); };
       if (iv.promote <= iv.demote) seg(iv.promote, iv.demote);
       else { seg(iv.promote, len); seg(0, iv.demote); }
@@ -142,29 +172,29 @@ export class ScheduleGantt {
     for (const r of s.emissions) {
       const x = this._x(r.trigger);
       if (x > x1) continue;
-      const w = Math.max(0.6, this._x(r.trigger + (r.burstLen || 1)) - x);
+      const w = Math.max(MIN_BURST_W_PX, this._x(r.trigger + (r.burstLen || 1)) - x);
       if (x + w < x0) continue;
-      ctx.fillRect(Math.max(x0, x), this._y(r.filament) + rowH * 0.15, w, rowH * 0.7);
+      ctx.fillRect(Math.max(x0, x), this._y(r.filament) + rowH * BAR_INSET_FRAC, w, rowH * BAR_HEIGHT_FRAC);
     }
 
     // filament axis labels (every 24)
     ctx.fillStyle = 'rgba(160,185,195,0.65)';
     ctx.font = '9px var(--mono, monospace)';
     ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-    for (let f = 0; f < N; f += 24) ctx.fillText(String(f), m.l - 4, this._y(f) + rowH / 2);
+    for (let f = 0; f < N; f += AXIS_LABEL_STEP) ctx.fillText(String(f), m.l - AXIS_LABEL_GAP_PX, this._y(f) + rowH / 2);
     ctx.textAlign = 'left'; ctx.fillStyle = 'rgba(120,170,210,0.6)';
-    ctx.fillText('P2', m.l + 2, this._y(48) + 7);
+    ctx.fillText('P2', m.l + P2_TAG_DX_PX, this._y(P2_FIRST_FILAMENT) + P2_TAG_DY_PX);
 
     // trigger axis (visible range)
     ctx.fillStyle = 'rgba(160,185,195,0.55)'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
     for (let k = 0; k <= 4; k++) {
       const t = Math.round(this.v0 + this.vSpan * k / 4);
-      ctx.fillText(String(t), Math.max(x0 + 8, Math.min(x1 - 8, this._x(t))), this.cssH - m.b + 3);
+      ctx.fillText(String(t), Math.max(x0 + TICK_LABEL_EDGE_PX, Math.min(x1 - TICK_LABEL_EDGE_PX, this._x(t))), this.cssH - m.b + TICK_LABEL_DY_PX);
     }
     // zoom readout
     if (this.vSpan < len) {
       ctx.textAlign = 'right'; ctx.fillStyle = 'rgba(150,170,182,0.6)';
-      ctx.fillText(`${Math.round(this.v0)}–${Math.round(this.v0 + this.vSpan)} / ${len}`, x1, this.cssH - m.b + 3);
+      ctx.fillText(`${Math.round(this.v0)}–${Math.round(this.v0 + this.vSpan)} / ${len}`, x1, this.cssH - m.b + TICK_LABEL_DY_PX);
     }
 
     // playhead (only if in view)
@@ -183,10 +213,10 @@ export class ScheduleGantt {
       const on = iv && (iv.promote <= iv.demote ? (t >= iv.promote && t < iv.demote) : (t >= iv.promote || t < iv.demote));
       const lbl = `fil ${f} · trig ${t} · ${on ? 'ACTIVE' : 'idle'}`;
       ctx.font = '10px var(--mono, monospace)'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-      const lw = ctx.measureText(lbl).width + 10;
-      const lx = Math.min(this.hover.mx + 6, x1 - lw);
-      ctx.fillStyle = 'rgba(10,16,22,0.85)'; ctx.fillRect(lx, m.t + 2, lw, 15);
-      ctx.fillStyle = '#dfeaee'; ctx.fillText(lbl, lx + 5, m.t + 5);
+      const lw = ctx.measureText(lbl).width + HOVER_PAD_PX;
+      const lx = Math.min(this.hover.mx + HOVER_DX_PX, x1 - lw);
+      ctx.fillStyle = 'rgba(10,16,22,0.85)'; ctx.fillRect(lx, m.t + 2, lw, HOVER_BOX_H_PX);
+      ctx.fillStyle = '#dfeaee'; ctx.fillText(lbl, lx + HOVER_TEXT_INSET_PX, m.t + HOVER_TEXT_INSET_PX);
     }
     ctx.restore();
   }

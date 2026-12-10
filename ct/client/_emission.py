@@ -13,6 +13,316 @@ from ._base import *  # noqa: F401,F403
 from ct import power_state  # noqa: E402
 from ct.failures import note_failure  # noqa: E402
 
+# ---- named numbers (every one: meaning, source, unit) ----------------------
+
+from ct.units import MS_PER_S as _MS_PER_S  # noqa: E402  (one definition)
+"""Unit conversion.
+source: SI. unit: ms per s"""
+
+from ct.units import US_PER_MS as _US_PER_MS  # noqa: E402  (one definition)
+"""Unit conversion.
+source: SI. unit: us per ms"""
+
+from ct.units import MA_PER_A as _MA_PER_A  # noqa: E402  (one definition)
+"""Unit conversion.
+source: SI. unit: mA per A"""
+
+_PERCENT_PER_FRAC = 100
+"""Unit conversion for fractions shown as percentages.
+source: definition. unit: percent per unit fraction"""
+
+_EPS = 1e-9
+"""Guard against dividing by zero when a maximum can be 0.
+source: design choice. unit: same as the guarded quantity (mA)"""
+
+from ._schedule import DEFAULT_WIDTH_US as _DEFAULT_WIDTH_US  # noqa: E402  (one definition)
+"""Default detector-pulse width of every emission sweep, ramp and calibration.
+source: design choice (the daily firing width, see firing-real-usage). unit: us"""
+
+_SHOT_MAX_ON_MS = 40
+"""max_on_ms handed to fire_single_pulse: the firmware's cap on one switch
+closure for these test trains.
+source: design choice. unit: ms"""
+
+_EVH_START_MA = 2500
+"""emission_vs_heating: first ACTIVE point, where firing starts.
+source: design choice. unit: mA"""
+
+_EVH_MAX_MA = 2800
+"""emission_vs_heating: last ACTIVE point, never exceeded.
+source: design choice. unit: mA"""
+
+_EVH_STEP_MA = 100
+"""emission_vs_heating: spacing between heating points.
+source: design choice. unit: mA"""
+
+_EVH_IDLE_MA = 1500
+"""emission_vs_heating: the IDLE rung of the ladder (pre-heat).
+source: design choice. unit: mA"""
+
+_EVH_SETTLE_S = 0.3
+"""emission_vs_heating: extra dwell after the CC loop says settled.
+source: design choice. unit: s"""
+
+_HEAT_SETTLE_TIMEOUT_S = 40.0
+"""How long to wait for an IDLE/ACTIVE heating current to arrive and hold.
+source: design choice. unit: s"""
+
+_ACTIVE_SETTLE_TIMEOUT_S = 30.0
+"""emission_vs_heating: how long to wait for each ACTIVE point to settle.
+source: design choice. unit: s"""
+
+_CAL_START_MA = 1800
+"""emission_calibration: ACTIVE current held until stable before the ramp.
+source: design choice. unit: mA"""
+
+_CAL_END_MA = 2500
+"""emission_calibration: ACTIVE end current, commanded in one go.
+source: design choice. unit: mA"""
+
+_CAL_PULSES = 40
+"""emission_calibration: pulses in the train fired through the ramp.
+source: design choice. unit: pulses"""
+
+_CAL_EMISSION_V = 200.0
+"""emission_calibration: emission-grid setpoint magnitude.
+source: design choice. unit: V"""
+
+_CAL_LIMIT_MA = 55.0
+"""emission_calibration: emission current limit.
+source: design choice. unit: mA"""
+
+_CAL_IDLE_MA = 1200
+"""emission_calibration: IDLE rung below ACTIVE, where all filaments end
+(the same value as ct.defaults.IDLE_MA's default).
+source: design choice. unit: mA"""
+
+_CAL_MIN_SPAN_MA = 100
+"""emission_calibration: minimum end-above-start span when end <= start.
+source: design choice. unit: mA"""
+
+_PULSE_GAP_MARGIN_MS = 5
+"""Minimum quiet time between the end of a pulse and the next one.
+source: design choice. unit: ms"""
+
+_PULSE_GAP_MIN_MS = 10
+"""Smallest pulse-to-pulse gap emission_calibration will use.
+source: design choice. unit: ms"""
+
+_FOCUS_TOL_FRAC = 0.10
+"""Focus read-back may differ from the setpoint by this fraction.
+source: design choice. unit: fraction of the setpoint"""
+
+_CAL_LADDER_CLIP = 120
+"""Characters of a ladder-step refusal kept in the report.
+source: design choice. unit: characters"""
+
+_CAL_ACTIVE_CLIP = 140
+"""Characters of an ACTIVE-start refusal kept in the report.
+source: design choice. unit: characters"""
+
+_CAL_REFUSAL_CLIP = 160
+"""Characters of an ACTIVE/sweep-point refusal kept in the report.
+source: design choice. unit: characters"""
+
+_RAMP_CMD_CLIP = 110
+"""Characters of the ramp's ACTIVE-command error kept in the report.
+source: design choice. unit: characters"""
+
+_PEDESTAL_HOLD_CLIP = 100
+"""Characters of a pedestal heat-hold failure kept in the report.
+source: design choice. unit: characters"""
+
+_LADDER_RETRY_WINDOW_S = 30.0
+"""How long to keep retrying ACTIVE while the ladder says IDLE is not warm yet.
+source: design choice. unit: s"""
+
+_CAL_TRAIN_MARGIN_MS = 30000
+"""Slack added to a train's own length for the schedule's total_ms.
+source: design choice. unit: ms"""
+
+_CAL_TRAIN_MARGIN_S = 30.0
+"""Slack added to a train's own length for the wait and the ACTIVE hold.
+source: design choice. unit: s"""
+
+_FIRE_TIMEOUT_MARGIN_S = 15.0
+"""Slack added to a train's own length for the fire/wait timeout.
+source: design choice. unit: s"""
+
+_COLLECTOR_JOIN_TIMEOUT_S = 5.0
+"""How long to wait for the background event reader to stop.
+source: design choice. unit: s"""
+
+_REF_MV_FALLBACK = 1200.0
+"""Detector reference used for the mA-per-count slope when the measurement
+carries no ref_mv.
+source: design choice. unit: mV"""
+
+_RAMP_FROM_MA = 1500
+"""emission_ramp: where the ramp starts (already held).
+source: design choice. unit: mA"""
+
+_RAMP_TO_MA = 2800
+"""emission_ramp: where the ramp is commanded to go.
+source: design choice. unit: mA"""
+
+_RAMP_PULSES = 30
+"""emission_ramp: shots fired across the ramp (30 x 100 ms = 3 s, about one
+IDLE->ACTIVE climb).
+source: design choice. unit: pulses"""
+
+_RAMP_IDLE_MA = 1400
+"""emission_ramp: IDLE current the ramp's end-state walk returns to.
+source: design choice. unit: mA"""
+
+_TRAIN_TOTAL_MS_MIN = 10000
+"""Smallest total_ms given to a firing schedule.
+source: design choice. unit: ms"""
+
+_TRAIN_TOTAL_MS_MARGIN = 5000
+"""Slack added to a ramp's train length for the schedule's total_ms.
+source: design choice. unit: ms"""
+
+_TRAIN_PULSE_SLACK_MS = 1000
+"""Per-pulse slack added to the pulse interval for the schedule's total_ms.
+source: design choice. unit: ms"""
+
+_LAG_HEAT_MATCH_FRAC = 0.01
+"""Two shots count as 'same heating current' within this fraction.
+source: design choice. unit: fraction"""
+
+_LAG_MIN_EMISSION_MA = 0.2
+"""Emission below this is noise, not a ratio, for the thermal-lag check.
+source: design choice. unit: mA"""
+
+_LAG_CHANGE_FRAC = 0.10
+"""Emission change between same-current shots that is reported as thermal lag.
+source: design choice. unit: fraction"""
+
+_AT_TOP_FRAC = 0.01
+"""A shot within this fraction of the top current counts as 'at the top'.
+source: design choice. unit: fraction"""
+
+_R_DIGITS = 5
+"""Decimal places kept for resistances in the reports.
+source: design choice. unit: decimal places (ohm)"""
+
+_R2_DIGITS = 6
+"""Decimal places kept for r^2 in the report.
+source: design choice. unit: decimal places"""
+
+_CHARGE_DIGITS = 6
+"""Decimal places kept for a corrected charge.
+source: design choice. unit: decimal places (mA*ms)"""
+
+_COLD_SHOT_FRAC = 0.8
+"""A shot below this fraction of its heating setpoint landed during the ramp
+(20% short of the setpoint).
+source: design choice. unit: fraction of the setpoint"""
+
+_PEDESTAL_HEAT_MA = 1400
+"""Heating current for the pedestal measurement: too cool to emit.
+source: design choice. unit: mA"""
+
+_PEDESTAL_WIDTHS_US = (1000, 10000)
+"""Pulse widths of the pedestal's 1/width test.
+source: design choice. unit: us"""
+
+_PEDESTAL_TOTAL_MS_MIN = 12000
+"""Smallest total_ms of a pedestal firing schedule.
+source: design choice. unit: ms"""
+
+_PEDESTAL_PULSE_SLACK_MS = 1500
+"""Per-pulse slack added to the pulse interval for the pedestal schedule.
+source: design choice. unit: ms"""
+
+_PEDESTAL_TIMEOUT_MARGIN_S = 20.0
+"""Slack added to the pedestal train's own length for the fire timeout.
+source: design choice. unit: s"""
+
+_PEDESTAL_WIDTH_TOL_FRAC = 0.10
+"""A pedestal that varies less than this across widths is width-independent.
+source: design choice. unit: fraction"""
+
+_PEDESTAL_TEMP_TOL_FRAC = 0.15
+"""A pedestal within this fraction of the STANDBY value is temperature-
+independent.
+source: design choice. unit: fraction"""
+
+_T_REF_K = 293.0
+"""Reference (cold) temperature of the resistance ratio.
+source: design choice (room temperature). unit: K"""
+
+_R_COLD_OHM = 0.257
+"""Nominal cold resistance of a filament at _T_REF_K, the default for the
+temperature fits (override per filament).
+source: design choice (nominal). unit: ohm"""
+
+_BISECT_ITERS = 80
+"""Bisection steps for the monotonic T inversions (range 3300 K / 2^80).
+source: design choice. unit: iterations"""
+
+_LEAD_BISECT_ITERS = 60
+"""Bisection steps when solving the lead resistance for a known work function.
+source: design choice. unit: iterations"""
+
+_LEAD_WALK_STEPS = 40.0
+"""The R_lead bracket is walked inward in 1/this of its width until computable.
+source: design choice. unit: steps"""
+
+_SOLVE_R_LEAD_MIN_OHM = -0.20
+"""solve_lead_resistance: lower end of the R_lead bracket (negative to let a
+wrong cold resistance show).
+source: design choice. unit: ohm"""
+
+_SOLVE_R_LEAD_MAX_OHM = 0.60
+"""solve_lead_resistance: upper end of the R_lead bracket.
+source: design choice. unit: ohm"""
+
+_FIT_R_LEAD_MAX_OHM = 0.40
+"""fit_richardson: upper end of the scanned R_lead range.
+source: design choice. unit: ohm"""
+
+_FIT_R_LEAD_STEP_OHM = 0.0005
+"""fit_richardson: R_lead scan step.
+source: design choice. unit: ohm"""
+
+_MIN_SNR = 5.0
+"""Points with signal/noise below this are dropped from the Richardson fit.
+source: design choice. unit: ratio"""
+
+_PLATEAU_R2_FRAC = 0.99
+"""An R_lead fits 'as well as the best' if its r^2 is within this fraction.
+source: design choice. unit: fraction of the best r^2"""
+
+_PLATEAU_MAX_OHM = 0.05
+"""A plateau of equally good R_lead wider than this means R_lead is undetermined.
+source: design choice. unit: ohm"""
+
+_PHI_MIN_EV = 1.5
+"""Lowest work function any real cathode occupies (oxide ~1-2 eV).
+source: handbook ranges quoted in the warning text. unit: eV"""
+
+_PHI_MAX_EV = 6.0
+"""Highest work function a plausible cathode fit may report.
+source: handbook ranges quoted in the warning text. unit: eV"""
+
+_MELT_WARN_FRAC = 0.95
+"""Warn when the peak temperature exceeds this fraction of the melting point.
+source: design choice. unit: fraction of _W_MELT_K"""
+
+_MIN_T_SPAN_K = 200
+"""Narrowest temperature span an Arrhenius slope is trusted over.
+source: design choice. unit: K"""
+
+_MIN_R2 = 0.98
+"""Lowest r^2 of the Richardson line before warning.
+source: design choice. unit: dimensionless"""
+
+_SENS_DELTAS_OHM = (0.05,)
+"""R_lead offsets used to probe the fit's sensitivity to R_lead.
+source: design choice. unit: ohm"""
+
 
 
 class EmissionMixin:
@@ -27,28 +337,28 @@ class EmissionMixin:
     # scan_report()'s "heating_at_pulse". This uses it as the x-axis and keeps
     # the commanded value only as a label.
 
-    # ACTIVE below this is refused by the backend (it is the idle operating
-    # current -- promoting to ACTIVE must not LOWER the current). Mirrored here
-    # so a sweep whose whole range is under the floor says so before it heats
-    # anything, rather than failing on the first point.
     _ACTIVE_FLOOR_MA = power_state.ACTIVE_FLOOR_MA
+    """ACTIVE below this is refused by the backend (it is the idle operating
+    current -- promoting to ACTIVE must not LOWER the current). Mirrored here
+    so a sweep whose whole range is under the floor says so before it heats
+    anything, rather than failing on the first point."""
 
-    # The IDLE ceiling, and the reason it needs mirroring MORE than the floor
-    # does. The two bounds live in different places and behave differently:
-    # the backend REFUSES an ACTIVE below the floor, but the RP2350 firmware
-    # CLAMPS an over-ceiling IDLE silently (tps55289_board_constants.h
-    # kIdleMaxMilliamps), so idle_one(f, 2500) used to come back ok, run at
-    # 2000, and leave verify=True waiting for a current that was never going
-    # to arrive -- with nothing at any layer saying it had been clamped.
-    #
-    # Not a dividing line: 1500 is also the firmware's kIdleCurrentMaDefault,
-    # so 1500-2000 mA is legal for IDLE and for ACTIVE both.
     _IDLE_CEILING_MA = power_state.IDLE_CEILING_MA
+    """The IDLE ceiling, and the reason it needs mirroring MORE than the floor
+    does. The two bounds live in different places and behave differently:
+    the backend REFUSES an ACTIVE below the floor, but the RP2350 firmware
+    CLAMPS an over-ceiling IDLE silently (tps55289_board_constants.h
+    kIdleMaxMilliamps), so idle_one(f, 2500) used to come back ok, run at
+    2000, and leave verify=True waiting for a current that was never going
+    to arrive -- with nothing at any layer saying it had been clamped.
+    
+    Not a dividing line: 1500 is also the firmware's kIdleCurrentMaDefault,
+    so 1500-2000 mA is legal for IDLE and for ACTIVE both."""
 
-    #: end_state values emission_vs_heating() will leave a filament in. ACTIVE
-    #: is deliberately absent: the whole point of an end state is that the
-    #: filament is no longer at firing current when the call returns.
     _END_STATES = {"stop": STOP, "sleep": SLEEP, "standby": STANDBY, "idle": IDLE}
+    """: end_state values emission_vs_heating() will leave a filament in. ACTIVE
+    : is deliberately absent: the whole point of an end state is that the
+    : filament is no longer at firing current when the call returns."""
 
     def _walk_to_end_state(self, fil: int, end_state: str, idle_ma, why: str) -> None:
         """From the STOP energised() left, climb the ladder rung by rung to
@@ -63,22 +373,22 @@ class EmissionMixin:
     def emission_vs_heating(
         self,
         filament: int,                     # USER_INDEX, as everywhere
-        start_ma: int = 2500,              # first ACTIVE point -- where firing starts
-        max_ma: int = 2800,                # last ACTIVE point; never exceeded
-        step_ma: int = 100,                # spacing between points
-        width_us: int = 1000,              # pulse width
+        start_ma: int = _EVH_START_MA,       # first ACTIVE point -- where firing starts
+        max_ma: int = _EVH_MAX_MA,         # last ACTIVE point; never exceeded
+        step_ma: int = _EVH_STEP_MA,        # spacing between points
+        width_us: int = _DEFAULT_WIDTH_US,  # pulse width
         pulses_per_point: int = 3,         # shots averaged at each heating current
                                            # (3, not 2: the scatter of 2 shots
                                            # is not an estimate -- several
                                            # points came back sd = 0.000, which
                                            # then disables the significance cut
                                            # that uses it)
-        idle_ma: int = 1500,               # the IDLE rung of the ladder (pre-heat)
+        idle_ma: int = _EVH_IDLE_MA,        # the IDLE rung of the ladder (pre-heat)
         end_state: str = "stop",           # where to leave it: stop/sleep/standby/idle
         inter_pulse_ms: int | None = None,   # old name of pulse_interval_ms
-        settle_s: float = 0.3,             # extra dwell after the CC loop says settled
-        idle_timeout_s: float = 40.0,
-        active_timeout_s: float = 30.0,
+        settle_s: float = _EVH_SETTLE_S,    # extra dwell after the CC loop says settled
+        idle_timeout_s: float = _HEAT_SETTLE_TIMEOUT_S,
+        active_timeout_s: float = _ACTIVE_SETTLE_TIMEOUT_S,
         bg_gap_us: float | None = None,
         bg_window_us: float | None = None,
         controller: int | None = None,
@@ -330,16 +640,16 @@ class EmissionMixin:
         filaments=None,                    # list of USER_INDEX; None = first..last
         first: int | None = None,          # range, inclusive; None = from the lowest
         last: int | None = None,           #                    None = to the highest
-        start_ma: int = 1800,              # ACTIVE, held until stable, then ...
-        end_ma: int = 2500,                # ... ACTIVE end, commanded in one go
-        pulses: int = 40,                  # the train fired through the ramp
+        start_ma: int = _CAL_START_MA,       # ACTIVE, held until stable, then ...
+        end_ma: int = _CAL_END_MA,           # ... ACTIVE end, commanded in one go
+        pulses: int = _CAL_PULSES,          # the train fired through the ramp
         pulse_gap_ms: int | None = None,   # old name of pulse_interval_ms
-        width_us: int = 1000,
-        emission_v: float = 200.0,
-        limit_ma: float = 55.0,
+        width_us: int = _DEFAULT_WIDTH_US,
+        emission_v: float = _CAL_EMISSION_V,
+        limit_ma: float = _CAL_LIMIT_MA,
         focus_on: bool = False,
         focus_v: float = 0.0,
-        idle_ma: int = 1200,               # IDLE rung below ACTIVE; where all end
+        idle_ma: int = _CAL_IDLE_MA,         # IDLE rung below ACTIVE; where all end
         progress=None,                     # callable(filament, points | None, row | None)
         abort=None,                        # callable() -> True: stop after this filament
         save_as: str | None = "emission_calibration",
@@ -403,8 +713,8 @@ class EmissionMixin:
             notes.append(f"start {start_ma} mA raised to the {floor} mA ACTIVE floor")
             start_ma = floor
         if end_ma <= start_ma:
-            notes.append(f"end {end_ma} mA is not above the start; using {start_ma + 100}")
-            end_ma = start_ma + 100
+            notes.append(f"end {end_ma} mA is not above the start; using {start_ma + _CAL_MIN_SPAN_MA}")
+            end_ma = start_ma + _CAL_MIN_SPAN_MA
         if idle_ma > start_ma:
             notes.append(f"idle {idle_ma} mA lowered to the start, {start_ma} mA")
             idle_ma = start_ma
@@ -421,12 +731,12 @@ class EmissionMixin:
             notes.append(f"pulse width {width_us} us is over the {self._U16_MAX} us the schedule "
                          f"can carry; using {self._U16_MAX}")
             width_us = self._U16_MAX
-        width_ms = width_us / 1000.0
-        if pulse_gap_ms < width_ms + 5:
-            gap = int(math.ceil(width_ms + 5))
+        width_ms = width_us / _US_PER_MS
+        if pulse_gap_ms < width_ms + _PULSE_GAP_MARGIN_MS:
+            gap = int(math.ceil(width_ms + _PULSE_GAP_MARGIN_MS))
             notes.append(f"pulse gap {pulse_gap_ms} ms raised to {gap} ms (pulse is {width_ms:g} ms)")
             pulse_gap_ms = gap
-        pulse_gap_ms = max(10, int(pulse_gap_ms))
+        pulse_gap_ms = max(_PULSE_GAP_MIN_MS, int(pulse_gap_ms))
         params = {"start_ma": start_ma, "end_ma": end_ma, "pulses": pulses,
                   "pulse_gap_ms": pulse_gap_ms, "width_us": width_us,
                   "emission_v": -abs(float(emission_v)), "limit_ma": limit_ma,
@@ -481,7 +791,7 @@ class EmissionMixin:
                 time.sleep(0.5)
                 fv = self.read_focus_v()
                 params["focus_v_read"] = None if fv is None else round(float(fv), 1)
-                if fv is None or abs(abs(fv) - abs(focus_v)) > 0.10 * abs(focus_v):
+                if fv is None or abs(abs(fv) - abs(focus_v)) > _FOCUS_TOL_FRAC * abs(focus_v):
                     problems.append(f"focus did not reach -{abs(focus_v):g} V "
                                     f"(read {'nothing' if fv is None else f'{fv:.1f} V'})")
                     return out
@@ -560,20 +870,20 @@ class EmissionMixin:
                 if state is None or rung > state:
                     r = self._state_one(f, rung, 0, "emission_calibration ladder")
                     if not r.get("ok"):
-                        return f"{rung.name} refused: {self.describe(r)[:120]}", {}
-            r = self.idle_one(f, idle_ma, verify=True, timeout_s=40.0)
+                        return f"{rung.name} refused: {self.describe(r)[:_CAL_LADDER_CLIP]}", {}
+            r = self.idle_one(f, idle_ma, verify=True, timeout_s=_HEAT_SETTLE_TIMEOUT_S)
             h = r.get("heating") or {}
             if not (r.get("ok") and h.get("ok")):
                 return (f"IDLE {idle_ma} mA not stable in 40 s ({h.get('measured_ma')} mA, "
                         f"{h.get('arrival')})"), h
-        r = self.active_one(f, start_ma, verify=True, timeout_s=40.0)
-        deadline = time.monotonic() + 30.0
+        r = self.active_one(f, start_ma, verify=True, timeout_s=_HEAT_SETTLE_TIMEOUT_S)
+        deadline = time.monotonic() + _LADDER_RETRY_WINDOW_S
         while r.get("ladder_blocked") and not r.get("dead") and time.monotonic() < deadline:
             time.sleep(1.0)                      # IDLE not warm yet: let it get there
-            r = self.active_one(f, start_ma, verify=True, timeout_s=40.0)
+            r = self.active_one(f, start_ma, verify=True, timeout_s=_HEAT_SETTLE_TIMEOUT_S)
         h = r.get("heating") or {}
         if not r.get("ok"):
-            return f"ACTIVE {start_ma} mA refused: {self.describe(r)[:140]}", h
+            return f"ACTIVE {start_ma} mA refused: {self.describe(r)[:_CAL_ACTIVE_CLIP]}", h
         if not h.get("ok"):
             return (f"ACTIVE {start_ma} mA not stable in 40 s ({h.get('measured_ma')} mA, "
                     f"{h.get('arrival')})"), h
@@ -585,7 +895,7 @@ class EmissionMixin:
                "error": None, "active_s": None, "fired": 0, "start_settled_ma": None}
         start, end, idle_ma = params["start_ma"], params["end_ma"], params["idle_ma"]
         n, gap, width_us = params["pulses"], params["pulse_gap_ms"], params["width_us"]
-        train_s = n * gap / 1000.0
+        train_s = n * gap / _MS_PER_S
         shot, t_active, res, collector = {}, None, None, None
         try:
             why, h = self._cal_to_start(f, start, idle_ma)
@@ -601,26 +911,26 @@ class EmissionMixin:
                 return row
             shot = self.shot_prepare(
                 f, num_pulses=n, width_us=width_us, pulse_interval_ms=gap,
-                max_on_ms=int(math.ceil(width_us / 1000.0)) + 1,
-                total_ms=int(train_s * 1000) + 30000,
+                max_on_ms=int(math.ceil(width_us / _US_PER_MS)) + 1,
+                total_ms=int(train_s * _MS_PER_S) + _CAL_TRAIN_MARGIN_MS,
                 trigger="sim", verify=True, reuse=True)
-            shot = self.shot_measure_arm(shot, shot_wait_timeout_s=train_s + 30.0)
+            shot = self.shot_measure_arm(shot, shot_wait_timeout_s=train_s + _CAL_TRAIN_MARGIN_S)
             shot = self.shot_arm(shot)
             if not shot.get("ok"):
                 row["stop_reason"] = f"schedule not armed: {shot.get('error')}"
                 return row
             # The end current in ONE command, then the train at once. Backend
             # backstop: back to idle_ma when the run ends / if this client dies.
-            r = self.active_one(f, end, active_s=train_s + 30.0, then_idle_ma=idle_ma)
+            r = self.active_one(f, end, active_s=train_s + _CAL_TRAIN_MARGIN_S, then_idle_ma=idle_ma)
             if not r.get("ok"):
-                row["stop_reason"] = f"ACTIVE {end} mA refused: {self.describe(r)[:160]}"
+                row["stop_reason"] = f"ACTIVE {end} mA refused: {self.describe(r)[:_CAL_REFUSAL_CLIP]}"
                 return row
             if t_active is None:
                 t_active = time.monotonic()
             if n > self._CAL_RING_SAFE:
                 collector = self._cal_event_collector(int(shot["since"]), gap)
             shot = self.shot_trigger(shot)
-            shot = self.shot_wait(shot, timeout_s=train_s + 15.0)
+            shot = self.shot_wait(shot, timeout_s=train_s + _FIRE_TIMEOUT_MARGIN_S)
             # Train over: off ACTIVE before ANY read-back.
             ir = self.idle_one(f, idle_ma)
             row["end"] = "idle" if ir.get("ok") else f"IDLE failed: {ir.get('error')}"
@@ -670,9 +980,11 @@ class EmissionMixin:
             row["end"] = "stop" if stp.get("ok") else f"STOP failed: {stp.get('error')}"
         return row
 
-    # The ESP32 keeps the last 128 detector events. A train longer than this is
-    # also read WHILE it runs (in a background thread, not in the heating path).
     _CAL_RING_SAFE = 100
+    """The ESP32 keeps the last 128 detector events. A train longer than this is
+    also read WHILE it runs (in a background thread, not in the heating path).
+    source: design choice (a margin under the ESP32's 128-event ring).
+    unit: events"""
 
     def _cal_event_collector(self, since: int, gap_ms: int):
         """Read detector events in the background, slowly enough to leave the
@@ -682,7 +994,7 @@ class EmissionMixin:
         got: list = []
         state = {"cursor": since, "ref": None}
         stop = threading.Event()
-        period = max(0.5, min(2.0, 0.5 * self._CAL_RING_SAFE * gap_ms / 1000.0))
+        period = max(0.5, min(2.0, 0.5 * self._CAL_RING_SAFE * gap_ms / _MS_PER_S))
 
         def _run():
             while not stop.wait(period):
@@ -700,7 +1012,7 @@ class EmissionMixin:
 
         def _stop():
             stop.set()
-            t.join(timeout=5.0)
+            t.join(timeout=_COLLECTOR_JOIN_TIMEOUT_S)
             return list(got), state["ref"]
         return _stop
 
@@ -745,10 +1057,11 @@ class EmissionMixin:
                                             "pulses": shots,
                                             "per_filament": meta})
 
-    #: Flag a point whose total resistance moved more than this across its own
-    #: shots. 2% is about 25 K at these temperatures -- small against the 300 K
-    #: the curve spans, large enough to be worth seeing.
     _R_DRIFT_WARN = 0.02
+    """Flag a point whose total resistance moved more than this across its own
+    shots. 2% is about 25 K at these temperatures -- small against the 300 K
+    the curve spans, large enough to be worth seeing.
+    source: design choice. unit: fraction of R_total"""
 
     def _vi_pair(self, fil: int):
         """One matched INA219 V+I, as (mV, mA, ohm). None if it was not a live
@@ -765,8 +1078,8 @@ class EmissionMixin:
         """One point per pulse of a ramp: the detector event paired 1:1, in
         order, with the firmware's pulse-log record (the heating current AT
         that pulse). Callers check len(events) == len(log) first."""
-        slope = (self.pulse_ma(1.0, ref_mv or 1200.0)
-                 - self.pulse_ma(0.0, ref_mv or 1200.0))
+        slope = (self.pulse_ma(1.0, ref_mv or _REF_MV_FALLBACK)
+                 - self.pulse_ma(0.0, ref_mv or _REF_MV_FALLBACK))
         points = []
         for i, (e, rec) in enumerate(zip(events, log)):
             heat = rec.get("heat_meas_mA")
@@ -809,13 +1122,13 @@ class EmissionMixin:
     def emission_ramp(
         self,
         filament: int,
-        from_ma: int = 1500,           # where the ramp starts (already held)
-        to_ma: int = 2800,             # where it is commanded to go
-        num_pulses: int = 30,          # shots fired ACROSS the ramp: 30 x 100 ms
+        from_ma: int = _RAMP_FROM_MA,       # where the ramp starts (already held)
+        to_ma: int = _RAMP_TO_MA,           # where it is commanded to go
+        num_pulses: int = _RAMP_PULSES,      # shots fired ACROSS the ramp: 30 x 100 ms
                                        # = 3 s, about one IDLE->ACTIVE climb
         inter_pulse_ms: int | None = None,   # old name of pulse_interval_ms
-        width_us: int = 1000,
-        idle_ma: int = 1400,
+        width_us: int = _DEFAULT_WIDTH_US,
+        idle_ma: int = _RAMP_IDLE_MA,
         end_state: str = "stop",
         pedestal_ma=None,                  # see emission_vs_heating()
         bg_gap_us: float | None = None,
@@ -934,7 +1247,7 @@ class EmissionMixin:
             with self.energised(fil):
                 self.sleep_all([fil])
                 self.standby_all([fil])
-                r = self.idle_one(fil, from_ma, verify=True, timeout_s=40.0)
+                r = self.idle_one(fil, from_ma, verify=True, timeout_s=_HEAT_SETTLE_TIMEOUT_S)
                 h = r.get("heating") or {}
                 if not h.get("ok"):
                     problems.append(
@@ -957,10 +1270,10 @@ class EmissionMixin:
 
                 fired = self.fire_single_pulse(
                     fil, num_pulses=num_pulses, width_us=width_us,
-                    pulse_interval_ms=inter_pulse_ms, max_on_ms=40,
-                    total_ms=max(10000, ramp["train_ms"] + 5000),
+                    pulse_interval_ms=inter_pulse_ms, max_on_ms=_SHOT_MAX_ON_MS,
+                    total_ms=max(_TRAIN_TOTAL_MS_MIN, ramp["train_ms"] + _TRAIN_TOTAL_MS_MARGIN),
                     controller=controller, trigger="sim",
-                    timeout_s=15.0 + ramp["train_ms"] / 1000.0,
+                    timeout_s=_FIRE_TIMEOUT_MARGIN_S + ramp["train_ms"] / _MS_PER_S,
                     verify=True, reuse=False, measure=True,
                     bg_gap_us=bg_gap_us, bg_window_us=bg_window_us,
                     on_armed=start_ramp)
@@ -973,7 +1286,7 @@ class EmissionMixin:
         if not cmd.get("ok"):
             problems.append(
                 f"the ACTIVE command itself did not land ("
-                f"{self.describe(cmd)[:110]}) — the filament never ramped, so "
+                f"{self.describe(cmd)[:_RAMP_CMD_CLIP]}) — the filament never ramped, so "
                 f"every shot is at the starting current")
         events = fired.get("measured") or []
         if not events:
@@ -1018,9 +1331,9 @@ class EmissionMixin:
             for b in by_i:
                 if b["shot"] - a["shot"] < 3 or not a["heat_mA"]:
                     continue
-                if abs(b["heat_mA"] - a["heat_mA"]) > 0.01 * a["heat_mA"]:
+                if abs(b["heat_mA"] - a["heat_mA"]) > _LAG_HEAT_MATCH_FRAC * a["heat_mA"]:
                     continue
-                if a["emission_ma"] <= 0.2:      # noise, not a ratio
+                if a["emission_ma"] <= _LAG_MIN_EMISSION_MA:      # noise, not a ratio
                     continue
                 frac = (b["emission_ma"] - a["emission_ma"]) / a["emission_ma"]
                 if lag is None or abs(frac) > abs(lag["change_frac"]):
@@ -1028,11 +1341,11 @@ class EmissionMixin:
                            "emission_ma": [a["emission_ma"], b["emission_ma"]],
                            "change_frac": round(frac, 4),
                            "apart_ms": (b["shot"] - a["shot"]) * int(inter_pulse_ms)}
-        if lag and abs(lag["change_frac"]) > 0.10:
+        if lag and abs(lag["change_frac"]) > _LAG_CHANGE_FRAC:
             notes.append(
                 f"thermal lag: two shots {lag['apart_ms']} ms apart at the same "
                 f"{lag['heat_mA']} mA read {lag['emission_ma'][0]} and "
-                f"{lag['emission_ma'][1]} mA ({lag['change_frac'] * 100:+.0f}%). "
+                f"{lag['emission_ma'][1]} mA ({lag['change_frac'] * _PERCENT_PER_FRAC:+.0f}%). "
                 f"The current arrives before the temperature does, so this is a "
                 f"DYNAMIC curve — at a given heating current it sits below the "
                 f"settled one, by an amount that depends on the slew rate")
@@ -1050,7 +1363,7 @@ class EmissionMixin:
         # pulse rate.
         if heats:
             top = max(heats)
-            at_top = sum(1 for h in heats if h >= top - 0.01 * top)
+            at_top = sum(1 for h in heats if h >= top - _AT_TOP_FRAC * top)
             if at_top > max(3, len(heats) // 3):
                 notes.append(
                     f"{at_top} of {len(heats)} shots landed within 1% of the "
@@ -1118,7 +1431,7 @@ class EmissionMixin:
         if r.get("ladder_blocked") or r.get("dead"):
             # Fatal for the whole sweep: the ladder will not let the next,
             # HIGHER point through either.
-            pt["note"] = self.describe(r)[:160]
+            pt["note"] = self.describe(r)[:_CAL_REFUSAL_CLIP]
             pt["_fatal"] = f"{ma} mA: {pt['note']}"
             return pt
         h = r.get("heating") or {}
@@ -1155,10 +1468,10 @@ class EmissionMixin:
         since = self.pulse_cursor()
         fr = self.fire_single_pulse(
             fil, num_pulses=pulses, width_us=width_us,
-            pulse_interval_ms=inter_pulse_ms, max_on_ms=40,
-            total_ms=max(10000, pulses * (inter_pulse_ms + 1000)),
+            pulse_interval_ms=inter_pulse_ms, max_on_ms=_SHOT_MAX_ON_MS,
+            total_ms=max(_TRAIN_TOTAL_MS_MIN, pulses * (inter_pulse_ms + _TRAIN_PULSE_SLACK_MS)),
             controller=controller, trigger="sim",
-            timeout_s=15.0 + pulses * inter_pulse_ms / 1000.0,
+            timeout_s=_FIRE_TIMEOUT_MARGIN_S + pulses * inter_pulse_ms / _MS_PER_S,
             verify=True, reuse=False, measure=True,
             bg_gap_us=bg_gap_us, bg_window_us=bg_window_us)
         vi_after = self._vi_pair(fil)
@@ -1166,12 +1479,12 @@ class EmissionMixin:
         if pair:
             pt["bus_mV"] = round(sum(v[0] for v in pair) / len(pair), 1)
             pt["vi_current_mA"] = round(sum(v[1] for v in pair) / len(pair), 1)
-            pt["r_total_ohm"] = round(sum(v[2] for v in pair) / len(pair), 5)
+            pt["r_total_ohm"] = round(sum(v[2] for v in pair) / len(pair), _R_DIGITS)
             if len(pair) == 2 and vi_before[2]:
-                pt["r_drift_frac"] = round((vi_after[2] - vi_before[2]) / vi_before[2], 5)
+                pt["r_drift_frac"] = round((vi_after[2] - vi_before[2]) / vi_before[2], _R_DIGITS)
                 if abs(pt["r_drift_frac"]) > self._R_DRIFT_WARN:
                     pt["note"] = ((pt["note"] + "; ") if pt.get("note") else "") + (
-                        f"resistance moved {pt['r_drift_frac'] * 100:+.1f}% across "
+                        f"resistance moved {pt['r_drift_frac'] * _PERCENT_PER_FRAC:+.1f}% across "
                         f"this point's own shots — it is still heating, so its "
                         f"temperature is a mean over a moving target")
 
@@ -1196,8 +1509,8 @@ class EmissionMixin:
                           f"measured pulse(s) — cannot pair them, so this "
                           f"point has no measured heating current")
 
-        slope = (self.pulse_ma(1.0, fr.get("ref_mv") or 1200.0)
-                 - self.pulse_ma(0.0, fr.get("ref_mv") or 1200.0))
+        slope = (self.pulse_ma(1.0, fr.get("ref_mv") or _REF_MV_FALLBACK)
+                 - self.pulse_ma(0.0, fr.get("ref_mv") or _REF_MV_FALLBACK))
         nets, charges, emis_charges, heats = [], [], [], []
         bus_mvs, cmd_mvs = [], []
         for i, e in enumerate(events):
@@ -1209,7 +1522,7 @@ class EmissionMixin:
             if pt["heat_unavailable"] is None:
                 pt["heat_unavailable"] = rec.get("heat_meas_unavailable")
             # 20% short of the setpoint = the shot landed during the ramp.
-            cold = bool(heat is not None and target and heat < 0.8 * target)
+            cold = bool(heat is not None and target and heat < _COLD_SHOT_FRAC * target)
             sigma4 = e.get("bg_sigma4")
             shot = {"heat_mA": heat,
                     "heat_bus_mV": rec.get("heat_bus_mV"),
@@ -1339,7 +1652,7 @@ class EmissionMixin:
         uncorrected charge under the corrected name."""
         if charge_mams is None or diode_ma is None or not on_us:
             return None
-        return round(charge_mams - diode_ma * on_us / 1000.0, 6)
+        return round(charge_mams - diode_ma * on_us / _US_PER_MS, _CHARGE_DIGITS)
 
     def diode_path_ma(self, emission_v: float | None = None,
                       r_ohm: float | None = None, vf_v=None) -> dict:
@@ -1384,13 +1697,13 @@ class EmissionMixin:
             out["ma"] = 0.0          # a real zero here, not a missing value
             out["ok"] = True
             return out
-        out["ma"] = round((abs(float(v)) - vf) / r * 1000.0, 4)
+        out["ma"] = round((abs(float(v)) - vf) / r * _MA_PER_A, 4)
         out["ok"] = True
         return out
 
     def measure_emission_pedestal(self, filament: int,
-                                  heat_ma: int = 1400,      # too cool to emit
-                                  widths_us=(1000, 10000),  # the 1/width test
+                                  heat_ma: int = _PEDESTAL_HEAT_MA,      # too cool to emit
+                                  widths_us=_PEDESTAL_WIDTHS_US,  # the 1/width test
                                   pulses: int = 3,
                                   inter_pulse_ms: int | None = None,   # old name of pulse_interval_ms
                                   controller: int | None = None,
@@ -1440,10 +1753,10 @@ class EmissionMixin:
         def shots(width):
             fr = self.fire_single_pulse(
                 filament, num_pulses=pulses, width_us=width,
-                pulse_interval_ms=inter_pulse_ms, max_on_ms=40,
-                total_ms=max(12000, pulses * (inter_pulse_ms + 1500)),
+                pulse_interval_ms=inter_pulse_ms, max_on_ms=_SHOT_MAX_ON_MS,
+                total_ms=max(_PEDESTAL_TOTAL_MS_MIN, pulses * (inter_pulse_ms + _PEDESTAL_PULSE_SLACK_MS)),
                 controller=controller, trigger="sim",
-                timeout_s=20.0 + pulses * inter_pulse_ms / 1000.0,
+                timeout_s=_PEDESTAL_TIMEOUT_MARGIN_S + pulses * inter_pulse_ms / _MS_PER_S,
                 verify=True, reuse=False, measure=True)
             vals = [e["plateau_net_ma"] for e in (fr.get("measured") or [])
                     if e.get("plateau_net_ma") is not None
@@ -1457,11 +1770,11 @@ class EmissionMixin:
             if standby_vals:
                 out["standby_ma"] = round(sum(standby_vals) / len(standby_vals), 3)
 
-            r = self.idle_one(filament, heat_ma, verify=True, timeout_s=40.0)
+            r = self.idle_one(filament, heat_ma, verify=True, timeout_s=_HEAT_SETTLE_TIMEOUT_S)
             if not (r.get("heating") or {}).get("ok"):
                 out["warnings"].append(
                     f"could not hold {heat_ma} mA to measure the pedestal at "
-                    f"({self.describe(r)[:100]})")
+                    f"({self.describe(r)[:_PEDESTAL_HOLD_CLIP]})")
                 return out
             all_vals = []
             for w in widths_us:
@@ -1483,7 +1796,7 @@ class EmissionMixin:
         by_w = out["by_width"]
         if len(by_w) >= 2:
             lo, hi = min(by_w.values()), max(by_w.values())
-            out["width_independent"] = (hi - lo) <= 0.10 * max(hi, 1e-9)
+            out["width_independent"] = (hi - lo) <= _PEDESTAL_WIDTH_TOL_FRAC * max(hi, _EPS)
             if not out["width_independent"]:
                 out["warnings"].append(
                     f"the pedestal changes with pulse width ({by_w}) — it is not "
@@ -1491,7 +1804,7 @@ class EmissionMixin:
                     f"every width. Measure it at the width the curve uses")
         if out["standby_ma"] is not None and mean > 0:
             # If heat_ma is already emitting, it reads HIGHER than STANDBY.
-            out["temperature_independent"] = abs(out["standby_ma"] - mean) <= 0.15 * mean
+            out["temperature_independent"] = abs(out["standby_ma"] - mean) <= _PEDESTAL_TEMP_TOL_FRAC * mean
             if not out["temperature_independent"]:
                 out["warnings"].append(
                     f"pedestal at {heat_ma} mA ({mean:.3f} mA) differs from "
@@ -1518,22 +1831,32 @@ class EmissionMixin:
     # fall out of it. That is the whole idea, and it is only as good as the
     # data's conditioning -- see the warnings fit_richardson() emits.
 
-    # Tungsten resistivity, uOhm*cm, 300-3600 K. Desai/Chu/James/Ho,
-    # J. Phys. Chem. Ref. Data 13, 1069 (1984), the standard reference fit.
-    # Spot-checked against the tabulated values it summarises: 5.47 at 300 K
-    # (table 5.44-5.6), 24.5 at 1000 (24.9), 57.4 at 2000 (56.7), 94.1 at
-    # 3000 (92.0) -- a few percent at the top end, which matters less than it
-    # looks because T enters through a RATIO of two values from this same fit.
     _W_RHO_POLY = (-0.9680, 1.9274e-2, 7.8260e-6, -1.8517e-9, 2.0790e-13)
-    _W_RHO_T_MIN, _W_RHO_T_MAX = 300.0, 3600.0
-    #: Linear thermal expansion of tungsten, 1/K. R = rho*L/A and both L and A
-    #: grow, so the net effect on resistance is a 1/(1+alpha*dT) factor -- about
-    #: 1% at 2500 K. Small, but free to include.
+    """Tungsten resistivity polynomial, c0 + c1*T + ... + c4*T^4, 300-3600 K.
+    Spot-checked against the tabulated values it summarises: 5.47 at 300 K
+    (table 5.44-5.6), 24.5 at 1000 (24.9), 57.4 at 2000 (56.7), 94.1 at
+    3000 (92.0) -- a few percent at the top end, which matters less than it
+    looks because T enters through a RATIO of two values from this same fit.
+    source: Desai/Chu/James/Ho, J. Phys. Chem. Ref. Data 13, 1069 (1984).
+    unit: uOhm*cm at T in K"""
+    _W_RHO_T_MIN = 300.0
+    """Lower edge of the resistivity fit's validity.
+    source: Desai et al. 1984 (see _W_RHO_POLY). unit: K"""
+    _W_RHO_T_MAX = 3600.0
+    """Upper edge of the resistivity fit's validity.
+    source: Desai et al. 1984 (see _W_RHO_POLY). unit: K"""
     _W_EXPANSION_PER_K = 4.5e-6
-    #: Tungsten melts at 3695 K; a fit that lands near it is reporting that the
-    #: inputs are wrong, not that the filament is about to melt.
+    """Linear thermal expansion of tungsten. R = rho*L/A and both L and A
+    grow, so the net effect on resistance is a 1/(1+alpha*dT) factor -- about
+    1% at 2500 K. Small, but free to include.
+    source: nominal handbook value for tungsten. unit: 1/K"""
     _W_MELT_K = 3695.0
+    """Tungsten melts here; a fit that lands near it is reporting that the
+    inputs are wrong, not that the filament is about to melt.
+    source: handbook melting point of tungsten. unit: K"""
     _BOLTZMANN_EV_PER_K = 8.617333262e-5
+    """Boltzmann constant.
+    source: CODATA 2018. unit: eV/K"""
 
     @classmethod
     def tungsten_resistivity(cls, t_k: float) -> float:
@@ -1543,7 +1866,7 @@ class EmissionMixin:
         return c[0] + t * (c[1] + t * (c[2] + t * (c[3] + t * c[4])))
 
     @classmethod
-    def tungsten_temperature(cls, r_ratio: float, t_ref_k: float = 293.0
+    def tungsten_temperature(cls, r_ratio: float, t_ref_k: float = _T_REF_K
                              ) -> float | None:
         """Invert the resistance ratio R(T)/R(t_ref_k) to a temperature (K).
 
@@ -1567,7 +1890,7 @@ class EmissionMixin:
         lo, hi = cls._W_RHO_T_MIN, cls._W_RHO_T_MAX
         if ratio < model(lo) or ratio > model(hi):
             return None
-        for _ in range(80):          # bisection; the model is monotonic here
+        for _ in range(_BISECT_ITERS):          # bisection; the model is monotonic here
             mid = 0.5 * (lo + hi)
             if model(mid) < ratio:
                 lo = mid
@@ -1575,10 +1898,12 @@ class EmissionMixin:
                 hi = mid
         return 0.5 * (lo + hi)
 
-    #: Nominal work function, eV. Pure tungsten. Used as an INPUT rather than
-    #: fitted, because fitting it and the lead resistance together is what
-    #: leaves both undetermined -- see solve_lead_resistance().
     WORK_FUNCTION_EV = 4.5
+    """Nominal work function. Pure tungsten. Used as an INPUT rather than
+    fitted, because fitting it and the lead resistance together is what
+    leaves both undetermined -- see solve_lead_resistance().
+    source: handbook work function of tungsten (design choice: nominal 4.5).
+    unit: eV"""
 
     @classmethod
     def emission_temperature(cls, emission_ma: float,
@@ -1604,7 +1929,7 @@ class EmissionMixin:
         lo, hi = cls._W_RHO_T_MIN, cls._W_RHO_T_MAX
         if i < model(lo) or i > model(hi):
             return None
-        for _ in range(80):      # monotonic in T over this range
+        for _ in range(_BISECT_ITERS):      # monotonic in T over this range
             mid = 0.5 * (lo + hi)
             if model(mid) < i:
                 lo = mid
@@ -1616,8 +1941,8 @@ class EmissionMixin:
     def filament_temperature(cls, *,
                              r_total_ohm: float | None = None,
                              r_lead_ohm: float = 0.0,
-                             r_cold_ohm: float = 0.257,
-                             t_ref_k: float = 293.0,
+                             r_cold_ohm: float = _R_COLD_OHM,
+                             t_ref_k: float = _T_REF_K,
                              emission_ma: float | None = None,
                              a_eff_ma_per_k2: float | None = None,
                              work_function_ev: float = WORK_FUNCTION_EV) -> dict:
@@ -1656,7 +1981,7 @@ class EmissionMixin:
                           "work_function_ev": work_function_ev}}
         if r_total_ohm is not None:
             r_fil = float(r_total_ohm) - float(r_lead_ohm)
-            out["r_filament_ohm"] = round(r_fil, 5)
+            out["r_filament_ohm"] = round(r_fil, _R_DIGITS)
             if r_fil <= 0:
                 out["notes"].append(
                     f"lead resistance {r_lead_ohm} ohm is at or above the "
@@ -1693,11 +2018,11 @@ class EmissionMixin:
 
     def solve_lead_resistance(self, result: dict,
                               work_function_ev: float = WORK_FUNCTION_EV,
-                              r_cold_ohm: float = 0.257,
-                              r_lead_min: float = -0.20,
-                              r_lead_max: float = 0.60,
-                              min_snr: float = 5.0,
-                              t_ref_k: float = 293.0) -> dict:
+                              r_cold_ohm: float = _R_COLD_OHM,
+                              r_lead_min: float = _SOLVE_R_LEAD_MIN_OHM,
+                              r_lead_max: float = _SOLVE_R_LEAD_MAX_OHM,
+                              min_snr: float = _MIN_SNR,
+                              t_ref_k: float = _T_REF_K) -> dict:
         """The lead resistance implied by a KNOWN work function.
 
         Fitting phi and R_lead together leaves both undetermined -- the
@@ -1736,7 +2061,7 @@ class EmissionMixin:
         p_lo, p_hi = phi_at(lo), phi_at(hi)
         # Walk the ends inward until both are computable -- an R_lead that
         # drives a point below the cold resistance has no fit at all.
-        step = (hi - lo) / 40.0
+        step = (hi - lo) / _LEAD_WALK_STEPS
         while p_lo is None and lo < hi:
             lo += step
             p_lo = phi_at(lo)
@@ -1765,7 +2090,7 @@ class EmissionMixin:
                     "points": [], "temperatures_K": [],
                     "phi_range_eV": [round(min(p_lo, p_hi), 4),
                                      round(max(p_lo, p_hi), 4)]}
-        for _ in range(60):
+        for _ in range(_LEAD_BISECT_ITERS):
             mid = 0.5 * (lo + hi)
             p_mid = phi_at(mid)
             if p_mid is None:
@@ -1778,7 +2103,7 @@ class EmissionMixin:
         f = self.fit_richardson(result, r_cold_ohm=r_cold_ohm, r_lead_ohm=r_lead,
                                 min_snr=min_snr, t_ref_k=t_ref_k)
         if not f.get("ok"):
-            return {"ok": False, "r_lead_ohm": round(r_lead, 5),
+            return {"ok": False, "r_lead_ohm": round(r_lead, _R_DIGITS),
                     "work_function_ev": target, "physical": r_lead >= 0,
                     "bracketed": True, "points": [], "temperatures_K": [],
                     "warnings": f.get("warnings") or ["fit failed at the solution"]}
@@ -1793,7 +2118,7 @@ class EmissionMixin:
         warnings.extend(w for w in (f.get("warnings") or [])
                         if "lead resistance" not in w and "scan edge" not in w)
         temps = [p["T_K"] for p in f["points"]]
-        return {"ok": True, "r_lead_ohm": round(r_lead, 5),
+        return {"ok": True, "r_lead_ohm": round(r_lead, _R_DIGITS),
                 "work_function_ev": target, "physical": physical,
                 "bracketed": True,
                 "r_squared": f["r_squared"],
@@ -1804,13 +2129,13 @@ class EmissionMixin:
                 "points": f["points"], "warnings": warnings}
 
     def fit_richardson(self, result: dict,
-                       r_cold_ohm: float = 0.257,    # filament at t_ref_k
+                       r_cold_ohm: float = _R_COLD_OHM,    # filament at t_ref_k
                        r_lead_ohm: float | None = None,  # None = fit it
                        r_lead_min: float = 0.0,
-                       r_lead_max: float = 0.40,
-                       r_lead_step: float = 0.0005,
-                       t_ref_k: float = 293.0,
-                       min_snr: float = 5.0) -> dict:
+                       r_lead_max: float = _FIT_R_LEAD_MAX_OHM,
+                       r_lead_step: float = _FIT_R_LEAD_STEP_OHM,
+                       t_ref_k: float = _T_REF_K,
+                       min_snr: float = _MIN_SNR) -> dict:
         """Fit Richardson-Dushman to an emission_vs_heating() result, solving
         for the lead resistance and the per-point temperature together.
 
@@ -1937,7 +2262,7 @@ class EmissionMixin:
                 rows.append({"heat_mA": p.get("heat_mA"),
                              "commanded_ma": p.get("commanded_ma"),
                              "r_total_ohm": p["r_total_ohm"],
-                             "r_fil_ohm": round(r_fil, 5),
+                             "r_fil_ohm": round(r_fil, _R_DIGITS),
                              "r_ratio": round(ratio, 4),
                              "T_K": round(t_k, 1),
                              "net_ma": p.get("net_ma"),
@@ -1954,7 +2279,7 @@ class EmissionMixin:
             intercept = my - slope * mx
             r2 = (sxy * sxy) / (sxx * syy)
             for row, x, y in zip(rows, xs, ys):
-                row["residual"] = round(y - (intercept + slope * x), 5)
+                row["residual"] = round(y - (intercept + slope * x), _R_DIGITS)
             return r2, slope, intercept, rows
 
         scan: list[dict] = []
@@ -1966,7 +2291,7 @@ class EmissionMixin:
                 if got is None:
                     continue
                 r2, slope, _icept, _rows = got
-                scan.append({"r_lead_ohm": round(rl, 5), "r_squared": r2,
+                scan.append({"r_lead_ohm": round(rl, _R_DIGITS), "r_squared": r2,
                              "work_function_eV": -slope * self._BOLTZMANN_EV_PER_K})
             if not scan:
                 return {"ok": False, "trustworthy": False, "n_points": len(pts),
@@ -2004,7 +2329,7 @@ class EmissionMixin:
             # on its own -- the WIDTH of this band is what says whether the
             # data actually pins R_lead down.
             good = [s["r_lead_ohm"] for s in scan
-                    if s["r_squared"] >= 0.99 * max(x["r_squared"] for x in scan)]
+                    if s["r_squared"] >= _PLATEAU_R2_FRAC * max(x["r_squared"] for x in scan)]
             plateau = round(max(good) - min(good), 4)
             at_edge = (min(good) <= r_lead_min + r_lead_step
                        or max(good) >= r_lead_max - r_lead_step)
@@ -2014,31 +2339,31 @@ class EmissionMixin:
                     f"[{r_lead_min}, {r_lead_max}] ohm — the data does not "
                     f"bracket it, so {r_lead} ohm is where the scan stopped, "
                     f"not where the data points")
-            if plateau > 0.05:
+            if plateau > _PLATEAU_MAX_OHM:
                 warnings.append(
                     f"lead resistance is NOT determined by this data: every "
                     f"value across a {plateau:.3f} ohm band fits within 1% of "
                     f"the best. Widen the heating range (more points, lower "
                     f"start_ma) before quoting {r_lead} ohm")
-        if not 1.5 <= phi <= 6.0:
+        if not _PHI_MIN_EV <= phi <= _PHI_MAX_EV:
             warnings.append(
                 f"work function {phi:.2f} eV is outside the 1.5-6.0 eV range "
                 f"any real cathode occupies (tungsten 4.55, thoriated ~2.6, "
                 f"oxide ~1-2) — the straight line is fitting something that is "
                 f"not Richardson emission")
         temps = [row["T_K"] for row in rows]
-        if max(temps) > self._W_MELT_K * 0.95:
+        if max(temps) > self._W_MELT_K * _MELT_WARN_FRAC:
             warnings.append(
                 f"peak temperature {max(temps):.0f} K is within 5% of "
                 f"tungsten's {self._W_MELT_K:.0f} K melting point — that is an "
                 f"input error, not a measurement")
         span = max(temps) - min(temps)
-        if span < 200:
+        if span < _MIN_T_SPAN_K:
             warnings.append(
                 f"the points span only {span:.0f} K; an Arrhenius slope over "
                 f"so short a lever arm is dominated by noise. Extend the sweep "
                 f"downward (lower start_ma) rather than adding points at the top")
-        if r2 < 0.98:
+        if r2 < _MIN_R2:
             warnings.append(f"r^2 {r2:.4f} — the points are not on a line; "
                             f"the emission may be space-charge limited rather "
                             f"than temperature limited (check that emission "
@@ -2053,7 +2378,7 @@ class EmissionMixin:
         # the fitted R_lead, the useful output: they are what turns an R_lead
         # measured on the I-V side into a temperature and a work function.
         sens = {}
-        for delta in (0.05,):
+        for delta in _SENS_DELTAS_OHM:
             lo_fit, hi_fit = line(max(0.0, r_lead - delta)), line(r_lead + delta)
             if lo_fit and hi_fit:
                 d_phi = ((-hi_fit[1] * self._BOLTZMANN_EV_PER_K)
@@ -2074,14 +2399,14 @@ class EmissionMixin:
                 "dropped": weak,
                 "sensitivity_to_r_lead": sens,
                 "emission_field": field,
-                "r_lead_ohm": round(r_lead, 5),
+                "r_lead_ohm": round(r_lead, _R_DIGITS),
                 "r_lead_fitted": fitted,
                 "r_lead_plateau_ohm": plateau,
                 "r_lead_at_edge": at_edge,
                 "r_cold_ohm": r_cold_ohm,
                 "work_function_eV": round(phi, 4),
                 "richardson_a_eff_ma_per_k2": a_eff,
-                "r_squared": round(r2, 6),
+                "r_squared": round(r2, _R2_DIGITS),
                 "temperature_span_K": round(span, 1),
                 "n_points": len(rows),
                 "points": rows,

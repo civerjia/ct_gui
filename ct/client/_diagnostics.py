@@ -13,6 +13,238 @@ _base.__all__) or, for CTClient itself, is bound in by _client.py.
 from ._base import *  # noqa: F401,F403
 from ct import defaults as ct_defaults  # noqa: E402
 
+# ── unit conversions ─────────────────────────────────────────────────────────
+from ct.units import MA_PER_A as _MA_PER_A  # noqa: E402  (one definition)
+from ct.units import MV_PER_V as _MV_PER_V  # noqa: E402  (one definition)
+_OHM_PER_KOHM = 1000.0
+"""Ohms per kilohm. source: SI. unit: ohm/kohm"""
+_PCT = 100
+"""Percent per unit fraction. source: definition of percent. unit: %"""
+
+# ── wire-frame geometry (RP2350 replies decoded here) ────────────────────────
+from ct.power_state import CHANNELS_PER_CONTROLLER as _CHANNELS_PER_CONTROLLER  # noqa: E402  (one definition)
+from ct.power_state import BOARDS_PER_CHANNEL as _BOARDS_PER_CHANNEL  # noqa: E402  (one definition)
+_DEFAULT_CHANNELS = 6
+"""Channels read by default (CH1-CH6; CH7/CH8 are never used on this rig).
+source: design choice (rig wiring). unit: channels"""
+_BOOT_INFO_BYTES = 24
+"""Length of the GET_BOOT_INFO (0x64) reply. source: uart_protocol.md 15.5
+SYS_BOOT_INFO. unit: bytes"""
+_BOOT_INFO_UPTIME_OFF = 8
+"""Offset of u32 uptime_ms in the GET_BOOT_INFO reply. source: uart_protocol.md
+15.5. unit: byte offset"""
+_BOOT_INFO_GIT_OFF = 12
+"""Offset of the 12-byte NUL-padded git hash in the GET_BOOT_INFO reply.
+source: uart_protocol.md 15.5. unit: byte offset"""
+_BH_HEAD_BYTES = 9
+"""CH_GET_BOARD_HEALTH reply head: status, channel, flags, u32 dark_for_ms, u16
+dark_count. source: uart_protocol.md 0x3E. unit: bytes"""
+_BH_BOARD_BYTES = 15
+"""One board's record in CH_GET_BOARD_HEALTH. source: uart_protocol.md 0x3E.
+unit: bytes"""
+_BH_TIMES_DARK_OFF = 7
+"""Offset of u16 dark_count in the CH_GET_BOARD_HEALTH head. source:
+uart_protocol.md 0x3E. unit: byte offset"""
+_BH_BOARD_OFF = {"next_probe_ms": 7, "lost_count": 11, "recover_count": 13}
+"""Field offsets inside one board's 15-byte CH_GET_BOARD_HEALTH record (flags 0,
+fail_streak 1, probe_fails 2, lost_for_ms 3 are read at their literal offsets).
+source: uart_protocol.md 0x3E. unit: byte offset"""
+_I2C_STATS_BYTES = 54
+"""Minimum length of a CH_GET_I2C_STATS reply. source: the reply layout decoded
+in i2c_stats() (not in uart_protocol.md; RP2350 console `i2cstat`). unit: bytes"""
+_I2C_STATS_OFF = {"nacks": 7, "recoveries": 11, "bus_clears": 15, "sda_stuck": 19,
+                  "retry_fails": 23, "last_timeout_addr": 31, "last_timeout_ms_ago": 34,
+                  "nak_streak": 38, "max_nak_streak": 42, "last_ok_ms_ago": 46,
+                  "bad_ina_reads": 50}
+"""Field offsets in the CH_GET_I2C_STATS reply (timeouts u32 at 3, bus flag at 2).
+source: the layout decoded in i2c_stats(); not in uart_protocol.md. unit: byte offset"""
+_AGO_NEVER = 0xFFFFFFFF
+"""'ms ago' value meaning the event never happened. source: RP2350 firmware
+convention as decoded in i2c_stats(). unit: ms"""
+_PIN_REPORT_HEAD_BYTES = 4
+"""GET_PIN_REPORT page head: status, total, ?, count. source: layout decoded in
+pin_report() (not in uart_protocol.md). unit: bytes"""
+_PIN_REC_BYTES = 11
+"""One pin's record in GET_PIN_REPORT. source: layout decoded in pin_report().
+unit: bytes"""
+_PIN_REC_OFF = {"bits": 3, "verdict": 4, "reason": 5, "samples": 6, "detail_b": 7,
+                "detail_a": 8, "ones": 9, "edges": 10}
+"""Field offsets inside a GET_PIN_REPORT pin record (gpio 0, owner 2 are read at
+their literal offsets). source: layout decoded in pin_report(). unit: byte offset"""
+_PIN_REASON_INPUT = 10
+"""Pin-report reason code 'input: level and edges only' (see _PIN_REASONS).
+source: RP2350 firmware pin-report table. unit: code"""
+_PIN_REASONS_WITH_DETAIL = (6, 8)
+"""Reason codes whose record also carries a readback count (pulled low but pad
+HIGH; driven but pad reads the other level). source: _PIN_REASONS. unit: codes"""
+_PIN_PROBE_HEAD_BYTES = 12
+"""PIN_PROBE reply head: status, ?, ?, chain_transitions, u64 165-chain bits.
+source: layout decoded in pin_probe(). unit: bytes"""
+_PIN_PROBE_PINS = 7
+"""Pins probed (one entry each) in a PIN_PROBE reply. source: layout decoded in
+pin_probe(). unit: pins"""
+_PIN_PROBE_ENTRY_BYTES = 7
+"""One pin's entry in PIN_PROBE: gpio, flags, owner, u16 rise, u16 fall. source:
+layout decoded in pin_probe(). unit: bytes"""
+_PROBE_RISE_OFF = 3
+"""Offset of u16 rise time inside a PIN_PROBE entry. source: layout decoded in
+pin_probe(). unit: byte offset"""
+_PROBE_FALL_OFF = 5
+"""Offset of u16 fall time inside a PIN_PROBE entry. source: layout decoded in
+pin_probe(). unit: byte offset"""
+_PROBE_NO_EDGE_US = 20000
+"""Probe edge time at/above which the pin never moved (saturated timer).
+source: pin_probe() docstring (`>20000 us`). unit: us"""
+_LATCH_NO_EDGE_US = 2000
+"""Same, for the LATCH lines (fw d34d343+), which are timed on a shorter window.
+source: design choice (firmware time-out of the latch probe). unit: us"""
+_LATCH_HEAD_BYTES = 3
+"""LATCH block head in PIN_PROBE: tested mask, bad mask, sticky mask. source:
+layout decoded in pin_probe(). unit: bytes"""
+_LATCH_ENTRY_BYTES = 4
+"""One LATCH line in PIN_PROBE: u16 rise, u16 fall. source: layout decoded in
+pin_probe(). unit: bytes"""
+_CHAIN_BITS = 64
+"""Bits of the 74HC165 chain clocked out by PIN_PROBE (8 bytes). source: the
+u64 chain field of the PIN_PROBE reply. unit: bits"""
+_PULSE_REC_V1_BYTES = 16
+"""Oldest pulse-log record size (no heating voltage). source: uart_protocol.md
+SHV_GET_PULSE_LOG 0x7A (16 bytes before fw 530b925). unit: bytes"""
+_PULSE_REC_V2_BYTES = 20
+"""Pulse-log record size with the heating voltage but no dt. source:
+uart_protocol.md SHV_GET_PULSE_LOG 0x7A. unit: bytes"""
+_PULSE_REC_BYTES = 24
+"""Current pulse-log record size (voltage and dt). source: uart_protocol.md
+SHV_GET_PULSE_LOG 0x7A. unit: bytes"""
+_FW_STATUS_BUSY = 0x0F
+"""Firmware status Busy. source: uart_protocol.md status table (0x0F BUSY).
+unit: status code"""
+_FW_STATUS_UNSUPPORTED = 0x0E
+"""Firmware status Unsupported. source: uart_protocol.md status table (0x0E
+UNSUPPORTED). unit: status code"""
+
+# ── timeouts for backend round trips ─────────────────────────────────────────
+_BACKEND_TIMEOUT_S = 10.0
+"""Timeout of a backend call that does not wait on the I2C bus. source: design
+choice. unit: s"""
+_BACKEND_SLOW_TIMEOUT_S = 30.0
+"""Timeout of a backend call that reads every board / all-off. source: design
+choice. unit: s"""
+_BACKEND_SELFTEST_TIMEOUT_S = 60.0
+"""Timeout of /api/selftest, which walks every channel. source: design choice.
+unit: s"""
+_BACKEND_PAUSE_TIMEOUT_S = 5.0
+"""Timeout of the short poll-pause/resume calls around a switch test. source:
+design choice. unit: s"""
+_BACKEND_SNAPSHOT_TIMEOUT_S = 20.0
+"""Timeout of one board-snapshot read. source: design choice. unit: s"""
+_SAVE_TIMEOUT_S = 20.0
+"""Timeout of saving a record on the backend. source: design choice. unit: s"""
+_PIN_PROBE_TIMEOUT_S = 15.0
+"""Timeout of PIN_PROBE, which times every pin edge. source: design choice.
+unit: s"""
+_FOCUS_DISCHARGE_TIMEOUT_S = 60.0
+"""Default wait for the focus rail to discharge. source: design choice. unit: s"""
+
+# ── report text ──────────────────────────────────────────────────────────────
+_CLIP_CHARS = 100
+"""Characters of a failed call's description kept in a problem note. source:
+design choice. unit: characters"""
+_CLIP_LONG_CHARS = 120
+"""Same, for notes with less other text. source: design choice. unit: characters"""
+_CLIP_LONGEST_CHARS = 160
+"""Same, for per-filament notes. source: design choice. unit: characters"""
+_SKIPPED_LIST_MAX = 6
+"""Skipped filaments named in a note before it ends in '...'. source: design
+choice. unit: filaments"""
+
+# ── MOSFET test / sweep ──────────────────────────────────────────────────────
+_RAIL_POLL_S = 0.3
+"""Wait between emission-rail read-backs. source: design choice. unit: s"""
+_RAIL_TOL_FRAC = 0.10
+"""A rail counts as up when its read-back is within this fraction of the set
+value. source: design choice. unit: fraction"""
+_MOSFET_MAX_ON_MS = 40
+"""max_on_ms handed to the test pulse. source: design choice (> the test pulse
+width). unit: ms"""
+_MOSFET_TOTAL_FLOOR_MS = 10000
+"""Lower bound of total_ms for the test train. source: design choice. unit: ms"""
+_MOSFET_SHOT_SLACK_MS = 1000
+"""Time added per shot to total_ms. source: design choice. unit: ms"""
+_MOSFET_FIRE_TIMEOUT_BASE_S = 15.0
+"""Fixed part of the fire call's timeout (plus the train length). source: design
+choice. unit: s"""
+_MOSFET_TEST_EMISSION_V = 100.0
+"""mosfet_test default emission rail. source: design choice (0.97 mA expected,
+see the class comment). unit: V"""
+_MOSFET_TEST_LIMIT_MA = 30.0
+"""Emission current limit used by the MOSFET test and sweep: the working value,
+at 5 mA the rail never came up (see mosfet_test docstring). source: bench
+finding. unit: mA"""
+_MOSFET_TEST_WIDTH_US = 1000
+"""Default test-pulse width. source: design choice. unit: us"""
+_SWEEP_V_START = 50.0
+"""mosfet_sweep first rail voltage. source: design choice (docstring: -50..-80 V).
+unit: V"""
+_SWEEP_V_STEP = 10.0
+"""mosfet_sweep rail step. source: design choice. unit: V"""
+_SWEEP_R_OVERSHOOT = 5
+"""A fitted resistance more than this many times the nominal means 'dead'.
+source: design choice. unit: ratio"""
+_SWEEP_MIN_R2 = 0.9
+"""Minimum R^2 of the V/I fit for a pass. source: design choice. unit: ratio"""
+
+# ── heat-short / scan defaults ───────────────────────────────────────────────
+_HEAT_TEST_HEAT_MA = 1300.0
+"""heat_short_test heating current (the IDLE current). source: design choice
+(see the class comment, 2026-10-06). unit: mA"""
+_HEAT_TEST_HEAT_S = 8.0
+"""heat_short_test heating time per filament. source: design choice. unit: s"""
+_HEAT_TEST_EMISSION_V = 200.0
+"""heat_short_test emission rail. source: design choice. unit: V"""
+_HEAT_TEST_LIMIT_MA = 55.0
+"""heat_short_test emission current limit. source: design choice. unit: mA"""
+_HEAT_TEST_FOCUS_V = 350.0
+"""heat_short_test focus rail. source: design choice. unit: V"""
+_HEAT_TEST_RECOVER_S = 30.0
+"""heat_short_test cool-down/recovery wait. source: design choice. unit: s"""
+_HEAT_TEST_SAMPLE_S = 0.25
+"""heat_short_test focus sampling interval. source: design choice. unit: s"""
+_ADS_MEAN_GAP_S = 0.15
+"""Gap between the ADS reads averaged by _ads_mean(). source: design choice.
+unit: s"""
+_SHORT_SCAN_EMISSION_V = 30.0
+"""emission_short_scan default rail (~1 mA per closed path at -30 V). source:
+design choice. unit: V"""
+_SHORT_SCAN_LIMIT_MA = 30.0
+"""emission_short_scan default current limit. source: design choice. unit: mA"""
+_SHORT_SCAN_THRESHOLD_MA = 5.0
+"""emission_short_scan: increase over baseline that counts as a short. source:
+design choice (docstring). unit: mA"""
+_LEAK_SCAN_EMISSION_V = 30.0
+"""focus_leak_scan default emission rail. source: design choice. unit: V"""
+_LEAK_SCAN_LIMIT_MA = 20.0
+"""focus_leak_scan default current limit. source: design choice. unit: mA"""
+_LEAK_SCAN_FRAC = 0.8
+"""focus_leak_scan: focus must follow emission by at least this fraction to call
+a leak. source: design choice. unit: fraction"""
+_LEAK_MIN_SPAN_V = 5.0
+"""focus_leak_scan: smallest emission-vs-focus-baseline span that can be judged.
+source: design choice. unit: V"""
+_LEAK_DRIFT_FRAC = 0.25
+"""focus_leak_scan: baseline drift above this fraction of the span invalidates the
+run. source: design choice. unit: fraction"""
+_SELFTEST_VCAP_MV = 9500
+"""firmware_selftest default expected output-voltage cap. source: design choice
+(the cap the CT backend applies; the firmware default CT_VCAP_MV is 11000,
+uart_protocol.md). unit: mV"""
+
+
+def _le(raw, offset: int, size: int) -> int:
+    """Little-endian unsigned integer of `size` bytes at `offset` of a reply."""
+    return int.from_bytes(bytes(raw[offset:offset + size]), "little")
+
+
 
 
 class DiagnosticsMixin:
@@ -41,20 +273,26 @@ class DiagnosticsMixin:
     # matches this path to within 3% at 50, 100, 150 and 200 V (measured
     # 0.488 / 1.004 / 1.533 / 1.979 mA against 0.472 / 0.972 / 1.472 / 1.972).
 
-    #: Sub-board diode drops, volts. Two in series with _MOSFET_R_OHM.
     _MOSFET_VF_V = (0.82, 2.0)
+    """Sub-board diode drops, two in series with _MOSFET_R_OHM. source: bench
+    measurement (the block comment above), not a datasheet number. unit: V"""
     _MOSFET_R_OHM = 100_000.0
-    #: A reading this far from expected is still a pass. Wide on purpose: a
-    #: diode's Vf moves with temperature and with the current through it, and
-    #: at ~1 mA neither drop is the datasheet number. The test is asking "does
-    #: it conduct at all", not "is the resistor 1% tolerance".
+    """Resistor across the grid switch on a sub-board. source: sub-board
+    schematic (100 kOhm, see the block comment above). unit: ohm"""
     _MOSFET_TOL_FRAC = 0.35
-    #: Below this fraction of expected, the switch is not conducting.
+    """A reading this far from expected is still a pass. Wide on purpose: a
+    diode's Vf moves with temperature and with the current through it, and at
+    ~1 mA neither drop is the datasheet number. The test is asking "does it
+    conduct at all", not "is the resistor 1% tolerance". source: design
+    choice. unit: fraction of expected"""
     _MOSFET_DEAD_FRAC = 0.30
-    #: At or above this multiple of the expected diode-path current, the path is
-    #: a SHORT. 2026-10-13: 81/90 drew 57-60 mA cold (58x) and came back
-    #: "inconclusive" (mosfet_test) and "dead / not conducting" (mosfet_sweep).
+    """Below this fraction of expected, the switch is not conducting. source:
+    design choice. unit: fraction of expected"""
     _MOSFET_SHORT_FRAC = 5.0
+    """At or above this multiple of the expected diode-path current, the path is
+    a SHORT. source: 2026-10-13 bench: 81/90 drew 57-60 mA cold (58x) and came
+    back "inconclusive" (mosfet_test) and "dead / not conducting"
+    (mosfet_sweep). unit: multiple of expected"""
 
     @classmethod
     def mosfet_expected_ma(cls, emission_v: float,
@@ -62,7 +300,7 @@ class DiagnosticsMixin:
                            vf_v=None) -> float:
         """The current the diode path should pass at this rail voltage."""
         vf = sum(vf_v if vf_v is not None else cls._MOSFET_VF_V)
-        return (abs(float(emission_v)) - vf) / float(r_ohm or cls._MOSFET_R_OHM) * 1000.0
+        return (abs(float(emission_v)) - vf) / float(r_ohm or cls._MOSFET_R_OHM) * _MA_PER_A
 
     def _hv_off_problem(self) -> str | None:
         """Turn the emission rail off. None if that worked, else what to report.
@@ -99,7 +337,7 @@ class DiagnosticsMixin:
             c = ctrl_of.get(self._fid_of(f))
             (keep if c in conn else skipped).append(f)
         notes = ([f"{len(skipped)} filament(s) not tested: their controller is not "
-                  f"connected ({skipped[:6]}{'...' if len(skipped) > 6 else ''})"]
+                  f"connected ({skipped[:_SKIPPED_LIST_MAX]}{'...' if len(skipped) > _SKIPPED_LIST_MAX else ''})"]
                  if skipped else [])
         return keep, notes
 
@@ -110,9 +348,9 @@ class DiagnosticsMixin:
         deadline = time.time() + timeout_s
         v = None
         while True:
-            time.sleep(0.3)
+            time.sleep(_RAIL_POLL_S)
             v = self.read_emission_v()
-            if v is not None and abs(abs(v) - abs(volts)) <= 0.10 * abs(volts):
+            if v is not None and abs(abs(v) - abs(volts)) <= _RAIL_TOL_FRAC * abs(volts):
                 return v, None
             if time.time() >= deadline:
                 return v, (f"the emission rail did not reach -{abs(volts):g} V "
@@ -125,10 +363,10 @@ class DiagnosticsMixin:
         shot], "on_mismatch": bool, "error": str | None}."""
         fr = self.fire_single_pulse(
             f, num_pulses=pulses, width_us=width_us,
-            pulse_interval_ms=inter_pulse_ms, max_on_ms=40,
-            total_ms=max(10000, pulses * (inter_pulse_ms + 1000)),
+            pulse_interval_ms=inter_pulse_ms, max_on_ms=_MOSFET_MAX_ON_MS,
+            total_ms=max(_MOSFET_TOTAL_FLOOR_MS, pulses * (inter_pulse_ms + _MOSFET_SHOT_SLACK_MS)),
             controller=controller, trigger="sim",
-            timeout_s=15.0 + pulses * inter_pulse_ms / 1000.0,
+            timeout_s=_MOSFET_FIRE_TIMEOUT_BASE_S + pulses * inter_pulse_ms / MS_PER_S,
             verify=True, reuse=False, measure=True)
         nets = [e["plateau_net_ma"] for e in (fr.get("measured") or [])
                 if e.get("plateau_net_ma") is not None and not e.get("empty_envelope")]
@@ -136,9 +374,9 @@ class DiagnosticsMixin:
                 "error": fr.get("error")}
 
     def mosfet_test(self, filaments=None,
-                    emission_v: float = 100.0,
-                    limit_ma: float = 30.0,
-                    width_us: int = 1000,
+                    emission_v: float = _MOSFET_TEST_EMISSION_V,
+                    limit_ma: float = _MOSFET_TEST_LIMIT_MA,
+                    width_us: int = _MOSFET_TEST_WIDTH_US,
                     pulses: int = 3,
                     inter_pulse_ms: int | None = None,   # old name of pulse_interval_ms
                     r_ohm: float | None = None,
@@ -246,7 +484,7 @@ class DiagnosticsMixin:
                     sl = self.sleep_all(wanted)
                     if not sl.get("ok"):
                         problems.append(f"could not put every filament to SLEEP "
-                                        f"({self.describe(sl)[:100]}) -- a filament "
+                                        f"({self.describe(sl)[:_CLIP_CHARS]}) -- a filament "
                                         f"still at STOP reads as a dead MOSFET")
                     for f in wanted:
                         m = self._mosfet_fire(f, pulses=pulses, width_us=width_us,
@@ -324,16 +562,20 @@ class DiagnosticsMixin:
     #: comparison with emission: focus is sometimes run below emission on
     #: purpose, and that is not a fault.
     _HEAT_SHORT_DROP_V = 20.0
+    """Absolute focus drop below its own cold baseline that counts as a short.
+    source: design choice (see the comment above). unit: V"""
     _HEAT_SHORT_DROP_FRAC = 0.10
+    """Relative focus drop (of |baseline|) that counts as a short. source: design
+    choice. unit: fraction"""
 
     def heat_short_test(self, filaments=None,
-                        heat_ma: float = 1300.0,
-                        heat_s: float = 8.0,
-                        emission_v: float = 200.0,
-                        limit_ma: float = 55.0,
-                        focus_v: float = 350.0,
-                        recover_s: float = 30.0,
-                        sample_s: float = 0.25,
+                        heat_ma: float = _HEAT_TEST_HEAT_MA,
+                        heat_s: float = _HEAT_TEST_HEAT_S,
+                        emission_v: float = _HEAT_TEST_EMISSION_V,
+                        limit_ma: float = _HEAT_TEST_LIMIT_MA,
+                        focus_v: float = _HEAT_TEST_FOCUS_V,
+                        recover_s: float = _HEAT_TEST_RECOVER_S,
+                        sample_s: float = _HEAT_TEST_SAMPLE_S,
                         stop_on_short: bool = False,
                         progress=None,
                         abort=None) -> dict:
@@ -430,7 +672,7 @@ class DiagnosticsMixin:
                     sb = self.standby_all(wanted)
                     if not sb.get("ok"):
                         problems.append(f"not every filament reached STANDBY "
-                                        f"({self.describe(sb)[:120]})")
+                                        f"({self.describe(sb)[:_CLIP_LONG_CHARS]})")
                     # Rails up, and READ BACK before anything is heated.
                     self.set_emission_i(limit_ma)
                     self.enable_emission(True)
@@ -447,7 +689,7 @@ class DiagnosticsMixin:
                         problems.append("ADS1115 read failed -- no cold baseline, nothing judged")
                         return {"ok": False, "params": params, "results": {},
                                 "counts": {}, "problems": problems}
-                    if abs(abs(baseline["focus_v"]) - abs(focus_v)) > 0.10 * abs(focus_v):
+                    if abs(abs(baseline["focus_v"]) - abs(focus_v)) > _RAIL_TOL_FRAC * abs(focus_v):
                         problems.append(f"focus did not reach -{abs(focus_v):g} V cold "
                                         f"(read {baseline['focus_v']:.1f} V) -- nothing judged")
                         return {"ok": False, "params": params, "baseline": baseline,
@@ -464,7 +706,7 @@ class DiagnosticsMixin:
                                "recovered_s": None, "note": None}
                         r = self.idle_one(f, current_ma=heat_ma)
                         if not r.get("ok"):
-                            row["note"] = f"could not heat it: {self.describe(r)[:160]}"
+                            row["note"] = f"could not heat it: {self.describe(r)[:_CLIP_LONGEST_CHARS]}"
                             results[int(f)] = row
                             if callable(progress):
                                 progress(int(f), row)
@@ -538,7 +780,7 @@ class DiagnosticsMixin:
     # baseline, because the ADS emission current has an offset (13.6 mA read
     # at -200 V with every switch open).
 
-    def _ads_mean(self, n: int = 2, gap_s: float = 0.15):
+    def _ads_mean(self, n: int = 2, gap_s: float = _ADS_MEAN_GAP_S):
         """Mean |focus V|, |emission V|, emission mA over n ADS reads, or None."""
         fs, es, cs = [], [], []
         for i in range(n):
@@ -564,7 +806,7 @@ class DiagnosticsMixin:
         self.stop_all(wanted)
         sl = self.sleep_all(wanted)
         if not sl.get("ok"):
-            problems.append(f"not every filament reached SLEEP ({self.describe(sl)[:120]})")
+            problems.append(f"not every filament reached SLEEP ({self.describe(sl)[:_CLIP_LONG_CHARS]})")
         if focus_off:
             self.enable_focus(False)
             # Focus does not drop the moment it is switched off: it bleeds down
@@ -583,10 +825,14 @@ class DiagnosticsMixin:
             return [], problems + [bad], v_read
         return wanted, problems, v_read
 
-    _FOCUS_OFF_V = 5.0           # |focus| below this counts as discharged ...
-    _FOCUS_STABLE_V = 1.0        # ... once two reads 1 s apart agree to within this
+    _FOCUS_OFF_V = 5.0
+    """|focus| below this counts as discharged ... source: design choice.
+    unit: V"""
+    _FOCUS_STABLE_V = 1.0
+    """... once two reads 1 s apart agree to within this. source: design choice.
+    unit: V"""
 
-    def _wait_focus_discharged(self, timeout_s: float = 60.0):
+    def _wait_focus_discharged(self, timeout_s: float = _FOCUS_DISCHARGE_TIMEOUT_S):
         """(True, V) once |focus| is below _FOCUS_OFF_V and steady; (False, last V)
         after timeout_s."""
         deadline = time.monotonic() + timeout_s
@@ -606,7 +852,7 @@ class DiagnosticsMixin:
     def _scan_teardown(self, problems: list, reason: str) -> None:
         """Every grid switch OPEN (confirmed by read-back), then the rail OFF."""
         try:
-            r = self._post("/api/hv-all-off", {"reason": reason}, timeout=30.0)
+            r = self._post("/api/hv-all-off", {"reason": reason}, timeout=_BACKEND_SLOW_TIMEOUT_S)
             if not r.get("ok"):
                 problems.append(f"grid switches not confirmed open after the scan: "
                                 f"{r.get('error') or r}")
@@ -616,9 +862,9 @@ class DiagnosticsMixin:
         if off:
             problems.append(off)
 
-    def emission_short_scan(self, filaments=None, emission_v: float = 30.0,
-                            limit_ma: float = 30.0, settle_s: float = 0.5,
-                            threshold_ma: float = 5.0, progress=None) -> dict:
+    def emission_short_scan(self, filaments=None, emission_v: float = _SHORT_SCAN_EMISSION_V,
+                            limit_ma: float = _SHORT_SCAN_LIMIT_MA, settle_s: float = 0.5,
+                            threshold_ma: float = _SHORT_SCAN_THRESHOLD_MA, progress=None) -> dict:
         """GUI test 2: find filaments whose grid MOSFET path draws real current
         cold -- a short.
 
@@ -712,9 +958,9 @@ class DiagnosticsMixin:
         out["ok"] = bool(out["results"]) and not problems
         return out
 
-    def focus_leak_scan(self, filaments=None, emission_v: float = 30.0,
-                        limit_ma: float = 20.0, settle_s: float = 0.5,
-                        leak_frac: float = 0.8, progress=None) -> dict:
+    def focus_leak_scan(self, filaments=None, emission_v: float = _LEAK_SCAN_EMISSION_V,
+                        limit_ma: float = _LEAK_SCAN_LIMIT_MA, settle_s: float = 0.5,
+                        leak_frac: float = _LEAK_SCAN_FRAC, progress=None) -> dict:
         """GUI test 3: find filaments whose focus side is connected to their
         emission side -- a closed grid switch pulls FOCUS to the emission
         voltage.
@@ -759,7 +1005,7 @@ class DiagnosticsMixin:
                 r = self._ads_mean(2) if on.get("ok") else None
                 self.hv_grid_set(f, False)
                 span = (r["emission_v"] - base0["focus_v"]) if r else 0.0
-                if not on.get("ok") or not r or span < 5.0:
+                if not on.get("ok") or not r or span < _LEAK_MIN_SPAN_V:
                     why = (f"switch command failed ({on.get('error')})" if not on.get("ok") else
                            "ADS1115 read failed" if not r else
                            f"emission {r['emission_v']:.1f} V too close to the focus baseline to judge")
@@ -776,7 +1022,7 @@ class DiagnosticsMixin:
             out["baseline"]["after"] = base1
             rail = abs(out["rail_v"]) if out["rail_v"] is not None else abs(emission_v)
             drift = (base1["focus_v"] - base0["focus_v"]) if base1 else None
-            out["drift_bad"] = drift is None or abs(drift) > 0.25 * max(5.0, rail - base0["focus_v"])
+            out["drift_bad"] = drift is None or abs(drift) > _LEAK_DRIFT_FRAC * max(_LEAK_MIN_SPAN_V, rail - base0["focus_v"])
             if out["drift_bad"]:
                 after_txt = "?" if base1 is None else f"{base1['focus_v']:.1f}"
                 problems.append(f"focus baseline did not return ({base0['focus_v']:.1f} V before, "
@@ -791,7 +1037,7 @@ class DiagnosticsMixin:
         for f, row in sorted(out["results"].items()):
             if row["verdict"] == "leak":
                 problems.append(f"filament {f}{self._mosfet_site(f)}: LEAK -- focus {row['focus_v']} V "
-                                f"with emission {row['emission_v']} V ({round(row['ratio'] * 100)}% of "
+                                f"with emission {row['emission_v']} V ({round(row['ratio'] * _PCT)}% of "
                                 f"the way)")
             elif row["verdict"] == "unmeasured":
                 problems.append(f"filament {f}: unmeasured -- {row['reason']}")
@@ -799,11 +1045,11 @@ class DiagnosticsMixin:
         return out
 
     def mosfet_sweep(self, filaments=None,
-                     v_start: float = 50.0,
-                     v_step: float = 10.0,
+                     v_start: float = _SWEEP_V_START,
+                     v_step: float = _SWEEP_V_STEP,
                      n: int = 4,
-                     limit_ma: float = 30.0,
-                     width_us: int = 1000,
+                     limit_ma: float = _MOSFET_TEST_LIMIT_MA,
+                     width_us: int = _MOSFET_TEST_WIDTH_US,
                      pulses: int = 3,
                      inter_pulse_ms: int | None = None,   # old name of pulse_interval_ms
                      r_ohm: float | None = None,
@@ -856,7 +1102,7 @@ class DiagnosticsMixin:
             return {"ok": False, "error": _err}
         n = max(3, int(n))
         volts = [abs(float(v_start)) + i * abs(float(v_step)) for i in range(n)]
-        r_nom = float(r_ohm or self._MOSFET_R_OHM) / 1000.0          # kOhm
+        r_nom = float(r_ohm or self._MOSFET_R_OHM) / _OHM_PER_KOHM          # kOhm
         tol = self._MOSFET_TOL_FRAC if tolerance_frac is None else float(tolerance_frac)
         wanted, problems = self._mosfet_targets(filaments)
         if not wanted:
@@ -876,7 +1122,7 @@ class DiagnosticsMixin:
                     sl = self.sleep_all(wanted)
                     if not sl.get("ok"):
                         problems.append(f"could not put every filament to SLEEP "
-                                        f"({self.describe(sl)[:100]})")
+                                        f"({self.describe(sl)[:_CLIP_CHARS]})")
                     for i, v in enumerate(volts):
                         if i == 0:
                             self.set_emission_v(v)
@@ -934,9 +1180,9 @@ class DiagnosticsMixin:
                     row["note"] = (f"{i_top:.1f} mA at {xs[-1]:g} V against {i_exp:.2f} mA "
                                    f"expected ({i_top / i_exp:.0f}x) -- a low-impedance path "
                                    f"after the MOSFET (short)")
-                elif a <= 0 or 1.0 / a > 5 * r_nom or i_top < self._MOSFET_DEAD_FRAC * i_exp:
+                elif a <= 0 or 1.0 / a > _SWEEP_R_OVERSHOOT * r_nom or i_top < self._MOSFET_DEAD_FRAC * i_exp:
                     row["verdict"], row["note"] = "dead", "not conducting"
-                elif abs(1.0 / a - r_nom) <= tol * r_nom and r2 >= 0.9:
+                elif abs(1.0 / a - r_nom) <= tol * r_nom and r2 >= _SWEEP_MIN_R2:
                     row["verdict"], row["note"] = "pass", None
                 else:
                     row["verdict"] = "odd"
@@ -973,7 +1219,7 @@ class DiagnosticsMixin:
         shows. They also disagree by design -- a board can answer I2C here and
         still be unusable as a filament.
         """
-        return self._post("/api/present", {}, timeout=30.0)
+        return self._post("/api/present", {}, timeout=_BACKEND_SLOW_TIMEOUT_S)
 
     def diagnosis(self) -> dict:
         """Deep per-board, per-chip I2C classification (CH_GET_DIAGNOSIS).
@@ -1030,7 +1276,7 @@ class DiagnosticsMixin:
         "fw_channel_mask" (the firmware's own, kept only for diagnostics -- it
         is inert), or "error".
         """
-        return self._post("/api/diagnosis", {}, timeout=30.0)
+        return self._post("/api/diagnosis", {}, timeout=_BACKEND_SLOW_TIMEOUT_S)
 
     def read_tca9554(self) -> dict:
         """Full TCA9554 expander register dump per channel (CH_READ_TCA9554).
@@ -1058,7 +1304,7 @@ class DiagnosticsMixin:
         Read-only. Returns {"ok", "controllers": {...}} with "tca9554_error" on
         a controller that failed.
         """
-        return self._post("/api/tca9554-read", {}, timeout=30.0)
+        return self._post("/api/tca9554-read", {}, timeout=_BACKEND_SLOW_TIMEOUT_S)
 
     def self_test(self) -> dict:
         """TCA9554 toggle self-test (CH_TCA9554_SELF_TEST) + a chip-health scan.
@@ -1075,7 +1321,7 @@ class DiagnosticsMixin:
 
         Returns {"ok", "controllers": {...}}.
         """
-        return self._post("/api/selftest", {}, timeout=60.0)
+        return self._post("/api/selftest", {}, timeout=_BACKEND_SELFTEST_TIMEOUT_S)
 
     # ── RP2350 on-chip diagnostics (formerly USB-console only) ──────────────
     # The same measurements as the RP2350 console commands `health`, `i2cstat`,
@@ -1094,7 +1340,9 @@ class DiagnosticsMixin:
                   35: "READY_IN", 36: "SYNC_IN", 37: "LATCH0", 38: "LATCH1", 39: "LATCH2",
                   40: "LATCH3", 41: "LATCH4", 42: "LATCH5", 43: "LATCH6", 44: "LATCH7",
                   45: "DLY_TRIG"}
+    """GPIO number to pin name, as the RP2350 firmware pin table has it. source: RP2350 firmware pin table (console `pinreport`). unit: GPIO number -> name"""
     _PIN_VERDICTS = {0: "OK", 1: "FAIL", 2: "WARN", 3: "info"}
+    """Pin-report verdict code to text. source: RP2350 firmware pin-report table. unit: code -> text"""
     _PIN_REASONS = {0: "", 1: "pad isolated", 2: "input buffer off",
                     3: "no owner (funcsel NULL)", 4: "I2C pin not on PIO",
                     5: "UART pin not on UART", 6: "pulled low but pad stays HIGH",
@@ -1102,9 +1350,10 @@ class DiagnosticsMixin:
                     8: "driven but pad reads the other level -- held from outside",
                     9: "interrupt line asserted (low) the whole window",
                     10: "input: level and edges only"}
+    """Pin-report reason code to text. source: RP2350 firmware pin-report table. unit: code -> text"""
 
     def _diag_cmd(self, controller: int, command: str, body: dict | None = None,
-                  timeout: float = 10.0):
+                  timeout: float = _BACKEND_TIMEOUT_S):
         """(raw payload, None) or (None, error) for one /api/cmd round trip.
         A firmware status other than Ok is an error, never an empty answer."""
         r = self._post("/api/cmd", {"controller": int(controller), "command": command,
@@ -1115,21 +1364,24 @@ class DiagnosticsMixin:
         if raw[0] != 0:
             # 0x0E Unsupported is what the firmware answers an unknown command
             # with (it was mapped from 0x02, which is BadCrc).
-            names = {0x0F: "Busy -- a schedule owns the hardware; try after the run",
-                     0x0E: "not supported by this firmware -- flash a newer RP2350 build",
+            names = {_FW_STATUS_BUSY: "Busy -- a schedule owns the hardware; try after the run",
+                     _FW_STATUS_UNSUPPORTED: "not supported by this firmware -- flash a newer RP2350 build",
                      0x04: "unknown command type for this firmware -- flash a newer RP2350 build"}
             return None, f"{command}: firmware status 0x{raw[0]:02X} " + names.get(raw[0], "")
         return raw, None
 
     # ── firmware identity + self-test, over the bridge (no USB) ───────────
-    #: Boot-guard stage that means "this boot ran 30 s: stable".
     _BOOT_STAGE_STABLE = 0x64
-    #: A boot younger than this is "still booting", not "unstable" (the guard
-    #: marks stable at 30 s; a little slack for the read itself).
+    """Boot-guard stage that means "this boot ran 30 s: stable". source:
+    uart_protocol.md 15.5 SYS_BOOT_INFO (0x64 stable). unit: stage code"""
     _BOOT_STABLE_GRACE_S = 35.0
+    """A boot younger than this is "still booting", not "unstable" (the guard
+    marks stable at 30 s; a little slack for the read itself). source: design
+    choice (30 s guard of docs/boot_robustness.md plus 5 s). unit: s"""
     _BOOT_STAGES = {1: "preinit", 2: "setup", 3: "serial up", 4: "constructing app",
                     5: "app constructed", 6: "app begun", 10: "I2C init", 11: "I2C done",
                     12: "HV init done", 0x64: "stable (30 s)", 0xBB: "entered BOOTSEL on purpose"}
+    """Boot-guard stage code to name. source: uart_protocol.md 15.5 SYS_BOOT_INFO (stage field). unit: code -> text"""
 
     def _firmware_info_one(self, c: int) -> dict:
         raw, err = self._diag_cmd(c, "GET_BOOT_INFO")
@@ -1143,17 +1395,17 @@ class DiagnosticsMixin:
                         "error": "this RP2350 firmware predates GET_BOOT_INFO "
                                  "(0x64, fw 98086b2): no boot record over the bridge"}
             return {"ok": False, "controller": c, "error": err}
-        if len(raw) < 24:
+        if len(raw) < _BOOT_INFO_BYTES:
             return {"ok": False, "controller": c, "error": f"short GET_BOOT_INFO reply {raw}"}
-        le32 = lambda o: raw[o] | (raw[o + 1] << 8) | (raw[o + 2] << 16) | (raw[o + 3] << 24)  # noqa: E731
-        git = bytes(raw[12:24]).split(b"\0", 1)[0].decode("ascii", "replace")
+        le32 = lambda o: _le(raw, o, 4)  # noqa: E731
+        git = bytes(raw[_BOOT_INFO_GIT_OFF:_BOOT_INFO_BYTES]).split(b"\0", 1)[0].decode("ascii", "replace")
         pc = le32(4)
         return {"ok": True, "controller": c,
                 "git": git, "dirty": git.endswith("+"),
                 "failed_boots": raw[1],
                 "prev_stage": raw[2], "prev_stage_name": self._BOOT_STAGES.get(raw[2], "?"),
                 "stage": raw[3], "stage_name": self._BOOT_STAGES.get(raw[3], "?"),
-                "fault_pc": pc or None, "uptime_s": round(le32(8) / 1000.0, 1)}
+                "fault_pc": pc or None, "uptime_s": round(le32(_BOOT_INFO_UPTIME_OFF) / MS_PER_S, 1)}
 
     def firmware_info(self, controller: int | None = None) -> dict:
         """Which firmware each RP2350 runs and how it booted -- over the
@@ -1172,7 +1424,7 @@ class DiagnosticsMixin:
         return self._per_controller(controller, self._firmware_info_one)
 
     def firmware_selftest(self, controller: int | None = None,
-                          expect_vcap_mv: int = 9500,
+                          expect_vcap_mv: int = _SELFTEST_VCAP_MV,
                           expect_slew: dict | None = None) -> dict:
         """Check every connected RP2350 over the bridge -- no USB, read-only,
         safe at any time (nothing is energised, nothing is fired):
@@ -1240,17 +1492,17 @@ class DiagnosticsMixin:
             size = pl.get("record_bytes")
             if size is None and recs:      # backend older than record_bytes
                 r0 = recs[0]
-                size = (16 if r0.get("heat_bus_unavailable") == "firmware_no_voltage"
-                        else 20 if r0.get("heat_dt_unavailable") == "firmware_no_timing"
-                        or "heat_meas_dt_ms" not in r0 else 24)
+                size = (_PULSE_REC_V1_BYTES if r0.get("heat_bus_unavailable") == "firmware_no_voltage"
+                        else _PULSE_REC_V2_BYTES if r0.get("heat_dt_unavailable") == "firmware_no_timing"
+                        or "heat_meas_dt_ms" not in r0 else _PULSE_REC_BYTES)
             if not pl.get("ok"):
                 add(c, "pulse_log", False, pl.get("error") or "pulse log unreadable")
             elif not recs:
                 add(c, "pulse_log", None, "log empty since the last reset -- record size not judged")
             else:
-                add(c, "pulse_log", size >= 24, f"{size}-byte records"
-                    + ("" if size >= 24 else " -- this firmware does not record the heating "
-                       + ("voltage" if size < 20 else "reading's time (dt) relative to the trigger")))
+                add(c, "pulse_log", size >= _PULSE_REC_BYTES, f"{size}-byte records"
+                    + ("" if size >= _PULSE_REC_BYTES else " -- this firmware does not record the heating "
+                       + ("voltage" if size < _PULSE_REC_V2_BYTES else "reading's time (dt) relative to the trigger")))
         gits = {c: fi.get("git") for c, fi in infos.items() if fi.get("ok")}
         if len(gits) > 1:
             add(None, "firmware", len(set(gits.values())) == 1, f"builds {gits}")
@@ -1268,7 +1520,7 @@ class DiagnosticsMixin:
         per = {str(c): fn(c) for c in ctrls}
         return {"ok": all(v.get("ok") for v in per.values()), "controllers": per}
 
-    def board_health(self, controller: int | None = None, channels=range(6)) -> dict:
+    def board_health(self, controller: int | None = None, channels=range(_DEFAULT_CHANNELS)) -> dict:
         """Which boards the RP2350 has LOST and which channels are DARK -- the
         firmware's dynamic failure tracking (RP2350 00397fe). Read-only, no
         I2C: safe at any time, including during a schedule run.
@@ -1298,21 +1550,21 @@ class DiagnosticsMixin:
                          "attention": {}, "boards": {}, "_detail": ["boards"]}
             for ch in channels:
                 raw, err = self._diag_cmd(c, "CH_GET_BOARD_HEALTH", {"channel": int(ch)})
-                if err or len(raw) < 9 + 8 * 15:
+                if err or len(raw) < _BH_HEAD_BYTES + _BOARDS_PER_CHANNEL * _BH_BOARD_BYTES:
                     return {"ok": False, "error": err or f"short CH_GET_BOARD_HEALTH reply ({len(raw)} bytes)"}
-                u16 = lambda i: raw[i] | (raw[i + 1] << 8)
-                u32 = lambda i: raw[i] | (raw[i + 1] << 8) | (raw[i + 2] << 16) | (raw[i + 3] << 24)
+                u16 = lambda i: _le(raw, i, 2)
+                u32 = lambda i: _le(raw, i, 4)
                 dark = bool(raw[2] & 1)
                 boards = {}
-                for m in range(8):
-                    o = 9 + m * 15
+                for m in range(_BOARDS_PER_CHANNEL):
+                    o = _BH_HEAD_BYTES + m * _BH_BOARD_BYTES
                     lost, rec = bool(raw[o] & 1), bool(raw[o] & 2)
                     label = f"CH{ch + 1}.{m + 1}"
                     boards[label] = {"state": "LOST" if lost else ("recovering" if rec else "ok"),
                                      "fail_streak": raw[o + 1], "probe_fails": raw[o + 2],
                                      "lost_for_ms": u32(o + 3) if lost else None,
-                                     "next_probe_ms": u32(o + 7) if lost else None,
-                                     "lost_count": u16(o + 11), "recover_count": u16(o + 13)}
+                                     "next_probe_ms": u32(o + _BH_BOARD_OFF["next_probe_ms"]) if lost else None,
+                                     "lost_count": u16(o + _BH_BOARD_OFF["lost_count"]), "recover_count": u16(o + _BH_BOARD_OFF["recover_count"])}
                     if lost:
                         out["lost"].append(label)
                 # One FLAT record per channel, so it prints as one line; the
@@ -1323,7 +1575,7 @@ class DiagnosticsMixin:
                     "state": "DARK" if dark else "ok",
                     "boards_ok": sum(1 for b in boards.values() if b["state"] == "ok"),
                     "lost": ", ".join(lost_l) or "-", "recovering": ", ".join(rec_l) or "-",
-                    "dark_for_ms": u32(3) if dark else None, "times_dark": u16(7)}
+                    "dark_for_ms": u32(3) if dark else None, "times_dark": u16(_BH_TIMES_DARK_OFF)}
                 out["boards"].update(boards)
                 # Boards with anything to say (lost, recovering, or a history).
                 out["attention"].update({lb: b for lb, b in boards.items()
@@ -1333,7 +1585,7 @@ class DiagnosticsMixin:
             return out
         return self._per_controller(controller, one)
 
-    def i2c_stats(self, controller: int | None = None, channels=range(6),
+    def i2c_stats(self, controller: int | None = None, channels=range(_DEFAULT_CHANNELS),
                   clear: bool = False) -> dict:
         """The RP2350's I2C bus counters per channel (console `i2cstat`).
         Read-only, no I2C: safe at any time, including during a run.
@@ -1356,17 +1608,17 @@ class DiagnosticsMixin:
             rows = {}
             for ch in channels:
                 raw, err = self._diag_cmd(c, "CH_GET_I2C_STATS", {"channel": int(ch), "clear": bool(clear)})
-                if err or len(raw) < 54:
+                if err or len(raw) < _I2C_STATS_BYTES:
                     return {"ok": False, "error": err or f"short CH_GET_I2C_STATS reply ({len(raw)} bytes)"}
-                u32 = lambda i: raw[i] | (raw[i + 1] << 8) | (raw[i + 2] << 16) | (raw[i + 3] << 24)
-                ago = lambda v: None if v == 0xFFFFFFFF else v
+                u32 = lambda i: _le(raw, i, 4)
+                ago = lambda v: None if v == _AGO_NEVER else v
                 rows[f"CH{ch + 1}"] = {
-                    "timeouts": u32(3), "nacks": u32(7), "recoveries": u32(11),
-                    "bus_clears": u32(15), "sda_stuck": u32(19), "retry_fails": u32(23),
-                    "nak_streak": u32(38), "max_nak_streak": u32(42),
-                    "last_ok_ms_ago": ago(u32(46)), "bad_ina_reads": u32(50),
-                    "last_timeout_ms_ago": ago(u32(34)),
-                    "last_timeout_addr": f"0x{raw[31]:02X}" if u32(3) else None,
+                    "timeouts": u32(3), "nacks": u32(_I2C_STATS_OFF["nacks"]), "recoveries": u32(_I2C_STATS_OFF["recoveries"]),
+                    "bus_clears": u32(_I2C_STATS_OFF["bus_clears"]), "sda_stuck": u32(_I2C_STATS_OFF["sda_stuck"]), "retry_fails": u32(_I2C_STATS_OFF["retry_fails"]),
+                    "nak_streak": u32(_I2C_STATS_OFF["nak_streak"]), "max_nak_streak": u32(_I2C_STATS_OFF["max_nak_streak"]),
+                    "last_ok_ms_ago": ago(u32(_I2C_STATS_OFF["last_ok_ms_ago"])), "bad_ina_reads": u32(_I2C_STATS_OFF["bad_ina_reads"]),
+                    "last_timeout_ms_ago": ago(u32(_I2C_STATS_OFF["last_timeout_ms_ago"])),
+                    "last_timeout_addr": f"0x{raw[_I2C_STATS_OFF['last_timeout_addr']]:02X}" if u32(3) else None,
                     "bus": "hw" if raw[2] else "pio"}
             return {"ok": True, "cleared": bool(clear), "channels": rows}
         return self._per_controller(controller, one)
@@ -1396,15 +1648,17 @@ class DiagnosticsMixin:
                 if count == 0:
                     break
                 for i in range(count):
-                    o = 4 + i * 11
-                    gpio, bits, verdict, reason = raw[o], raw[o + 3], raw[o + 4], raw[o + 5]
+                    o = _PIN_REPORT_HEAD_BYTES + i * _PIN_REC_BYTES
+                    gpio, bits, verdict, reason = (raw[o], raw[o + _PIN_REC_OFF["bits"]],
+                                                   raw[o + _PIN_REC_OFF["verdict"]], raw[o + _PIN_REC_OFF["reason"]])
                     name = self._PIN_NAMES.get(gpio, f"gp{gpio}")
-                    samples, ones, edges = raw[o + 6], raw[o + 9], raw[o + 10]
+                    samples, ones, edges = (raw[o + _PIN_REC_OFF["samples"]], raw[o + _PIN_REC_OFF["ones"]],
+                                            raw[o + _PIN_REC_OFF["edges"]])
                     note = self._PIN_REASONS.get(reason, f"reason {reason}")
-                    if reason == 10:
+                    if reason == _PIN_REASON_INPUT:
                         note = f"input: high {ones}/{samples}, {edges} edges"
-                    elif reason in (6, 8):
-                        note += f" ({raw[o + 8]}/{raw[o + 7]})"
+                    elif reason in _PIN_REASONS_WITH_DETAIL:
+                        note += f" ({raw[o + _PIN_REC_OFF['detail_a']]}/{raw[o + _PIN_REC_OFF['detail_b']]})"
                     pins[name] = {"gpio": gpio, "verdict": self._PIN_VERDICTS.get(verdict, verdict),
                                   "owner": raw[o + 2], "oe": bits & 1, "out": (bits >> 1) & 1,
                                   "in": (bits >> 2) & 1, "note": note or None}
@@ -1443,47 +1697,47 @@ class DiagnosticsMixin:
         read_hv_diag165() / hv_switch_test() with HV off.
         """
         def one(c: int) -> dict:
-            raw, err = self._diag_cmd(c, "PIN_PROBE", {}, timeout=15.0)
-            if err or len(raw) < 12 + 7 * 7:
+            raw, err = self._diag_cmd(c, "PIN_PROBE", {}, timeout=_PIN_PROBE_TIMEOUT_S)
+            if err or len(raw) < _PIN_PROBE_HEAD_BYTES + _PIN_PROBE_PINS * _PIN_PROBE_ENTRY_BYTES:
                 return {"ok": False, "error": err or "short PIN_PROBE reply"}
-            bits = int.from_bytes(bytes(raw[4:12]), "little")
+            bits = int.from_bytes(bytes(raw[4:_PIN_PROBE_HEAD_BYTES]), "little")
             pins = {}
-            for i in range(7):
-                o = 12 + i * 7
+            for i in range(_PIN_PROBE_PINS):
+                o = _PIN_PROBE_HEAD_BYTES + i * _PIN_PROBE_ENTRY_BYTES
                 gpio, flags, owner = raw[o], raw[o + 1], raw[o + 2]
-                rise, fall = raw[o + 3] | (raw[o + 4] << 8), raw[o + 5] | (raw[o + 6] << 8)
+                rise, fall = _le(raw, o + _PROBE_RISE_OFF, 2), _le(raw, o + _PROBE_FALL_OFF, 2)
                 name = self._PIN_NAMES.get(gpio, f"gp{gpio}")
                 if flags & 1:
                     pins[name] = {"gpio": gpio, "verdict": "SKIPPED", "note": f"not on SIO (owner {owner})"}
                     continue
-                us = lambda v: f">{v} us" if v >= 20000 else f"{v} us"
+                us = lambda v: f">{v} us" if v >= _PROBE_NO_EDGE_US else f"{v} us"
                 pins[name] = {"gpio": gpio, "verdict": "OK" if flags & 2 else "FAIL",
                               "rise": us(rise), "fall": us(fall),
-                              "note": None if flags & 2 else ("will not go HIGH" if rise >= 20000 else
-                                                               "will not go LOW (held high)" if fall >= 20000
+                              "note": None if flags & 2 else ("will not go HIGH" if rise >= _PROBE_NO_EDGE_US else
+                                                               "will not go LOW (held high)" if fall >= _PROBE_NO_EDGE_US
                                                                else "slow edge")}
-            chain = "".join("1" if (bits >> i) & 1 else "0" for i in range(64))
+            chain = "".join("1" if (bits >> i) & 1 else "0" for i in range(_CHAIN_BITS))
             bad = [f"{n} (gp{p['gpio']}): {p['note']}" for n, p in pins.items() if p["verdict"] == "FAIL"]
             latches, sticky = None, None
-            o = 12 + 7 * 7
-            if len(raw) >= o + 3 + 8 * 4:          # fw d34d343+: LATCH lines appended
+            o = _PIN_PROBE_HEAD_BYTES + _PIN_PROBE_PINS * _PIN_PROBE_ENTRY_BYTES
+            if len(raw) >= o + _LATCH_HEAD_BYTES + _CHANNELS_PER_CONTROLLER * _LATCH_ENTRY_BYTES:          # fw d34d343+: LATCH lines appended
                 tested, lbad, sticky_m = raw[o], raw[o + 1], raw[o + 2]
                 latches = {}
-                for ch in range(8):
-                    q = o + 3 + ch * 4
-                    rise, fall = raw[q] | (raw[q + 1] << 8), raw[q + 2] | (raw[q + 3] << 8)
+                for ch in range(_CHANNELS_PER_CONTROLLER):
+                    q = o + _LATCH_HEAD_BYTES + ch * _LATCH_ENTRY_BYTES
+                    rise, fall = _le(raw, q, 2), _le(raw, q + 2, 2)
                     name = f"LATCH{ch} (CH{ch + 1})"
                     if not (tested >> ch) & 1:
                         latches[name] = {"verdict": "SKIPPED", "note": "a switch is ON (or PIO owns it)"}
                         continue
                     ok = not (lbad >> ch) & 1
                     latches[name] = {"verdict": "OK" if ok else "FAIL", "rise": f"{rise} us", "fall": f"{fall} us",
-                                     "note": None if ok else ("will not go HIGH" if rise >= 2000 else
+                                     "note": None if ok else ("will not go HIGH" if rise >= _LATCH_NO_EDGE_US else
                                                               "will not go LOW: the 595 freezes, OFFs are lost"
-                                                              if fall >= 2000 else "slow edge")}
+                                                              if fall >= _LATCH_NO_EDGE_US else "slow edge")}
                     if not ok:
                         bad.append(f"{name}: {latches[name]['note']}")
-                sticky = [f"CH{ch + 1}" for ch in range(8) if (sticky_m >> ch) & 1]
+                sticky = [f"CH{ch + 1}" for ch in range(_CHANNELS_PER_CONTROLLER) if (sticky_m >> ch) & 1]
             return {"ok": not bad, "fail": bad, "pins": pins,
                     "latches": latches, "latch_bad_since_boot": sticky,
                     "chain_165": chain, "chain_transitions": raw[3],
@@ -1500,10 +1754,16 @@ class DiagnosticsMixin:
 
     # ── HV switch toggle test ─────────────────────────────────────────────────
 
-    _HV_SETTLE_MS = ct_defaults.HV_SETTLE_MS   # host-side settle before reading the 165 back (ct.defaults)
-    _HV_RETRY_ATTEMPTS = 4      # transient-only retries
+    _HV_SETTLE_MS = ct_defaults.HV_SETTLE_MS
+    """host-side settle before reading the 165 back (ct.defaults)"""
+    _HV_RETRY_ATTEMPTS = 4
+    """transient-only retries"""
     _HV_RETRY_DELAY_S = 0.2
-    _HV_POLLPAUSE_EVERY = 8     # re-arm the auto-expiring pause every N switches
+    """Wait before retrying a transient HV-switch command failure. source: design
+    choice. unit: s"""
+    _HV_POLLPAUSE_EVERY = 8
+    """re-arm the auto-expiring pause every N switches. source: design choice.
+    unit: switches"""
 
     def _hv_cmd_transient(self, r: dict) -> bool:
         """True if this failure is worth retrying.
@@ -1551,7 +1811,7 @@ class DiagnosticsMixin:
             # test failing loudly. Measured exactly that: 8/8 inconclusive,
             # restored_off 0/8, on a bench whose switches are fine.
             r = self._post("/api/power-cmd", {"controller": int(controller),
-                                              "command": command, **body}, timeout=10.0)
+                                              "command": command, **body}, timeout=_BACKEND_TIMEOUT_S)
             if not self._hv_cmd_transient(r):
                 return r
             if attempt < self._HV_RETRY_ATTEMPTS - 1:
@@ -1575,7 +1835,7 @@ class DiagnosticsMixin:
                                 "value": bool(value), "force": True}, controller)
         if not w.get("ok"):
             return None
-        time.sleep(self._HV_SETTLE_MS / 1000.0)
+        time.sleep(self._HV_SETTLE_MS / MS_PER_S)
         rf = self._hv_cmd_retry("HV_REFRESH_FEEDBACK", {"channel": channel}, controller)
         if not rf.get("ok"):
             return None
@@ -1625,12 +1885,12 @@ class DiagnosticsMixin:
         """
         say = progress or (lambda _msg: None)
         if channel_mask is None:
-            channels = list(range(8))
+            channels = list(range(_CHANNELS_PER_CONTROLLER))
         elif isinstance(channel_mask, int):
-            channels = [c for c in range(8) if channel_mask & (1 << c)]
+            channels = [c for c in range(_CHANNELS_PER_CONTROLLER) if channel_mask & (1 << c)]
         else:
             channels = sorted({int(c) for c in channel_mask})
-        bad = [c for c in channels if not (0 <= c < 8)]
+        bad = [c for c in channels if not (0 <= c < _CHANNELS_PER_CONTROLLER)]
         if bad:
             return {"ok": False, "error": f"channel(s) {bad} outside 0..7",
                     "results": {}}
@@ -1648,7 +1908,7 @@ class DiagnosticsMixin:
                     "error": f"controller {controller} is not connected — no "
                              f"switch could be reached, so there is no result "
                              f"to report (not even a failing one)"}
-        keys = [(c, b) for c in channels for b in range(8)]
+        keys = [(c, b) for c in channels for b in range(_BOARDS_PER_CHANNEL)]
         results: dict[str, str] = {}
         restored = 0
         # The pause stops the backend's 1 Hz PING from interleaving with these
@@ -1656,12 +1916,12 @@ class DiagnosticsMixin:
         # (POLL_PAUSE_MAX_S), which is why it is re-armed below rather than set
         # once -- and why a crash here cannot wedge the poller.
         self._post("/api/poll-pause", {"controller": int(controller),
-                                       "paused": True}, timeout=5.0)
+                                       "paused": True}, timeout=_BACKEND_PAUSE_TIMEOUT_S)
         try:
             for n, (c, b) in enumerate(keys):
                 if n % self._HV_POLLPAUSE_EVERY == 0:
                     self._post("/api/poll-pause", {"controller": int(controller),
-                                                   "paused": True}, timeout=5.0)
+                                                   "paused": True}, timeout=_BACKEND_PAUSE_TIMEOUT_S)
                 label = f"CH{c + 1}.{b + 1}"
                 say(f"{label} ({n + 1}/{len(keys)})…")
                 s1 = self._hv_force_read_bit(controller, c, b, True)
@@ -1695,7 +1955,7 @@ class DiagnosticsMixin:
             # Always resume, including on exception: leaving the PING paused
             # would make the controller look unreachable afterwards.
             self._post("/api/poll-pause", {"controller": int(controller),
-                                           "paused": False}, timeout=5.0)
+                                           "paused": False}, timeout=_BACKEND_PAUSE_TIMEOUT_S)
 
         counts: dict[str, int] = {}
         for v in results.values():
@@ -1753,7 +2013,7 @@ class DiagnosticsMixin:
                 self._user_index_of(fid)
         out: dict[int, dict] = {}
         for cid in sorted({site[0] for site in site_to_user}):
-            r = self._get(f"/api/board-snapshot?controller={cid}", timeout=20.0)
+            r = self._get(f"/api/board-snapshot?controller={cid}", timeout=_BACKEND_SNAPSHOT_TIMEOUT_S)
             if not r.get("ok"):
                 continue
             for b in r.get("boards") or []:
@@ -1779,7 +2039,7 @@ class DiagnosticsMixin:
         history (nothing commanded yet) apart from an ABSENT one (a backend too
         old to have the endpoint). Both leave thermal_history() returning {},
         and only one of them is fixed by waiting."""
-        return self._get("/api/thermal-history", timeout=10.0)
+        return self._get("/api/thermal-history", timeout=_BACKEND_TIMEOUT_S)
 
     def thermal_history(self, filaments=None) -> dict:
         """How long each filament has been de-energised, keyed by USER_INDEX.
@@ -1889,7 +2149,7 @@ class DiagnosticsMixin:
                     # Truncated: a 404's body is a full HTML error page, and an
                     # unabridged one buries every other line of the report.
                     "note": f"thermal history unavailable: "
-                            f"{str(raw.get('error') or 'backend did not answer')[:120]}",
+                            f"{str(raw.get('error') or 'backend did not answer')[:_CLIP_LONG_CHARS]}",
                     "cool_down": cooled}
         if cool_s is None:
             note = ("no cool_s requested — R is whatever temperature these "
@@ -2003,8 +2263,8 @@ class DiagnosticsMixin:
                 row["verdict"], row["reason"] = "absent", "board not present"
                 results[f] = row
                 continue
-            mA, mV = row["current_mA"], row["bus_mV"]
-            if mA is None or mV is None:
+            m_a, m_v = row["current_mA"], row["bus_mV"]
+            if m_a is None or m_v is None:
                 # The live read fell back to cache (a schedule is firing) or the
                 # board answered nothing. No pair, no resistance -- do not
                 # divide a real voltage by a missing current.
@@ -2014,16 +2274,16 @@ class DiagnosticsMixin:
             # R is left None rather than infinity when no current flows: the
             # verdict already says "open", and an infinity here would not
             # survive a round trip through JSON.
-            if mA > 0:
-                row["R_ohm"] = (mV / 1000.0) / (mA / 1000.0)
+            if m_a > 0:
+                row["R_ohm"] = (m_v / _MV_PER_V) / (m_a / _MA_PER_A)
             if fault:
                 row["verdict"], row["reason"] = "short", "TPS55289 fault flag set"
             elif row["R_ohm"] is not None and row["R_ohm"] < short_ohm:
                 row["verdict"] = "short"
                 row["reason"] = f"R {row['R_ohm']:.3f} Ω < {short_ohm} Ω"
-            elif mA < open_ma:
+            elif m_a < open_ma:
                 row["verdict"] = "open"
-                row["reason"] = f"{mA:.0f} mA < {open_ma} mA at {mV:.0f} mV"
+                row["reason"] = f"{m_a:.0f} mA < {open_ma} mA at {m_v:.0f} mV"
             else:
                 row["verdict"] = "ok"
             if fault is None and row["verdict"] == "ok":
@@ -2096,34 +2356,34 @@ class DiagnosticsMixin:
             out["reason"] = (f"only {len(pts)} usable point(s), need "
                              f"{DiagnosticsMixin._T6_MIN_FIT_POINTS}")
             return out
-        sI6 = sI4 = sI2 = sI3V = sIV = 0.0
+        s_i6 = s_i4 = s_i2 = s_i3_v = s_iv = 0.0
         for p in pts:
             i = float(p["i"]); v = float(p["v"])
             i2 = i * i; i3 = i2 * i
-            sI6 += i3 * i3; sI4 += i2 * i2; sI2 += i2
-            sI3V += i3 * v; sIV += i * v
-        det = sI6 * sI2 - sI4 * sI4
-        if not det or not (sI6 * sI2):
+            s_i6 += i3 * i3; s_i4 += i2 * i2; s_i2 += i2
+            s_i3_v += i3 * v; s_iv += i * v
+        det = s_i6 * s_i2 - s_i4 * s_i4
+        if not det or not (s_i6 * s_i2):
             out["collinearity"] = 1.0
             out["reason"] = "every point at the same current — R₀ not resolvable"
             return out
         # Cauchy-Schwarz bounds this at 1; it reaches 1 exactly when I and I³
         # are proportional over the sampled currents, i.e. when the sweep never
         # moved the current.
-        out["collinearity"] = sI4 * sI4 / (sI6 * sI2)
+        out["collinearity"] = s_i4 * s_i4 / (s_i6 * s_i2)
         if out["collinearity"] >= DiagnosticsMixin._T6_MAX_COLLINEARITY:
             currents = [float(p["i"]) for p in pts]
-            span = (max(currents) - min(currents)) / max(currents) * 100
+            span = (max(currents) - min(currents)) / max(currents) * _PCT
             out["reason"] = (f"current moved only {span:.0f}% over the sweep "
                              f"(collinearity {out['collinearity']:.4f} ≥ "
                              f"{DiagnosticsMixin._T6_MAX_COLLINEARITY}) — R₀ and the I² "
                              f"term are not separable")
             return out
-        a = (sI3V * sI2 - sI4 * sIV) / det
-        r0 = (sI6 * sIV - sI4 * sI3V) / det
+        a = (s_i3_v * s_i2 - s_i4 * s_iv) / det
+        r0 = (s_i6 * s_iv - s_i4 * s_i3_v) / det
         if r0 < 0:
             r0 = 0.0
-            a = (sI3V / sI6) if sI6 else 0.0
+            a = (s_i3_v / s_i6) if s_i6 else 0.0
             out["r0_pinned"] = True
             out["reason"] = "fitted R₀ was negative — pinned to 0, not measured"
         out["R0_ohm"], out["a"] = r0, a
@@ -2252,9 +2512,9 @@ class DiagnosticsMixin:
                         continue
                     time.sleep(dwell_s)
                     entry = self.read_filament_vi_live([f]).get(f) or {}
-                    mA, mV = entry.get("current_mA"), entry.get("bus_mV")
-                    if entry.get("present") and mA is not None and mV is not None and mA > 0:
-                        curve.append({"mv_set": mv, "v": mV / 1000.0, "i": mA / 1000.0})
+                    m_a, m_v = entry.get("current_mA"), entry.get("bus_mV")
+                    if entry.get("present") and m_a is not None and m_v is not None and m_a > 0:
+                        curve.append({"mv_set": mv, "v": m_v / _MV_PER_V, "i": m_a / _MA_PER_A})
                     else:
                         # Kept in the curve with v/i None so the record shows the
                         # step was attempted; fit_cold_resistance() skips it.
@@ -2274,13 +2534,13 @@ class DiagnosticsMixin:
                     if rr.get("ok"):
                         time.sleep(dwell_s)
                         e = self.read_filament_vi_live([f]).get(f) or {}
-                        mA, mV = e.get("current_mA"), e.get("bus_mV")
-                        if e.get("present") and mA and mV and mA > 0:
+                        m_a, m_v = e.get("current_mA"), e.get("bus_mV")
+                        if e.get("present") and m_a and m_v and m_a > 0:
                             r_open = first["v"] / first["i"]
-                            r_back = (mV / 1000.0) / (mA / 1000.0)
+                            r_back = (m_v / _MV_PER_V) / (m_a / _MA_PER_A)
                             hysteresis = {
-                                "mv_set": steps[0], "v": mV / 1000.0,
-                                "i": mA / 1000.0,
+                                "mv_set": steps[0], "v": m_v / _MV_PER_V,
+                                "i": m_a / _MA_PER_A,
                                 "r_open_ohm": r_open, "r_return_ohm": r_back,
                                 # Positive = came back hotter than it started.
                                 "drift_frac": (r_back - r_open) / r_open if r_open else None,
@@ -2318,8 +2578,8 @@ class DiagnosticsMixin:
                 elif abs(drift) > hysteresis_tol:
                     row["r0_is_cold"] = False
                     row["cold_note"] = (
-                        f"R at {steps[0]} mV drifted {drift * 100:+.1f}% over the "
-                        f"sweep (tol ±{hysteresis_tol * 100:.0f}%) — the filament "
+                        f"R at {steps[0]} mV drifted {drift * _PCT:+.1f}% over the "
+                        f"sweep (tol ±{hysteresis_tol * _PCT:.0f}%) — the filament "
                         f"did not stay at one temperature, so R₀ is not a cold "
                         f"resistance")
                 elif thermal["met"] is False:
@@ -2372,4 +2632,4 @@ class DiagnosticsMixin:
         Returns {"ok", "json": path, "csv": path, "filaments"}; never raises.
         """
         return self._post("/api/calibration/save",
-                          {"name": str(name), "data": data}, timeout=20.0)
+                          {"name": str(name), "data": data}, timeout=_SAVE_TIMEOUT_S)

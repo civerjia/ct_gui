@@ -19,15 +19,222 @@ import { lock } from './client.js';
 import { $ as $t, setMsg, clampNumberInputs } from './dom.js';
 import { postJ as tPostJ, getJ as tGetJ, sleep as tSleep } from './net.js';
 import { state } from './state.js';
+import { CT, DS3502_WIPER_MAX, MV_PER_V, US_PER_MS } from './ct/constants.js';
+import { MS_PER_S, MA_PER_A, PERCENT, T6_START_MV } from './shared_constants.js';
+import { DECIMAL_RADIX } from './ct/constants.js';
+
+// ---- test-suite constants ---------------------------------------------------
+/** HTTP status the backend answers while the STM32 I2C bus is busy. source: backend /api/stm32/ds3502-set. unit: HTTP status */
+const HTTP_BAD_GATEWAY = 502;
+/** Fallback reference of the external differential current circuit before the first ADS read (drifts board to board). source: measured, ADS1115 "1.2V ref" channel. unit: V */
+const LIVE_REF_V_DEFAULT = 1.227;
+/** Default shunt resistance before the backend reports pulse_frontend (old HV board). source: backend CT_PULSE_R_SENSE_OHM default (ct/rig_env.py). unit: ohm */
+const PULSE_R_SENSE_OHM_DEFAULT = 4.7;
+/** Default STM32 ADC reference before the backend reports pulse_frontend. source: backend CT_PULSE_ADC_VREF_V (ct/rig_env.py). unit: V */
+const PULSE_ADC_VREF_V_DEFAULT = 3.3;
+/** Full-scale code of the STM32's 12-bit ADC. source: STM32G431 ADC resolution. unit: counts */
+const STM32_ADC_FULL_COUNT = 4095;
+/** Gain of the AMC3301 isolated amplifier in the pulse current front end. source: board design (AMC3301, G = 8.2). unit: V/V */
+const PULSE_AMP_GAIN = 8.2;
+/** Mirror of the firmware PowerState VOLTAGE (fixed heating voltage). source: RP2350 firmware PowerState enum (same as app.js STATE.VOLTAGE). unit: enum */
+const STATE_VOLTAGE = 6;
+/** Number of test blocks (Test 1..7) in the pane. source: design choice. unit: blocks */
+const TEST_BLOCK_COUNT = 7;
+/** Pause between retried DS3502 writes on a busy bus. source: design choice. unit: ms */
+const DS_RETRY_DELAY_MS = 500;
+/** Gap between ADS1115 samples when averaging a rail. source: design choice. unit: ms */
+const ADS_SAMPLE_GAP_MS = 80;
+/** Default number of wiper steps in a LUT calibration sweep. source: design choice. unit: steps */
+const LUT_DEFAULT_STEPS = 10;
+/** Default settle time per LUT calibration step. source: design choice. unit: ms */
+const LUT_DEFAULT_SETTLE_MS = 700;
+/** Default timeout accepted by setHvAndWait (kept for callers; the direct wiper settles faster). source: design choice. unit: ms */
+const HV_SET_TIMEOUT_MS = 8000;
+/** Settle after a direct wiper write. source: measured (direct wiper settles fast). unit: ms */
+const HV_WIPER_SETTLE_MS = 600;
+/** Settle after switching a rail on, before reading it. source: design choice. unit: ms */
+const HV_RAIL_SETTLE_MS = 500;
+/** Settle after switching emission on in test 2. source: design choice. unit: ms */
+const EMISSION_SETTLE_MS = 200;
+/** Settle after arming the STM32 pulse detector. source: design choice. unit: ms */
+const PULSE_ARM_SETTLE_MS = 150;
+/** Lower bound of the pulse-event wait. source: design choice. unit: ms */
+const PULSE_EVENT_MIN_WAIT_MS = 60;
+/** Margin added to the pulse width when waiting for its event. source: design choice. unit: ms */
+const PULSE_EVENT_MARGIN_MS = 120;
+/** Extra deadline beyond the settle time for a slow EVT_PULSE. source: design choice. unit: ms */
+const PULSE_EVENT_EXTRA_MS = 400;
+/** Poll interval while waiting for a pulse event. source: design choice. unit: ms */
+const PULSE_EVENT_POLL_MS = 60;
+/** Minimum per-grid settle time in tests 2 and 3. source: design choice. unit: ms */
+const MIN_SETTLE_MS = 30;
+/** Lower acceptance of a read-back rail versus its target. source: design choice. unit: fraction */
+const HV_RAIL_TOL_LOW = 0.9;
+/** Upper acceptance of a read-back rail versus its target. source: design choice. unit: fraction */
+const HV_RAIL_TOL_HIGH = 1.1;
+/** Y-axis headroom of the focus plots over the emission/rail voltage. source: design choice. unit: ratio */
+const FOCUS_PLOT_HEADROOM = 1.1;
+/** Number of flagged filaments listed before "+N more". source: design choice. unit: filaments */
+const FLAGGED_LIST_MAX = 30;
+/** Countdown step while settling at standby. source: design choice. unit: ms */
+const STANDBY_COUNTDOWN_STEP_MS = 500;
+// -- plots
+/** Canvas width when the element has no layout width. source: design choice. unit: px */
+const PLOT_DEFAULT_W_PX = 680;
+/** Canvas height of the test plots. source: design choice. unit: px */
+const PLOT_H_PX = 132;
+/** Plot left padding (y-axis labels). source: design choice. unit: px */
+const PLOT_PAD_LEFT_PX = 38;
+/** Plot bottom padding (x-axis labels). source: design choice. unit: px */
+const PLOT_PAD_BOTTOM_PX = 16;
+/** Plot top padding. source: design choice. unit: px */
+const PLOT_PAD_TOP_PX = 8;
+/** Plot right padding. source: design choice. unit: px */
+const PLOT_PAD_RIGHT_PX = 6;
+/** Offset of the y-axis title below the plot top. source: design choice. unit: px */
+const PLOT_LABEL_DY_PX = 8;
+/** Offset of the top y tick label below the plot top. source: design choice. unit: px */
+const PLOT_YTOP_LABEL_DY_PX = 6;
+/** Offset of x-axis labels above the canvas bottom. source: design choice. unit: px */
+const PLOT_XLABEL_DY_PX = 5;
+/** Inset of the x-max label from the canvas right edge. source: design choice. unit: px */
+const PLOT_XMAX_LABEL_INSET_PX = 22;
+/** Smallest axis span, so an all-zero plot still scales. source: design choice. unit: data units */
+const PLOT_MIN_SPAN = 0.001;
+/** Y-axis headroom over the data maximum. source: design choice. unit: ratio */
+const PLOT_Y_HEADROOM = 1.15;
+/** X-axis headroom over the data maximum. source: design choice. unit: ratio */
+const PLOT_X_HEADROOM = 1.05;
+/** Y maximum below which the top tick is printed with 2 decimals. source: design choice. unit: data units */
+const PLOT_Y_2DP_BELOW = 10;
+/** X maximum from which x labels are printed as integers. source: design choice. unit: data units */
+const PLOT_X_INT_FROM = 100;
+/** Horizontal gap between bars. source: design choice. unit: px */
+const BAR_GAP_PX = 0.6;
+/** Filament spacing of the bar chart's x tick labels. source: design choice. unit: filaments */
+const BAR_TICK_STEP_F = 12;
+/** Curve line width. source: design choice. unit: px */
+const CURVE_LINE_PX = 1.4;
+/** Curve point radius. source: design choice. unit: px */
+const CURVE_DOT_RADIUS_PX = 2.5;
+/** End angle of the curve point arc (just over 2*pi: a full circle). source: design choice. unit: rad */
+const CURVE_DOT_ARC_END_RAD = 7;
+// -- per-test form defaults and thresholds
+/** Test 1 default short threshold. source: design choice. unit: ohm */
+const T1_SHORT_R_DEFAULT_OHM = 0.05;
+/** Test 1 default open threshold (current below this is open). source: design choice. unit: mA */
+const T1_OPEN_MA_DEFAULT_MA = 10;
+/** Test 2 default emission voltage. source: design choice. unit: V */
+const T2_V_DEFAULT_V = 30;
+/** Test 2 default emission current limit. source: design choice. unit: mA */
+const T2_LIMIT_DEFAULT_MA = 30;
+/** Test 2 default settle per grid. source: design choice. unit: ms */
+const T2_SETTLE_DEFAULT_MS = 60;
+/** Test 2 default short threshold on the emission current. source: design choice. unit: mA */
+const T2_THR_DEFAULT_MA = 5;
+/** Test 3 default emission voltage. source: design choice. unit: V */
+const T3_V_DEFAULT_V = 30;
+/** Test 3 default settle per grid. source: design choice. unit: ms */
+const T3_SETTLE_DEFAULT_MS = 200;
+/** Test 3 default leak threshold, share of the way to emission. source: design choice. unit: % */
+const T3_LEAK_THR_DEFAULT_PCT = 80;
+/** Test 3 smallest allowed leak fraction. source: design choice. unit: fraction */
+const T3_FRAC_MIN = 0.05;
+/** Test 3 default emission current limit. source: design choice. unit: mA */
+const T3_LIMIT_DEFAULT_MA = 20;
+/** Test 3 gap between grids. source: design choice. unit: ms */
+const T3_GRID_GAP_MS = 60;
+/** Test 3 smallest focus rise a full leak would add, below which the check is invalid. source: design choice. unit: V */
+const T3_MIN_SPAN_V = 5;
+/** Test 3 baseline drift allowed as a fraction of the expected span. source: design choice. unit: fraction */
+const T3_DRIFT_FRAC = 0.25;
+/** Test 3 floor of the drift span. source: design choice. unit: V */
+const T3_DRIFT_FLOOR_V = 5;
+/** Test 4 default first voltage. source: design choice. unit: V */
+const T4_VSTART_DEFAULT_V = 50;
+/** Test 4 default voltage step. source: design choice. unit: V */
+const T4_VSTEP_DEFAULT_V = 10;
+/** Test 4 default emission current limit. source: design choice. unit: mA */
+const T4_LIMIT_DEFAULT_MA = 30;
+/** Test 4 default pulse width. source: design choice. unit: us */
+const T4_WIDTH_DEFAULT_US = 1000;
+/** Test 4 default nominal path resistance. source: board design (12 x 204k loads). unit: kohm */
+const T4_RNOM_DEFAULT_KOHM = 100;
+/** Test 4 default tolerance around the nominal resistance. source: design choice. unit: % */
+const T4_TOL_DEFAULT_PCT = 35;
+/** Test 4 diode forward drop subtracted from the top voltage for the expected current. source: design choice (fit offset). unit: V */
+const T4_DIODE_DROP_V = 1.4;
+/** Test 4 open if the fitted R exceeds this multiple of nominal. source: design choice. unit: ratio */
+const T4_OPEN_R_FACTOR = 5;
+/** Test 4 open if the top current is below this fraction of the expected one. source: design choice. unit: fraction */
+const T4_OPEN_I_FRAC = 0.2;
+/** Test 4 minimum fit R^2 for an OK path. source: design choice. unit: none */
+const T4_MIN_R2 = 0.9;
+/** Test 5 default start heating current. source: design choice. unit: mA */
+const T5_FROM_DEFAULT_MA = 1800;
+/** Test 5 default end heating current. source: design choice. unit: mA */
+const T5_TO_DEFAULT_MA = 2500;
+/** Test 5 default pulses per step. source: design choice. unit: pulses */
+const T5_SHOTS_DEFAULT = 40;
+/** Test 5 default gap between pulses. source: design choice. unit: ms */
+const T5_GAP_DEFAULT_MS = 100;
+/** Test 5 default pulse width. source: design choice. unit: us */
+const T5_WIDTH_DEFAULT_US = 1000;
+/** Test 5 default emission voltage. source: design choice. unit: V */
+const T5_V_DEFAULT_V = 200;
+/** Test 5 default emission current limit. source: design choice. unit: mA */
+const T5_LIMIT_DEFAULT_MA = 55;
+/** Test 5 default IDLE heating current. source: design choice. unit: mA */
+const T5_IDLE_DEFAULT_MA = 1200;
+/** Test 5 progress poll interval. source: design choice. unit: ms */
+const T5_POLL_MS = 1000;
+/** Test 5 x-axis margin around the heating-current range. source: design choice. unit: mA */
+const T5_PLOT_MARGIN_MA = 100;
+/** Test 6 largest allowed end voltage. source: design choice. unit: V */
+const T6_END_MAX_V = 15;
+/** Test 6 smallest allowed end voltage. source: design choice. unit: V */
+const T6_END_MIN_V = 0.9;
+/** Test 6 default end voltage. source: design choice. unit: V */
+const T6_END_DEFAULT_V = 1.5;
+/** Test 6 smallest allowed voltage step. source: design choice. unit: V */
+const T6_STEP_MIN_V = 0.02;
+/** Test 6 default voltage step. source: design choice. unit: V */
+const T6_STEP_DEFAULT_V = 0.1;
+/** Test 6 smallest allowed dwell per step. source: design choice. unit: ms */
+const T6_DWELL_MIN_MS = 100;
+/** Test 6 default dwell per step. source: design choice. unit: s */
+const T6_DWELL_DEFAULT_S = 1.5;
+/** Test 6 default short threshold. source: design choice. unit: ohm */
+const T6_SHORT_R_DEFAULT_OHM = 0.02;
+/** Test 6 plot y maximum. source: design choice. unit: ohm */
+const T6_PLOT_YMAX_OHM = 0.6;
+/** Test 7 default heating current. source: design choice. unit: mA */
+const T7_MA_DEFAULT_MA = 1300;
+/** Test 7 default duration. source: design choice. unit: s */
+const T7_SECS_DEFAULT_S = 8;
+/** Test 7 default emission voltage. source: design choice. unit: V */
+const T7_EMV_DEFAULT_V = 200;
+/** Test 7 default focus voltage. source: design choice. unit: V */
+const T7_FOV_DEFAULT_V = 350;
+/** Test 7 default emission current limit. source: design choice. unit: mA */
+const T7_LIMIT_DEFAULT_MA = 55;
+/** Test 7 progress poll interval. source: design choice. unit: ms */
+const T7_POLL_MS = 1000;
 
 // ---- scaling ----------------------------------------------------------------
+/** ADS1115 millivolts per count at its +/-6.144 V full scale (32768 counts). source: ADS1115 datasheet, PGA 6.144 V. unit: mV/count */
 const ADS_MV_PER_COUNT = 6144 / 32768;
-// Wiper 127 -> these rail magnitudes: the no-LUT fallback only. Same numbers
-// as the backend's _HV_FULL_V (focus clips near 495 V, not 1000).
+/**
+ * Rail magnitude at wiper DS3502_WIPER_MAX: the no-LUT fallback only. Focus clips near 495 V, not 1000.
+ * source: backend _HV_FULL_V (ct/hw_scale.py family) / memory ds3502-hv-setpoint-scaling (emission 350 V, focus 495 V). unit: V
+ */
 const HV_FULL_V = { emission: 350, focus: 495 };
-// ADS pin volts per HV volt. Focus: Vpin = -V_focus * 0.009008 (the ESP32's focus_v uses the same).
+/**
+ * ADS pin volts per HV volt. Focus: Vpin = -V_focus * 0.009008 (the ESP32 focus_v uses the same); emission 5 V at 350 V.
+ * source: HV divider hardware. unit: V/V
+ */
 const ADS_V_PER_HV_V = { emission: 5 / 350, focus: 0.009008 };
-const voltToCount = (chan, magV) => Math.round((Math.abs(magV) * ADS_V_PER_HV_V[chan] * 1000) / ADS_MV_PER_COUNT);
+const voltToCount = (chan, magV) => Math.round((Math.abs(magV) * ADS_V_PER_HV_V[chan] * MV_PER_V) / ADS_MV_PER_COUNT);
 // THE single conversion from a raw STM32 ADC count to emission mA --
 // power.js's emissionMa is a plain alias of this (import it, don't
 // redefine it), and ct_simple_control.py's pulse_ma() is a Python port.
@@ -42,21 +249,21 @@ const voltToCount = (chan, magV) => Math.round((Math.abs(magV) * ADS_V_PER_HV_V[
 // here (not power.js) so both modules read the same value without a
 // circular import; power.js's adsRead() keeps it fresh via setLiveRefV()
 // every ADS1115 poll. 1.227 is only the fallback before the first read.
-export let liveRefV = 1.227;
-export function setLiveRefV(ref_mv) { if (ref_mv != null) liveRefV = ref_mv / 1000; }
+export let liveRefV = LIVE_REF_V_DEFAULT;
+export function setLiveRefV(refMv) { if (refMv != null) liveRefV = refMv / MV_PER_V; }
 // Shunt and ADC reference are BOARD constants (old HV board 4.7 ohm; the
 // 200V400V_V3 board 5.1||5.1 = 2.55 ohm). The backend sends them with every
 // ADS read (pulse_frontend, from CT_PULSE_R_SENSE_OHM / CT_PULSE_ADC_VREF_V);
 // 4.7 / 3.3 are only the defaults before the first read.
-export let pulseRSenseOhm = 4.7;
-export let pulseAdcVrefV = 3.3;
+export let pulseRSenseOhm = PULSE_R_SENSE_OHM_DEFAULT;
+export let pulseAdcVrefV = PULSE_ADC_VREF_V_DEFAULT;
 export function setPulseFrontend(fe) {
   if (!fe) return;
   if (fe.r_sense_ohm > 0) pulseRSenseOhm = +fe.r_sense_ohm;
   if (fe.adc_vref_v > 0) pulseAdcVrefV = +fe.adc_vref_v;
 }
 export const peakToMa = (peak) =>
-  2 * (peak * pulseAdcVrefV / 4095 - 0.5 * liveRefV) / pulseRSenseOhm / 8.2 * 1000;
+  2 * (peak * pulseAdcVrefV / STM32_ADC_FULL_COUNT - 0.5 * liveRefV) / pulseRSenseOhm / PULSE_AMP_GAIN * MA_PER_A;
 
 // ---- hardware helpers -------------------------------------------------------
 // Filaments marked DEAD in the backend are left out, unless "Include dead
@@ -116,7 +323,8 @@ async function hvAllOffOrWarn(ctrls, reason) {
 // event must use that EVENT's own rate_hz, not this -- the two can differ if
 // something else armed the detector, and a wrong rate rescales the result
 // silently rather than failing.
-export const PULSE_ARM_RATE_HZ = 1000000;   // detector sample rate the GUI arms at
+/** Detector sample rate the GUI arms the STM32 pulse detector at. source: design choice (STM32 detector arm rate). unit: Hz */
+export const PULSE_ARM_RATE_HZ = 1000000;
 const pulseArm = () => tPostJ('/api/adc/pulse-arm', { rate: PULSE_ARM_RATE_HZ });
 const pulseDisarm = () => tPostJ('/api/adc/pulse-disarm', {});
 const hvEnable = (chan, on) => tPostJ('/api/stm32/hv-enable', { ch: chan, on });
@@ -142,6 +350,7 @@ const readWiper = async (ds) => { const j = await tGetJ(`/api/stm32/ds3502?ch=${
 // Setting a voltage then becomes a stable, repeatable direct wiper write — no
 // loop, no drift. The LUT lives on the host (backend /api/hv-lut), keyed by the
 // master controller + channel.
+/** Per HV channel: DS3502 channel name (wiper) and ADS1115 voltage field. source: STM32 API channel names. unit: none */
 const HV_V_CH = {
   emission: { ds: 'ev', ads: 'emiss_v' },
   focus:    { ds: 'fv', ads: 'focus_v' },
@@ -155,8 +364,8 @@ const lutLoad = async (chan) => {
 const lutSave = (chan, points, maxMag) => tPostJ('/api/hv-lut/save', { chan, points, max_mag: maxMag });
 // Direct DS3502 wiper write (loop bypassed). One quick retry on the busy-bus 502.
 async function dsWrite(ch, wiper) {
-  let j = await tPostJ('/api/stm32/ds3502-set', { ch, wiper: Math.max(0, Math.min(127, Math.round(wiper))) });
-  if (!j.ok && j.status === 502) { await tSleep(500); j = await tPostJ('/api/stm32/ds3502-set', { ch, wiper: Math.max(0, Math.min(127, Math.round(wiper))) }); }
+  let j = await tPostJ('/api/stm32/ds3502-set', { ch, wiper: Math.max(0, Math.min(DS3502_WIPER_MAX, Math.round(wiper))) });
+  if (!j.ok && j.status === HTTP_BAD_GATEWAY) { await tSleep(DS_RETRY_DELAY_MS); j = await tPostJ('/api/stm32/ds3502-set', { ch, wiper: Math.max(0, Math.min(DS3502_WIPER_MAX, Math.round(wiper))) }); }
   return j;
 }
 // Interpolate a target magnitude (V, positive) → wiper using the cached LUT.
@@ -173,22 +382,22 @@ function lutWiperForV(chan, magV) {
     .sort((a, b) => a.w - b.w);
   const pts = []; let maxSeen = -1;
   for (const p of raw) { if (p.m >= maxSeen) { pts.push(p); maxSeen = p.m; } }
-  const T = Math.abs(magV);
-  if (T <= pts[0].m) return { wiper: pts[0].w, expectV: sign * pts[0].m, clamped: T < pts[0].m && pts[0].m > 0 };
+  const targetV = Math.abs(magV);
+  if (targetV <= pts[0].m) return { wiper: pts[0].w, expectV: sign * pts[0].m, clamped: targetV < pts[0].m && pts[0].m > 0 };
   const last = pts[pts.length - 1];
-  if (T >= last.m) return { wiper: last.w, expectV: sign * last.m, clamped: T > last.m };
+  if (targetV >= last.m) return { wiper: last.w, expectV: sign * last.m, clamped: targetV > last.m };
   for (let i = 0; i < pts.length - 1; i++) {
     const a = pts[i], b = pts[i + 1];
-    if (T >= a.m && T <= b.m) {
-      const f = (b.m === a.m) ? 0 : (T - a.m) / (b.m - a.m);
-      return { wiper: Math.round(a.w + f * (b.w - a.w)), expectV: sign * T, clamped: false };
+    if (targetV >= a.m && targetV <= b.m) {
+      const f = (b.m === a.m) ? 0 : (targetV - a.m) / (b.m - a.m);
+      return { wiper: Math.round(a.w + f * (b.w - a.w)), expectV: sign * targetV, clamped: false };
     }
   }
   return { wiper: last.w, expectV: sign * last.m, clamped: true };
 }
 // Linear wiper estimate, used ONLY when there is no LUT at all:
 // wiper ≈ |V| / full-scale × 127. Approximate — gets HV into the right ballpark.
-const hardcodedWiper = (chan, magV) => Math.max(0, Math.min(127, Math.round(Math.abs(magV) / HV_FULL_V[chan] * 127)));
+const hardcodedWiper = (chan, magV) => Math.max(0, Math.min(DS3502_WIPER_MAX, Math.round(Math.abs(magV) / HV_FULL_V[chan] * DS3502_WIPER_MAX)));
 // Set a channel to a target magnitude from the calibrated LUT. A request outside
 // the LUT's range is CLAMPED to its end (above the top -> the top wiper, the
 // most the rail was measured to reach) and reported (clamped: true) -- the same
@@ -204,7 +413,7 @@ async function lutSetV(chan, magV) {
   }
   const w = hardcodedWiper(chan, magV);
   const j = await dsWrite(HV_V_CH[chan].ds, w);
-  return { ...j, ok: j.ok, wiper: w, expectV: -(w / 127 * HV_FULL_V[chan]), clamped: false,
+  return { ...j, ok: j.ok, wiper: w, expectV: -(w / DS3502_WIPER_MAX * HV_FULL_V[chan]), clamped: false,
            method: 'formula(no-LUT)' };
 }
 // Safe teardown: zero the voltage wiper (replaces the old hv-clear-target).
@@ -216,7 +425,7 @@ async function lutMeasV(chan, samples = 3) {
     const a = await readAds();
     const v = a && a.ok ? a[HV_V_CH[chan].ads] : null;
     if (v != null) { sum += +v; n++; }
-    await tSleep(80);
+    await tSleep(ADS_SAMPLE_GAP_MS);
   }
   return n ? sum / n : null;
 }
@@ -224,15 +433,15 @@ async function lutMeasV(chan, samples = 3) {
 // voltage at each, and build + save the LUT. Requires HV already enabled on the
 // channel (we refuse to silently energise). onStep(i, total, wiper, v) for UI.
 async function lutCalibrate(chan, opts = {}) {
-  const steps = Math.max(2, opts.steps || 10);
-  const settleMs = opts.settleMs || 700;
+  const steps = Math.max(2, opts.steps || LUT_DEFAULT_STEPS);
+  const settleMs = opts.settleMs || LUT_DEFAULT_SETTLE_MS;
   const onStep = opts.onStep || (() => {});
   const isAbort = opts.isAbort || (() => false);
   const st = await tGetJ(`/api/stm32/hv-status`);
   const on = st && st.ok && (chan === 'focus' ? st.focus_on : st.emission_on);
   if (!on) return { ok: false, error: `enable ${chan} HV first (sweep won't energise it)` };
   const wipers = [];
-  for (let i = 0; i <= steps; i++) wipers.push(Math.round((i / steps) * 127));
+  for (let i = 0; i <= steps; i++) wipers.push(Math.round((i / steps) * DS3502_WIPER_MAX));
   const points = [];
   try {
     for (let i = 0; i < wipers.length; i++) {
@@ -259,7 +468,7 @@ async function lutCalibrate(chan, opts = {}) {
 // Set HV (LUT or formula fallback) and let it settle. Returns true if the wiper
 // write succeeded (via either path) — callers MUST check this before enabling HV
 // or firing, so a failed DS3502 write never leaves HV at an unknown setpoint.
-async function setHvAndWait(chan, magV, timeoutMs = 8000) {
+async function setHvAndWait(chan, magV, timeoutMs = HV_SET_TIMEOUT_MS) {
   const r = await lutSetV(chan, magV);
   if (!r.ok) { tMsg(`HV ${chan} not set — DS3502 wiper write failed (${r.error || r.status || '?'}).`, 'bad'); return false; }
   if (r.clamped) {
@@ -267,7 +476,7 @@ async function setHvAndWait(chan, magV, timeoutMs = 8000) {
   } else if (r.method !== 'lut') {
     tMsg(`⚠ ${chan} −${Math.abs(magV)} V set via formula (wiper ${r.wiper}) — no LUT; Calibrate for accuracy.`, 'bad');
   }
-  await tSleep(Math.min(timeoutMs, 600));                    // direct wiper settles fast
+  await tSleep(Math.min(timeoutMs, HV_WIPER_SETTLE_MS));                    // direct wiper settles fast
   return true;
 }
 async function pulseCursor() { const j = await tGetJ('/api/pulse-events?since=0'); return (j && j.last_id) || 0; }
@@ -281,11 +490,11 @@ async function fireAndMeasure(cur, ctrl, ch, pos, widthUs) {
   await firePulse(ctrl, ch, pos, widthUs);
   // Poll until a NEW event (id > cursor) lands rather than a single fixed wait —
   // a slow EVT_PULSE would otherwise read 0 mA and look like "no emission".
-  const settle = Math.max(60, widthUs / 1000 + 120);
-  const deadline = Date.now() + settle + 400;
+  const settle = Math.max(PULSE_EVENT_MIN_WAIT_MS, widthUs / US_PER_MS + PULSE_EVENT_MARGIN_MS);
+  const deadline = Date.now() + settle + PULSE_EVENT_EXTRA_MS;
   let evs = [];
   do {
-    await tSleep(60);
+    await tSleep(PULSE_EVENT_POLL_MS);
     const j = await tGetJ(`/api/pulse-events?since=${cur.id}`);
     evs = (j && j.events) || [];
     if (evs.length) { cur.id = (j.last_id != null) ? j.last_id : evs[evs.length - 1].id; break; }
@@ -368,55 +577,56 @@ async function runTest(fn, needHv) {
 }
 
 // ---- plots ------------------------------------------------------------------
+/** Bar colours per classification (ok/short/open/leak/skip/none). source: design choice. unit: CSS colour */
 const BAR_COLOR = { ok: '#3fb6a0', short: '#ff5d5d', open: '#f2c14e', leak: '#b07ce8', skip: '#5a6470', none: '#2a343c' };
 function drawBars(canvasId, items, opt) {
   const c = $t(canvasId); if (!c) return;
-  const W = c.width = c.clientWidth || 680, H = c.height = 132, ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, W, H); ctx.fillStyle = '#070b0e'; ctx.fillRect(0, 0, W, H);
-  const padL = 38, padB = 16, padT = 8;
+  const wPx = c.width = c.clientWidth || PLOT_DEFAULT_W_PX, hPx = c.height = PLOT_H_PX, ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, wPx, hPx); ctx.fillStyle = '#070b0e'; ctx.fillRect(0, 0, wPx, hPx);
+  const padL = PLOT_PAD_LEFT_PX, padB = PLOT_PAD_BOTTOM_PX, padT = PLOT_PAD_TOP_PX;
   const finite = items.filter((b) => isFinite(b.value)).map((b) => b.value);
-  const yMax = opt.yMax || Math.max(0.001, ...finite) * 1.15 || 1;
-  const x0 = padL, y0 = H - padB, plotW = W - padL - 6, plotH = H - padB - padT;
-  ctx.strokeStyle = '#243038'; ctx.beginPath(); ctx.moveTo(x0, padT); ctx.lineTo(x0, y0); ctx.lineTo(W - 4, y0); ctx.stroke();
+  const yMax = opt.yMax || Math.max(PLOT_MIN_SPAN, ...finite) * PLOT_Y_HEADROOM || 1;
+  const x0 = padL, y0 = hPx - padB, plotW = wPx - padL - PLOT_PAD_RIGHT_PX, plotH = hPx - padB - padT;
+  ctx.strokeStyle = '#243038'; ctx.beginPath(); ctx.moveTo(x0, padT); ctx.lineTo(x0, y0); ctx.lineTo(wPx - 4, y0); ctx.stroke();
   ctx.fillStyle = '#8b97a0'; ctx.font = '9px monospace'; ctx.textAlign = 'right';
   for (let t = 0; t <= 2; t++) {
     const v = yMax * t / 2, y = y0 - (v / yMax) * plotH;
     ctx.fillText(opt.fmt ? opt.fmt(v) : v.toFixed(2), x0 - 3, y + 3);
-    if (t) { ctx.strokeStyle = '#141c22'; ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(W - 4, y); ctx.stroke(); }
+    if (t) { ctx.strokeStyle = '#141c22'; ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(wPx - 4, y); ctx.stroke(); }
   }
-  ctx.textAlign = 'left'; ctx.fillText(opt.yLabel || '', x0 + 2, padT + 8);
-  const bw = plotW / 96;
+  ctx.textAlign = 'left'; ctx.fillText(opt.yLabel || '', x0 + 2, padT + PLOT_LABEL_DY_PX);
+  const bw = plotW / CT.N_FILAMENTS;
   for (const b of items) {
     const open = !isFinite(b.value), v = open ? yMax : Math.min(b.value, yMax);
     const h = Math.max(open || b.cls === 'short' ? 3 : 1, (v / yMax) * plotH);
     ctx.fillStyle = BAR_COLOR[b.cls] || BAR_COLOR.none;
-    ctx.fillRect(x0 + b.f * bw + 0.5, y0 - h, Math.max(1, bw - 0.6), h);
+    ctx.fillRect(x0 + b.f * bw + 0.5, y0 - h, Math.max(1, bw - BAR_GAP_PX), h);
   }
   ctx.fillStyle = '#566069'; ctx.textAlign = 'center';
-  for (let f = 0; f <= 95; f += 12) ctx.fillText(String(f), x0 + (f + 0.5) * bw, H - 5);
+  for (let f = 0; f <= CT.N_FILAMENTS - 1; f += BAR_TICK_STEP_F) ctx.fillText(String(f), x0 + (f + 0.5) * bw, hPx - PLOT_XLABEL_DY_PX);
 }
 // line plot for a live x/y curve (calibration: Ie vs heat A; impedance: V vs I)
 function drawCurve(canvasId, pts, opt) {
   const c = $t(canvasId); if (!c) return;
-  const W = c.width = c.clientWidth || 680, H = c.height = 132, ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, W, H); ctx.fillStyle = '#070b0e'; ctx.fillRect(0, 0, W, H);
-  const padL = 38, padB = 16, padT = 8, x0 = padL, y0 = H - padB, plotW = W - padL - 6, plotH = H - padB - padT;
+  const wPx = c.width = c.clientWidth || PLOT_DEFAULT_W_PX, hPx = c.height = PLOT_H_PX, ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, wPx, hPx); ctx.fillStyle = '#070b0e'; ctx.fillRect(0, 0, wPx, hPx);
+  const padL = PLOT_PAD_LEFT_PX, padB = PLOT_PAD_BOTTOM_PX, padT = PLOT_PAD_TOP_PX, x0 = padL, y0 = hPx - padB, plotW = wPx - padL - PLOT_PAD_RIGHT_PX, plotH = hPx - padB - padT;
   const xMin = opt.xMin || 0;
-  const xMax = opt.xMax || Math.max(0.001, ...pts.map((p) => p.x)) * 1.05;
-  const yMax = Math.max(0.001, ...pts.map((p) => p.y)) * 1.15;
-  ctx.strokeStyle = '#243038'; ctx.beginPath(); ctx.moveTo(x0, padT); ctx.lineTo(x0, y0); ctx.lineTo(W - 4, y0); ctx.stroke();
+  const xMax = opt.xMax || Math.max(PLOT_MIN_SPAN, ...pts.map((p) => p.x)) * PLOT_X_HEADROOM;
+  const yMax = Math.max(PLOT_MIN_SPAN, ...pts.map((p) => p.y)) * PLOT_Y_HEADROOM;
+  ctx.strokeStyle = '#243038'; ctx.beginPath(); ctx.moveTo(x0, padT); ctx.lineTo(x0, y0); ctx.lineTo(wPx - 4, y0); ctx.stroke();
   ctx.fillStyle = '#8b97a0'; ctx.font = '9px monospace';
-  ctx.textAlign = 'right'; ctx.fillText(yMax.toFixed(yMax < 10 ? 2 : 0), x0 - 3, padT + 6); ctx.fillText('0', x0 - 3, y0);
-  ctx.textAlign = 'left'; ctx.fillText(opt.yLabel || '', x0 + 2, padT + 8);
-  const xFmt = (v) => (xMax >= 100 ? v.toFixed(0) : v.toFixed(2));
-  ctx.textAlign = 'center'; ctx.fillText(xFmt(xMax) + ' ' + (opt.xUnit || 'A'), W - 22, H - 5);
-  if (xMin) { ctx.textAlign = 'left'; ctx.fillText(xFmt(xMin), x0 + 2, H - 5); }
-  const X = (x) => x0 + ((x - xMin) / (xMax - xMin)) * plotW, Y = (y) => y0 - (y / yMax) * plotH;
-  ctx.strokeStyle = '#3fb6a0'; ctx.lineWidth = 1.4; ctx.beginPath();
-  pts.forEach((p, i) => { i ? ctx.lineTo(X(p.x), Y(p.y)) : ctx.moveTo(X(p.x), Y(p.y)); });
+  ctx.textAlign = 'right'; ctx.fillText(yMax.toFixed(yMax < PLOT_Y_2DP_BELOW ? 2 : 0), x0 - 3, padT + PLOT_YTOP_LABEL_DY_PX); ctx.fillText('0', x0 - 3, y0);
+  ctx.textAlign = 'left'; ctx.fillText(opt.yLabel || '', x0 + 2, padT + PLOT_LABEL_DY_PX);
+  const xFmt = (v) => (xMax >= PLOT_X_INT_FROM ? v.toFixed(0) : v.toFixed(2));
+  ctx.textAlign = 'center'; ctx.fillText(xFmt(xMax) + ' ' + (opt.xUnit || 'A'), wPx - PLOT_XMAX_LABEL_INSET_PX, hPx - PLOT_XLABEL_DY_PX);
+  if (xMin) { ctx.textAlign = 'left'; ctx.fillText(xFmt(xMin), x0 + 2, hPx - PLOT_XLABEL_DY_PX); }
+  const xPx = (x) => x0 + ((x - xMin) / (xMax - xMin)) * plotW, yPx = (y) => y0 - (y / yMax) * plotH;
+  ctx.strokeStyle = '#3fb6a0'; ctx.lineWidth = CURVE_LINE_PX; ctx.beginPath();
+  pts.forEach((p, i) => { i ? ctx.lineTo(xPx(p.x), yPx(p.y)) : ctx.moveTo(xPx(p.x), yPx(p.y)); });
   ctx.stroke();
   ctx.fillStyle = '#f2c14e';
-  for (const p of pts) { ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), 2.5, 0, 7); ctx.fill(); }
+  for (const p of pts) { ctx.beginPath(); ctx.arc(xPx(p.x), yPx(p.y), CURVE_DOT_RADIUS_PX, 0, CURVE_DOT_ARC_END_RAD); ctx.fill(); }
 }
 
 // least-squares fit V = (a·I² + R0)·I = a·I³ + R0·I → R0 = cold resistance (Ω),
@@ -450,7 +660,7 @@ function testResult(elId, opts) {
   const counts = (opts.counts || []).map((c) =>
     `<span class="tr-count${c.bad ? ' bad' : ''}">${c.n} ${c.label}</span>`).join('');
   const flag = (opts.flagged && opts.flagged.length)
-    ? `<div class="tr-flagged">${opts.flagged.slice(0, 30).join(' · ')}${opts.flagged.length > 30 ? ` · +${opts.flagged.length - 30} more` : ''}</div>`
+    ? `<div class="tr-flagged">${opts.flagged.slice(0, FLAGGED_LIST_MAX).join(' · ')}${opts.flagged.length > FLAGGED_LIST_MAX ? ` · +${opts.flagged.length - FLAGGED_LIST_MAX} more` : ''}</div>`
     : '';
   el.className = 'summary tr' + (opts.pass === false ? ' bad' : '');
   el.innerHTML = `<div class="tr-head">${badge} <b>${opts.title}</b> ${counts}</div>`
@@ -458,8 +668,8 @@ function testResult(elId, opts) {
 }
 
 async function test1() {
-  const settle = Math.max(0, parseInt($t('t1Settle').value, 10) || 3) * 1000;
-  const shortR = parseFloat($t('t1Short').value) || 0.05, openMa = parseFloat($t('t1OpenMa').value) || 10;
+  const settle = Math.max(0, parseInt($t('t1Settle').value, DECIMAL_RADIX) || 3) * MS_PER_S;
+  const shortR = parseFloat($t('t1Short').value) || T1_SHORT_R_DEFAULT_OHM, openMa = parseFloat($t('t1OpenMa').value) || T1_OPEN_MA_DEFAULT_MA;
   tMsg('Setting all filaments to STANDBY (0.8 V)…');
   const p = await prepPost({ state: 3 });
   // STANDBY can fail per-filament when a power channel is bad. Don't abort the
@@ -473,14 +683,14 @@ async function test1() {
     tMsg(`Standby failed on all filaments — ${why}.`, 'bad'); return;
   }
   if (prepFailed.size) tMsg(`⚠ Standby failed on ${prepFailed.size} filament(s) — skipping, will report. Settling…`, 'bad');
-  for (let s = settle; s > 0 && !abortFlag; s -= 500) { tMsg(`Settling at standby… ${(s / 1000).toFixed(1)} s`); await tSleep(Math.min(500, s)); }
+  for (let s = settle; s > 0 && !abortFlag; s -= STANDBY_COUNTDOWN_STEP_MS) { tMsg(`Settling at standby… ${(s / MS_PER_S).toFixed(1)} s`); await tSleep(Math.min(STANDBY_COUNTDOWN_STEP_MS, s)); }
   if (abortFlag) { tMsg('Aborted.'); return; }
   tMsg('Reading INA219 V/I…');
   const fmap = await loadFilMap(); const items = []; const bad = []; const skipped = []; let okN = 0;
   for (const cid of [1, 2]) {
     const j = await tGetJ(`/api/board-snapshot?controller=${cid}`); if (!j.ok) continue;
     const byBoard = {}; (j.boards || []).forEach((b) => { byBoard[`${b.channel}.${b.mux_port}`] = b; });
-    for (let f = 0; f < 96; f++) {
+    for (let f = 0; f < CT.N_FILAMENTS; f++) {
       const m = fmap[f]; if (!m || m.ctrl !== cid) continue;
       if (prepFailed.has(f)) { items.push({ f, value: 0, cls: 'skip' }); skipped.push(`F${f}`); continue; }
       const b = byBoard[`${m.ch}.${m.pos}`]; if (!b || !b.present) continue;
@@ -490,7 +700,7 @@ async function test1() {
       if (b.bus_mV == null || b.current_mA == null || b.age_ms == null || b.age_ms > settle) {
         items.push({ f, value: 0, cls: 'skip' }); skipped.push(`F${f} (no fresh reading)`); continue;
       }
-      const mA = b.current_mA, V = b.bus_mV / 1000, R = mA > 0 ? V / (mA / 1000) : Infinity;
+      const mA = b.current_mA, V = b.bus_mV / MV_PER_V, R = mA > 0 ? V / (mA / MA_PER_A) : Infinity;
       let cls;
       if (b.tps_fault || R < shortR) { cls = 'short'; bad.push(`F${f}: SHORT`); }
       else if (mA < openMa) { cls = 'open'; bad.push(`F${f}: OPEN`); }
@@ -518,10 +728,10 @@ async function test1() {
 // read ADS1115 — 12 scans total. Phase 2: per-bit scan on any suspect channel.
 // HV-on window per measurement ≈ settleMs + one ADS1115 read (~100 ms total).
 async function test2() {
-  const magV = Math.abs(parseFloat($t('t2V').value) || 30);
-  const limMa = parseFloat($t('t2Lim').value) || 30;
-  const settleMs = Math.max(30, parseInt($t('t2Width').value, 10) || 60);
-  const thr = parseFloat($t('t2Thr').value) || 5;
+  const magV = Math.abs(parseFloat($t('t2V').value) || T2_V_DEFAULT_V);
+  const limMa = parseFloat($t('t2Lim').value) || T2_LIMIT_DEFAULT_MA;
+  const settleMs = Math.max(MIN_SETTLE_MS, parseInt($t('t2Width').value, DECIMAL_RADIX) || T2_SETTLE_DEFAULT_MS);
+  const thr = parseFloat($t('t2Thr').value) || T2_THR_DEFAULT_MA;
 
   const fmap = await loadFilMap();
 
@@ -556,7 +766,7 @@ async function test2() {
     if (!(await setHvAndWait('emission', magV))) return;
     await setEmiLimit(limMa);
     if (!emWasOn) await hvEnable('emission', true);
-    await tSleep(200);
+    await tSleep(EMISSION_SETTLE_MS);
 
     // ── Phase 1: channel scan (all bits on simultaneously) ──────────────────
     tMsg(`Phase 1 — ${chanList.length} channel scans…`);
@@ -642,11 +852,11 @@ async function test2() {
 // judged by how far it moved focus from that baseline toward the emission
 // voltage -- leak if it covered at least `leak %` of the distance.
 async function test3() {
-  const emV = Math.abs(parseFloat($t('t3V').value) || 30);
-  const settleMs = Math.max(30, parseInt($t('t3Width').value, 10) || 200);
-  const frac = Math.min(1, Math.max(0.05, (parseFloat($t('t3VThr').value) || 80) / 100));
-  const limitMa = Math.max(1, parseFloat($t('t3Limit').value) || 20);
-  if (emV > 350) { tMsg(`emission ${emV} V is above the 350 V rail`, 'bad'); return; }
+  const emV = Math.abs(parseFloat($t('t3V').value) || T3_V_DEFAULT_V);
+  const settleMs = Math.max(MIN_SETTLE_MS, parseInt($t('t3Width').value, DECIMAL_RADIX) || T3_SETTLE_DEFAULT_MS);
+  const frac = Math.min(1, Math.max(T3_FRAC_MIN, (parseFloat($t('t3VThr').value) || T3_LEAK_THR_DEFAULT_PCT) / PERCENT));
+  const limitMa = Math.max(1, parseFloat($t('t3Limit').value) || T3_LIMIT_DEFAULT_MA);
+  if (emV > HV_FULL_V.emission) { tMsg(`emission ${emV} V is above the 350 V rail`, 'bad'); return; }
   // Never write a setpoint over a rail someone else left live.
   if (await hvIsOn('emission')) { tMsg('Emission is already ON — turn it off first; this test sets its own voltage.', 'bad'); return; }
   if (await hvIsOn('focus')) { tMsg('Focus is ON — turn it off first; this test needs focus OFF.', 'bad'); return; }
@@ -664,7 +874,7 @@ async function test3() {
     for (let i = 0; i < n; i++) {
       const a = await readAds();
       if (a && a.ok && a.focus_v != null && a.emiss_v != null) { sf += Math.abs(+a.focus_v); se += Math.abs(+a.emiss_v); k++; }
-      if (i < n - 1) await tSleep(60);
+      if (i < n - 1) await tSleep(T3_GRID_GAP_MS);
     }
     return k ? { foc: sf / k, em: se / k } : null;
   };
@@ -672,7 +882,7 @@ async function test3() {
   let prepped = [];
   const items = [], leaks = [], results = {};
   let base0 = null, base1 = null, railRead = null, nLeak = 0, nOk = 0, nSkip = 0;
-  drawBars('t3Plot', [], { yLabel: 'Vfocus (V)', yMax: emV * 1.1, fmt: (v) => v.toFixed(1) });
+  drawBars('t3Plot', [], { yLabel: 'Vfocus (V)', yMax: emV * FOCUS_PLOT_HEADROOM, fmt: (v) => v.toFixed(1) });
 
   try {
     // Cold, on the iso rail: STOP then SLEEP (never skip a step). No heating.
@@ -689,9 +899,9 @@ async function test3() {
     tMsg(`Emission → −${emV} V (limit ${limitMa} mA), focus OFF…`);
     if (!(await setHvAndWait('emission', emV))) return;
     await hvEnable('emission', true);
-    await tSleep(500);
+    await tSleep(HV_RAIL_SETTLE_MS);
     railRead = await lutMeasV('emission', 3);
-    if (railRead == null || Math.abs(railRead) < 0.9 * emV || Math.abs(railRead) > 1.1 * emV) {
+    if (railRead == null || Math.abs(railRead) < HV_RAIL_TOL_LOW * emV || Math.abs(railRead) > HV_RAIL_TOL_HIGH * emV) {
       tMsg(`Emission rail did not reach −${emV} V (read ${railRead == null ? 'nothing' : railRead.toFixed(1) + ' V'}) — not scanning. `
         + 'Check the emission current limit and the HV LUT.', 'bad');
       return;
@@ -709,7 +919,7 @@ async function test3() {
       const r = (on && on.ok) ? await readBoth(2) : null;
       await hvOffChecked(m.ctrl, m.ch, m.pos);
       const span = r ? r.em - base0.foc : 0;           // what a full leak would add
-      if (!on || !on.ok || !r || span < 5) {
+      if (!on || !on.ok || !r || span < T3_MIN_SPAN_V) {
         const why = !on || !on.ok ? `switch command failed (${(on && on.error) || 'no reply'})`
           : !r ? 'ADS1115 read failed' : `emission ${r.em.toFixed(1)} V too close to the focus baseline to judge`;
         results[f] = { verdict: 'unmeasured', reason: why };
@@ -720,10 +930,10 @@ async function test3() {
         const leak = ratio >= frac;
         results[f] = { focus_v: +r.foc.toFixed(1), emission_v: +r.em.toFixed(1), ratio: +ratio.toFixed(3), verdict: leak ? 'leak' : 'ok' };
         items.push({ f, value: r.foc, cls: leak ? 'leak' : 'ok' });
-        if (leak) { nLeak++; leaks.push(`F${f} (${filBoard(m)}): focus ${r.foc.toFixed(1)} V vs emission ${r.em.toFixed(1)} V (${Math.round(ratio * 100)}%)`); }
+        if (leak) { nLeak++; leaks.push(`F${f} (${filBoard(m)}): focus ${r.foc.toFixed(1)} V vs emission ${r.em.toFixed(1)} V (${Math.round(ratio * PERCENT)}%)`); }
         else nOk++;
       }
-      drawBars('t3Plot', items, { yLabel: 'Vfocus (V)', yMax: emV * 1.1, fmt: (v) => v.toFixed(1) });
+      drawBars('t3Plot', items, { yLabel: 'Vfocus (V)', yMax: emV * FOCUS_PLOT_HEADROOM, fmt: (v) => v.toFixed(1) });
     }
     base1 = await readBoth(3);
   } finally {
@@ -736,13 +946,13 @@ async function test3() {
   // A focus reading that did not come back to its baseline after the scan means
   // the per-filament readings were riding on something else: say so.
   const drift = base1 ? base1.foc - base0.foc : null;
-  const driftBad = drift == null || Math.abs(drift) > 0.25 * Math.max(5, (railRead ? Math.abs(railRead) : emV) - base0.foc);
+  const driftBad = drift == null || Math.abs(drift) > T3_DRIFT_FRAC * Math.max(T3_DRIFT_FLOOR_V, (railRead ? Math.abs(railRead) : emV) - base0.foc);
   testResult('t3Result', {
     title: 'Focus leak scan', pass: nLeak === 0 && nSkip === 0 && !driftBad && fils.length > 0,
     counts: [{ n: fils.length, label: 'tested' }, { n: nOk, label: 'ok' },
              { n: nLeak, label: 'leak', bad: nLeak > 0 }, { n: nSkip, label: 'unmeasured', bad: nSkip > 0 }],
     note: `emission −${emV} V (read ${railRead == null ? '?' : Math.abs(railRead).toFixed(1)} V) @ ${limitMa} mA · focus baseline `
-      + `${base0.foc.toFixed(1)} → ${base1 ? base1.foc.toFixed(1) : '?'} V after · leak ≥ ${Math.round(frac * 100)}% of the way to emission`
+      + `${base0.foc.toFixed(1)} → ${base1 ? base1.foc.toFixed(1) : '?'} V after · leak ≥ ${Math.round(frac * PERCENT)}% of the way to emission`
       + (driftBad ? ' · ⚠ focus baseline did not return — results unreliable' : ''),
     flagged: leaks,
   });
@@ -775,16 +985,16 @@ function fitLine(pts) {
   return { a, b, r2: ssTot > 0 ? 1 - ssRes / ssTot : 0 };
 }
 async function test4() {
-  const vStart = Math.abs(parseFloat($t('t4VStart').value) || 50);
-  const vStep = Math.abs(parseFloat($t('t4VStep').value) || 10);
-  const nV = Math.max(3, parseInt($t('t4N').value, 10) || 4);
-  const limitMa = Math.max(1, parseFloat($t('t4Limit').value) || 30);
-  const widthUs = parseInt($t('t4Width').value, 10) || 1000;
-  const shots = Math.max(1, parseInt($t('t4Shots').value, 10) || 3);
-  const rNom = parseFloat($t('t4RNom').value) || 100;      // kΩ
-  const tol = (parseFloat($t('t4Tol').value) || 35) / 100;
+  const vStart = Math.abs(parseFloat($t('t4VStart').value) || T4_VSTART_DEFAULT_V);
+  const vStep = Math.abs(parseFloat($t('t4VStep').value) || T4_VSTEP_DEFAULT_V);
+  const nV = Math.max(3, parseInt($t('t4N').value, DECIMAL_RADIX) || 4);
+  const limitMa = Math.max(1, parseFloat($t('t4Limit').value) || T4_LIMIT_DEFAULT_MA);
+  const widthUs = parseInt($t('t4Width').value, DECIMAL_RADIX) || T4_WIDTH_DEFAULT_US;
+  const shots = Math.max(1, parseInt($t('t4Shots').value, DECIMAL_RADIX) || 3);
+  const rNom = parseFloat($t('t4RNom').value) || T4_RNOM_DEFAULT_KOHM;      // kΩ
+  const tol = (parseFloat($t('t4Tol').value) || T4_TOL_DEFAULT_PCT) / PERCENT;
   const volts = Array.from({ length: nV }, (_, i) => vStart + i * vStep);
-  if (volts[volts.length - 1] > 350) { tMsg(`top voltage ${volts[volts.length - 1]} V is above the 350 V rail`, 'bad'); return; }
+  if (volts[volts.length - 1] > HV_FULL_V.emission) { tMsg(`top voltage ${volts[volts.length - 1]} V is above the 350 V rail`, 'bad'); return; }
   // Never write a setpoint over a rail someone else left live.
   if (await hvIsOn('emission')) { tMsg('Emission is already ON — turn it off first; this test sets its own voltages.', 'bad'); return; }
   if (await anyRunning()) { tMsg('A schedule is running — not testing now.', 'bad'); return; }
@@ -807,16 +1017,16 @@ async function test4() {
     prepped = fils.slice();
     for (const f of fils) pts[f] = [];
     await setEmiLimit(limitMa);
-    await pulseArm(); await tSleep(150);
+    await pulseArm(); await tSleep(PULSE_ARM_SETTLE_MS);
     for (let vi = 0; vi < volts.length; vi++) {
       if (abortFlag) { tMsg('Aborted.'); break; }
       const v = volts[vi];
       tMsg(`Emission → −${v} V (limit ${limitMa} mA)…`);
       if (!(await setHvAndWait('emission', v))) return;
-      if (vi === 0) { await hvEnable('emission', true); await tSleep(500); }
+      if (vi === 0) { await hvEnable('emission', true); await tSleep(HV_RAIL_SETTLE_MS); }
       const meas = await lutMeasV('emission', 3);
       railV.push({ set: v, read: meas });
-      if (meas == null || Math.abs(meas) < 0.9 * v || Math.abs(meas) > 1.1 * v) {
+      if (meas == null || Math.abs(meas) < HV_RAIL_TOL_LOW * v || Math.abs(meas) > HV_RAIL_TOL_HIGH * v) {
         tMsg(`Rail did not reach −${v} V (read ${meas == null ? 'nothing' : meas.toFixed(1) + ' V'}) — stopping the sweep. `
           + 'Check the emission current limit and the HV LUT.', 'bad');
         break;
@@ -854,9 +1064,9 @@ async function test4() {
     if (fit) {
       rK = fit.a > 0 ? 1 / fit.a : Infinity;            // mA/V -> kΩ
       vf = fit.a > 0 ? -fit.b / fit.a : null;
-      const iTop = p[p.length - 1][1], iExp = (p[p.length - 1][0] - 1.4) / rNom;
-      if (!(fit.a > 0) || rK > 5 * rNom || iTop < 0.2 * iExp) { cls = 'open'; note = 'not conducting'; nDead++; }
-      else if (Math.abs(rK - rNom) <= tol * rNom && fit.r2 >= 0.9) { cls = 'ok'; note = null; nOk++; }
+      const iTop = p[p.length - 1][1], iExp = (p[p.length - 1][0] - T4_DIODE_DROP_V) / rNom;
+      if (!(fit.a > 0) || rK > T4_OPEN_R_FACTOR * rNom || iTop < T4_OPEN_I_FRAC * iExp) { cls = 'open'; note = 'not conducting'; nDead++; }
+      else if (Math.abs(rK - rNom) <= tol * rNom && fit.r2 >= T4_MIN_R2) { cls = 'ok'; note = null; nOk++; }
       else { cls = rK < rNom ? 'short' : 'open'; note = `R ${rK.toFixed(0)} kΩ, r² ${fit.r2.toFixed(2)}`; nOdd++; }
     } else nSkip++;
     fits[f] = { points: p, r_kohm: rK != null && isFinite(rK) ? +rK.toFixed(1) : null,
@@ -870,7 +1080,7 @@ async function test4() {
     counts: [{ n: fils.length, label: 'tested' }, { n: nOk, label: 'ok' },
              { n: nDead, label: 'not conducting', bad: nDead > 0 }, { n: nOdd, label: 'R off', bad: nOdd > 0 },
              { n: nSkip, label: 'unmeasured', bad: nSkip > 0 }],
-    note: `${volts.join('/')} V · nominal ${rNom} kΩ ±${Math.round(tol * 100)}% · rail read ${railV.map((r) => r.read == null ? '?' : Math.abs(r.read).toFixed(0)).join('/')} V`,
+    note: `${volts.join('/')} V · nominal ${rNom} kΩ ±${Math.round(tol * PERCENT)}% · rail read ${railV.map((r) => r.read == null ? '?' : Math.abs(r.read).toFixed(0)).join('/')} V`,
     flagged,
   });
   const save = await tPostJ('/api/calibration/save', { name: 'emission_path_req',
@@ -887,9 +1097,9 @@ async function test5() {
   const num = (id) => { const v = $t(id).value.trim(); return v === '' ? null : Number(v); };
   const body = {
     action: 'start', first: num('t5First'), last: num('t5Last'),
-    start_ma: num('t5From') ?? 1800, end_ma: num('t5To') || 2500,
-    pulses: num('t5Shots') || 40, pulse_gap_ms: num('t5Gap') || 100, width_us: num('t5Width') || 1000,
-    emission_v: Math.abs(num('t5V') || 200), limit_ma: num('t5Limit') || 55, idle_ma: num('t5Idle') ?? 1200,
+    start_ma: num('t5From') ?? T5_FROM_DEFAULT_MA, end_ma: num('t5To') || T5_TO_DEFAULT_MA,
+    pulses: num('t5Shots') || T5_SHOTS_DEFAULT, pulse_gap_ms: num('t5Gap') || T5_GAP_DEFAULT_MS, width_us: num('t5Width') || T5_WIDTH_DEFAULT_US,
+    emission_v: Math.abs(num('t5V') || T5_V_DEFAULT_V), limit_ma: num('t5Limit') || T5_LIMIT_DEFAULT_MA, idle_ma: num('t5Idle') ?? T5_IDLE_DEFAULT_MA,
     focus_on: $t('t5FocusOn').checked, focus_v: Math.abs(num('t5FocusV') || 0),
   };
   const range = body.first == null && body.last == null ? 'every live filament'
@@ -906,7 +1116,7 @@ async function test5() {
     tMsg('Calibration: emission rail coming up…');
     let j = null;
     for (;;) {
-      await tSleep(1000);
+      await tSleep(T5_POLL_MS);
       if (abortFlag && !abortSent) { abortSent = true; await tPostJ('/api/tests/emission-cal', { action: 'abort' }); }
       j = await tGetJ('/api/tests/emission-cal');
       if (!j || !j.ok) continue;
@@ -915,7 +1125,7 @@ async function test5() {
       if (f != null) {
         const pts = shots.filter((p) => p.filament === f && p.usable && p.heat_mA != null && p.emission_ma != null)
           .map((p) => ({ x: p.heat_mA, y: Math.max(0, p.emission_ma) })).sort((a, b) => a.x - b.x);
-        drawCurve('t5Plot', pts, { xMin: Math.max(0, body.start_ma - 100), xMax: body.end_ma + 100, xUnit: 'mA',
+        drawCurve('t5Plot', pts, { xMin: Math.max(0, body.start_ma - T5_PLOT_MARGIN_MA), xMax: body.end_ma + T5_PLOT_MARGIN_MA, xUnit: 'mA',
           yLabel: `Ie (mA) · F${f}` });
       }
       if (!j.running) break;
@@ -949,11 +1159,11 @@ async function test5() {
 // 6 — Impedance sweep per filament (reuses power.js measureImpedance + fit)
 // =========================================================================
 async function test6() {
-  const startMv = 800;
-  const endMv = Math.round(Math.min(15, Math.max(0.9, parseFloat($t('t6End').value) || 1.5)) * 1000);
-  const stepMv = Math.round(Math.min(2, Math.max(0.02, parseFloat($t('t6Step').value) || 0.1)) * 1000);
-  const dwell = Math.max(100, Math.round((parseFloat($t('t6Dwell').value) || 1.5) * 1000));
-  const shortR = parseFloat($t('t6Short').value) || 0.02;
+  const startMv = T6_START_MV;
+  const endMv = Math.round(Math.min(T6_END_MAX_V, Math.max(T6_END_MIN_V, parseFloat($t('t6End').value) || T6_END_DEFAULT_V)) * MV_PER_V);
+  const stepMv = Math.round(Math.min(2, Math.max(T6_STEP_MIN_V, parseFloat($t('t6Step').value) || T6_STEP_DEFAULT_V)) * MV_PER_V);
+  const dwell = Math.max(T6_DWELL_MIN_MS, Math.round((parseFloat($t('t6Dwell').value) || T6_DWELL_DEFAULT_S) * MS_PER_S));
+  const shortR = parseFloat($t('t6Short').value) || T6_SHORT_R_DEFAULT_OHM;
   const fmap = await loadFilMap(), fils = Object.keys(fmap).map(Number).sort((a, b) => a - b);
   const curves = {}, r0s = {}, bars = []; let done = 0;
   const params = { startMv, endMv, stepMv, dwellMs: dwell };
@@ -963,12 +1173,12 @@ async function test6() {
       const f = fils[i], m = fmap[f]; const pts = []; curves[f] = [];
       for (let mv = startMv; mv <= endMv && !abortFlag; mv += stepMv) {
         tMsg(`Impedance: F${f} (${i + 1}/${fils.length}) @ ${mv} mV…`);
-        await setState(m.ctrl, m.ch, m.pos, 6, mv);               // VOLTAGE mode
+        await setState(m.ctrl, m.ch, m.pos, STATE_VOLTAGE, mv);
         await tSleep(dwell);
         const r = await tPostJ('/api/cmd', { controller: m.ctrl, command: 'CH_GET_INA219', channel: m.ch, mux_port: m.pos });
         const d = r && r.response && r.response.decoded;
         if (d && d.present && d.current_mA > 0) {
-          const v = d.bus_mV / 1000, iA = d.current_mA / 1000;
+          const v = d.bus_mV / MV_PER_V, iA = d.current_mA / MA_PER_A;
           pts.push({ x: iA, y: v }); curves[f].push({ v: +v.toFixed(4), i: +iA.toFixed(4) });
           drawCurve('t6Curve', pts, { yLabel: `V · F${f}`, xUnit: 'A' });
         }
@@ -976,7 +1186,7 @@ async function test6() {
       await setState(m.ctrl, m.ch, m.pos, 2, 0);                   // SLEEP (heating off) before next
       const fit = fitR0(curves[f]); const R0 = fit ? fit.R0 : null; r0s[f] = R0; done++;
       bars.push({ f, value: R0 == null ? Infinity : R0, cls: R0 == null ? 'open' : (R0 < shortR ? 'short' : 'ok') });
-      drawBars('t6Plot', bars, { yLabel: 'R₀ (Ω)', yMax: 0.6, fmt: (v) => v.toFixed(2) });
+      drawBars('t6Plot', bars, { yLabel: 'R₀ (Ω)', yMax: T6_PLOT_YMAX_OHM, fmt: (v) => v.toFixed(2) });
     }
   } finally {
     for (const f of Object.keys(curves).map(Number)) { const m = fmap[f]; if (m) await setState(m.ctrl, m.ch, m.pos, 2, 0); }
@@ -995,6 +1205,7 @@ async function test6() {
 }
 
 // ---- markup (descriptions live in the title tooltip, not on-screen) ---------
+/** Markup of the whole test suite pane (innerHTML template; descriptions live in title tooltips). source: design choice. unit: HTML */
 const TESTS_HTML = `
   <div class="dead-box">
     <div class="block-title" title="Filaments the backend refuses to power. Mark, clear and annotate them in the Filaments card.">Dead filaments <span class="hint">— managed in the Filaments card</span></div>
@@ -1132,8 +1343,8 @@ const TESTS_HTML = `
 // wrap it in runTest's lease, or the backend job could not take one.
 async function test7() {
   if (!(await guard(false))) return;
-  const ma = parseFloat($t('t7Ma').value) || 1300, secs = parseFloat($t('t7S').value) || 8;
-  const emV = parseFloat($t('t7EmV').value) || 200, foV = parseFloat($t('t7FoV').value) || 350;
+  const ma = parseFloat($t('t7Ma').value) || T7_MA_DEFAULT_MA, secs = parseFloat($t('t7S').value) || T7_SECS_DEFAULT_S;
+  const emV = parseFloat($t('t7EmV').value) || T7_EMV_DEFAULT_V, foV = parseFloat($t('t7FoV').value) || T7_FOV_DEFAULT_V;
   if (!confirm(`Heat-short test: emission −${emV} V and focus −${foV} V ON, then every filament `
     + `heated one at a time at ${ma} mA for ${secs} s. Continue?`)) return;
   abortFlag = false; setRunning(true);
@@ -1141,19 +1352,19 @@ async function test7() {
   try {
     const st = await tPostJ('/api/tests/heat-short', {
       action: 'start', heat_ma: ma, heat_s: secs, emission_v: emV, focus_v: foV,
-      limit_ma: parseFloat($t('t7Limit').value) || 55, stop_on_short: $t('t7Stop').checked });
+      limit_ma: parseFloat($t('t7Limit').value) || T7_LIMIT_DEFAULT_MA, stop_on_short: $t('t7Stop').checked });
     if (!st || !st.ok) { tMsg('Heat-short test not started: ' + ((st && st.error) || 'no reply'), 'bad'); return; }
     tMsg('Heat-short test: rails coming up…');
     let j = null;
     for (;;) {
-      await tSleep(1000);
+      await tSleep(T7_POLL_MS);
       if (abortFlag && !abortSent) { abortSent = true; await tPostJ('/api/tests/heat-short', { action: 'abort' }); }
       j = await tGetJ('/api/tests/heat-short');
       if (!j || !j.ok) continue;
       const rows = j.rows || [];
       drawBars('t7Plot', rows.map((r) => ({ f: r.filament, value: Math.abs(r.focus_v_min || 0),
         cls: r.verdict === 'short' ? 'short' : r.verdict === 'ok' ? 'ok' : 'skip' })),
-      { yLabel: '|focus| min (V)', yMax: foV * 1.1, fmt: (v) => v.toFixed(0) });
+      { yLabel: '|focus| min (V)', yMax: foV * FOCUS_PLOT_HEADROOM, fmt: (v) => v.toFixed(0) });
       const last = rows[rows.length - 1];
       if (j.running) {
         tMsg(`Heat-short: ${rows.length} done${last ? ` · last F${last.filament} ${last.verdict}` : ''}`
@@ -1181,7 +1392,7 @@ async function test7() {
 }
 
 function showTest(n) {
-  for (let i = 1; i <= 7; i++) { const b = $t('testBlock' + i); if (b) b.classList.toggle('show', i === n); }
+  for (let i = 1; i <= TEST_BLOCK_COUNT; i++) { const b = $t('testBlock' + i); if (b) b.classList.toggle('show', i === n); }
   document.querySelectorAll('#testSeg .seg-btn').forEach((x) => x.classList.toggle('active', +x.dataset.test === n));
 }
 

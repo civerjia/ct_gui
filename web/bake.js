@@ -6,14 +6,21 @@
  */
 
 import { getJ, postJ } from './net.js';
+import { DECIMAL_RADIX } from './ct/constants.js';
 
+/** Bake status poll period. source: design choice. unit: ms */
 const POLL_MS = 2000;
+/** Milli-units per unit (form fields are V / A, the API takes mV / mA). source: SI prefix. unit: mV/V */
+const MILLI_PER_UNIT = 1000;
+/** How many of the newest finished turns the table lists. source: design choice. unit: rows */
+const RECENT_ROWS = 12;
 const $b = (id) => document.getElementById(id);
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>"]/g,
   (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const torr = (v) => (v == null ? '—' : Number(v).toExponential(2));
 const msg = (text, kind) => { const e = $b('bakeMsg'); if (e) { e.textContent = text; e.className = 'summary ' + (kind || ''); } };
 
+/** Markup of the bake-out card (form, vacuum pacing, status, turn log). source: design choice. unit: HTML */
 const CARD_HTML = `
   <div class="bake-form">
     <label class="numlabel" title="Voltage each filament is held at during its turn">V <input id="bakeV" type="number" min="0.8" max="15" step="0.1" value="5" data-nostick /></label>
@@ -58,8 +65,8 @@ async function start() {
     const skip = $b('bakeSkip').value.trim().split(/[\s,]+/).filter(Boolean).map(Number);
     if (skip.some((x) => !Number.isInteger(x))) throw new Error('skip: whole filament numbers, e.g. "26 40"');
     body = {
-      action: 'start', mv: Math.round(Number($b('bakeV').value) * 1000), hold_s: Number($b('bakeHold').value),
-      idle_ma: Math.round(Number($b('bakeIdle').value) * 1000), cycles: parseInt($b('bakeCycles').value, 10) || 0,
+      action: 'start', mv: Math.round(Number($b('bakeV').value) * MILLI_PER_UNIT), hold_s: Number($b('bakeHold').value),
+      idle_ma: Math.round(Number($b('bakeIdle').value) * MILLI_PER_UNIT), cycles: parseInt($b('bakeCycles').value, DECIMAL_RADIX) || 0,
       skip, pause_above: torrInput('bakePause'), resume_below: torrInput('bakeResume'), cut_above: torrInput('bakeCut'),
     };
   } catch (e) { msg(e.message, 'bad'); return; }
@@ -97,7 +104,7 @@ function render(s) {
       + (c.failed.length ? `, failed ${c.failed.join(', ')}` : '')
       + ` · gassiest: ${c.gassiest.map((g) => `#${g.fid} +${torr(g.rise)}`).join(', ')}`
     : (s.params ? `${s.params.mv} mV for ${s.params.hold_s} s, IDLE ${s.params.idle_ma} mA; pause above ${torr(s.params.pause_above)}, cut above ${torr(s.params.cut_above)}` : '');
-  const rows = (s.recent || []).slice(-12).reverse();
+  const rows = (s.recent || []).slice(-RECENT_ROWS).reverse();
   $b('bakeRows').innerHTML = rows.map((r) => `<tr class="${r.ok ? '' : 'is-dead'}">`
     + `<td>${esc(r.time)}</td><td>${r.cycle}</td><td class="film-id">${r.fid}</td><td>${r.ok ? '✓' : '✗'}</td>`
     + `<td>${r.mA == null ? '—' : r.mA}</td><td>${torr(r.vac_before)} → ${torr(r.vac_peak)}</td>`

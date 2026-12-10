@@ -10,6 +10,7 @@
 
 import { state } from './state.js';
 import { noteFailure } from './failures.js';
+import { DECIMAL_RADIX } from './ct/constants.js';
 
 const api = async (path, opts) => (await fetch(path, opts)).json();
 const post = (path, body) => api(path, {
@@ -18,11 +19,26 @@ const post = (path, body) => api(path, {
   body: JSON.stringify(body),
 });
 
+/** Heartbeat younger than this is 'alive'. source: design choice. unit: ms */
+const HB_ALIVE_MS = 3000;
+/** Heartbeat younger than this is 'stale', older is 'dead'. source: design choice. unit: ms */
+const HB_STALE_MS = 10000;
+/** WiFi RSSI at or above this is a good signal. source: design choice. unit: dBm */
+const RSSI_GOOD_DBM = -60;
+/** WiFi RSSI at or above this (below good) is fair, lower is poor. source: design choice. unit: dBm */
+const RSSI_FAIR_DBM = -70;
+/** Average link latency above this counts as slow. source: design choice. unit: ms */
+const LINK_SLOW_MS = 200;
+/** Link statistics window assumed when the backend does not report one. source: design choice. unit: s */
+const DEFAULT_LINK_WINDOW_S = 60;
+/** Controller status refresh period. source: design choice. unit: ms */
+const REFRESH_MS = 1500;
+
 // heartbeat freshness -> badge class
 function hbClass(ageMs, everSeen) {
   if (!everSeen || ageMs == null) return 'idle';
-  if (ageMs < 3000) return 'alive';
-  if (ageMs < 10000) return 'stale';
+  if (ageMs < HB_ALIVE_MS) return 'alive';
+  if (ageMs < HB_STALE_MS) return 'stale';
   return 'dead';
 }
 
@@ -40,7 +56,7 @@ export function initControllers() {
   let allFoundHosts = [];   // [{ host, name, label }]
 
   function hostInputOf(cid) {
-    const card = cards.find((c) => parseInt(c.dataset.ctrl, 10) === cid);
+    const card = cards.find((c) => parseInt(c.dataset.ctrl, DECIMAL_RADIX) === cid);
     return card ? card.querySelector('[data-host]') : null;
   }
 
@@ -50,7 +66,7 @@ export function initControllers() {
     // Collect which IPs are currently connected (backend has confirmed them).
     const connectedIps = new Set();
     for (const card of cards) {
-      const cid = String(parseInt(card.dataset.ctrl, 10));
+      const cid = String(parseInt(card.dataset.ctrl, DECIMAL_RADIX));
       if (connected[cid]) {
         const h = card.querySelector('[data-host]');
         if (h && h.value) connectedIps.add(h.value.trim());
@@ -59,7 +75,7 @@ export function initControllers() {
     // For each unconnected slot: if its value is already taken by a connected
     // slot, wipe it so the user sees the field is free for a different IP.
     for (const card of cards) {
-      const cid = String(parseInt(card.dataset.ctrl, 10));
+      const cid = String(parseInt(card.dataset.ctrl, DECIMAL_RADIX));
       if (!connected[cid]) {
         const h = card.querySelector('[data-host]');
         if (h && h.value && connectedIps.has(h.value.trim())) h.value = '';
@@ -192,7 +208,7 @@ export function initControllers() {
   }
 
   for (const card of cards) {
-    const cid = parseInt(card.dataset.ctrl, 10);
+    const cid = parseInt(card.dataset.ctrl, DECIMAL_RADIX);
     const btn = card.querySelector('[data-connect]');
     const host = card.querySelector('[data-host]');
     btn.addEventListener('click', async () => {
@@ -253,7 +269,7 @@ export function initControllers() {
       if (st.master) master = st.master;
     }
     for (const card of cards) {
-      const cid = parseInt(card.dataset.ctrl, 10);
+      const cid = parseInt(card.dataset.ctrl, DECIMAL_RADIX);
       const c = (st.controllers || {})[card.dataset.ctrl];
       if (!c) continue;
       const wasConn = connected[card.dataset.ctrl];
@@ -310,31 +326,31 @@ export function initControllers() {
   // ESP32 alone (its HTTP) and the RP2350 behind it -- slow ESP32 too = the
   // WiFi; ESP32 fast but RP2350 slow = the controller / its UART.
   function renderLinkChip(chip, c, cid) {
-    const L = c.link || {};
-    const rssi = L.rssi_dbm, esp = L.esp32_http_avg_ms, rp = L.rp2350_avg_ms;
-    const failed = (L.esp32_http_failed || 0) + (L.rp2350_timeouts || 0);
+    const lk = c.link || {};
+    const rssi = lk.rssi_dbm, esp = lk.esp32_http_avg_ms, rp = lk.rp2350_avg_ms;
+    const failed = (lk.esp32_http_failed || 0) + (lk.rp2350_timeouts || 0);
     if (!c.connected && rssi == null && esp == null) {
       chip.className = 'link-chip idle'; chip.textContent = '—';
       chip.title = `Power ${cid} — not connected`; return;
     }
-    const sig = rssi == null ? 'unknown' : rssi >= -60 ? 'good' : rssi >= -70 ? 'fair' : 'poor';
-    const slow = (esp != null && esp > 200) || (rp != null && rp > 200) || failed > 0;
-    const bad = sig === 'poor' || (L.esp32_http_requests && L.esp32_http_failed >= L.esp32_http_requests / 2);
+    const sig = rssi == null ? 'unknown' : rssi >= RSSI_GOOD_DBM ? 'good' : rssi >= RSSI_FAIR_DBM ? 'fair' : 'poor';
+    const slow = (esp != null && esp > LINK_SLOW_MS) || (rp != null && rp > LINK_SLOW_MS) || failed > 0;
+    const bad = sig === 'poor' || (lk.esp32_http_requests && lk.esp32_http_failed >= lk.esp32_http_requests / 2);
     chip.className = 'link-chip ' + (bad ? 'bad' : slow || sig === 'fair' ? 'warn' : sig === 'unknown' ? 'idle' : 'ok');
     const ms = (v) => (v == null ? '—' : `${Math.round(v)} ms`);
     chip.textContent = `${rssi == null ? '? dBm' : rssi + ' dBm'} · ${ms(esp)}`;
     chip.title = [
-      `Power ${cid} link, last ${L.window_s || 60} s`,
-      `WiFi signal: ${rssi == null ? (L.wifi_error || 'unknown') : `${rssi} dBm (${sig})`}`
-        + (L.channel != null ? ` · ch ${L.channel}` : '') + (L.bandwidth ? ` · ${L.bandwidth}` : '')
-        + (L.power_save && L.power_save !== 'none' ? ` · power save ${L.power_save}` : ''),
-      `ESP32 itself (HTTP): avg ${ms(esp)}, p95 ${ms(L.esp32_http_p95_ms)}, ${L.esp32_http_failed || 0} of ${L.esp32_http_requests || 0} failed`,
-      `RP2350 behind it: avg ${ms(rp)}, p95 ${ms(L.rp2350_p95_ms)}, ${L.rp2350_timeouts || 0} of ${L.rp2350_requests || 0} timed out`,
+      `Power ${cid} link, last ${lk.window_s || DEFAULT_LINK_WINDOW_S} s`,
+      `WiFi signal: ${rssi == null ? (lk.wifi_error || 'unknown') : `${rssi} dBm (${sig})`}`
+        + (lk.channel != null ? ` · ch ${lk.channel}` : '') + (lk.bandwidth ? ` · ${lk.bandwidth}` : '')
+        + (lk.power_save && lk.power_save !== 'none' ? ` · power save ${lk.power_save}` : ''),
+      `ESP32 itself (HTTP): avg ${ms(esp)}, p95 ${ms(lk.esp32_http_p95_ms)}, ${lk.esp32_http_failed || 0} of ${lk.esp32_http_requests || 0} failed`,
+      `RP2350 behind it: avg ${ms(rp)}, p95 ${ms(lk.rp2350_p95_ms)}, ${lk.rp2350_timeouts || 0} of ${lk.rp2350_requests || 0} timed out`,
       'Both slow = the WiFi. ESP32 fast, RP2350 slow = the controller or its UART.',
     ].join('\n');
   }
 
-  setInterval(refresh, 1500);
+  setInterval(refresh, REFRESH_MS);
   refresh();
 
   return { status: () => api('/api/status') };

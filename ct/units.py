@@ -19,3 +19,7 @@ MV_PER_V = 1000.0
 """Millivolts per volt. source: SI. unit: mV/V."""
 SECONDS_PER_HOUR = 3600.0
 """Seconds per hour. source: SI. unit: s/h."""
+PERCENT = 100.0
+"""Percent per unit fraction. source: definition. unit: %."""
+S_PER_MIN = 60
+"""Seconds per minute. source: SI. unit: s/min."""

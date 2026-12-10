@@ -337,7 +337,7 @@ RECORDER = MeasurementRecorder()
 """The process-wide measurement recorder."""
 
 
-DEFAULT_ACTIVE_MA = 2900
+RUN_REPORT_ACTIVE_MA = 2900
 """Active setpoint assumed when a run does not name one. source: design choice (bench ACTIVE current). unit: mA."""
 
 
@@ -369,17 +369,17 @@ class RunRecorder:
         self.tgt: dict[int, int] = {}     # filament -> peak commanded target mA (= active setpoint)
         self.samples = 0
         self.expect: set[int] = set()
-        self.active_mA = DEFAULT_ACTIVE_MA
+        self.active_mA = RUN_REPORT_ACTIVE_MA
         self.report: dict | None = None
 
-    def start(self, expect=None, active_mA: int = DEFAULT_ACTIVE_MA) -> None:
+    def start(self, expect=None, active_mA: int = RUN_REPORT_ACTIVE_MA) -> None:
         with self._lock:
             self.active = True
             self.started = time.time()
             self.peak, self.last, self.tgt = {}, {}, {}
             self.samples = 0
             self.expect = set(int(x) for x in (expect or []))
-            self.active_mA = int(active_mA or DEFAULT_ACTIVE_MA)
+            self.active_mA = int(active_mA or RUN_REPORT_ACTIVE_MA)
             self.report = None
 
     def observe(self, rows) -> None:
@@ -494,7 +494,7 @@ def do_scan() -> list[dict[str, Any]]:
 # fails if this falls out of step with the module's globals.
 __all__ = [
     "BOARDS_PER_CHANNEL", "BYTE_MASK", "CC_ARRIVAL_NAMES", "I2C_CHANNELS_PER_CONTROLLER", "DIAGNOSIS_TIMEOUT_S", "HV_GET_ALL_BYTES", "HV_REPLY_BYTES", "HV_SET_BIT", "HV_SET_MULTI_CHANNEL", "HV_VG_REPLY_BYTES", "LOG_BACKUP_COUNT", "LOG_MAX_BYTES", "MS_PER_S", "PAGED_READ_ENTRIES", "PAGED_READ_MAX_PAGES", "READ_TIMEOUT_S", "SECONDS_PER_HOUR", "TCA_CHIP_BYTES", "TCA_READ_REPLY_BYTES",
-    "DEFAULT_ACTIVE_MA", "DETECTOR_ARM_RATE_HZ", "DETECTOR_ARM_SETTLE_S", "DETECTOR_CONVERT_CHECK_S", "NO_PEAK", "PULSE_POLL_S",
+    "RUN_REPORT_ACTIVE_MA", "DETECTOR_ARM_RATE_HZ", "DETECTOR_ARM_SETTLE_S", "DETECTOR_CONVERT_CHECK_S", "NO_PEAK", "PULSE_POLL_S",
     "CC_ARRIVAL_MASK", "CC_BASE_MASK", "CC_STALE", "CC_UNAVAILABLE", "TELEMETRY_INVALID_MIN",
     "DOWNLOAD_FRAME_TIMEOUTS_S",
     "DOWNLOAD_WINDOW",

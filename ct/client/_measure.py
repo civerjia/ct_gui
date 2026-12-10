@@ -9,6 +9,45 @@ _base.__all__) or, for CTClient itself, is bound in by _client.py.
 """
 from ._base import *  # noqa: F401,F403
 
+from ._schedule import DEFAULT_RATE_HZ as _DEFAULT_RATE_HZ  # noqa: E402  (one definition)
+"""Default ADC sample rate when arming the STM32 detector / ready-arm.
+source: design choice (1 MSPS, the rate this rig runs); unit: Hz"""
+_DEFAULT_N_SAMPLES = 2000
+"""Default ready-arm capture length. source: design choice; unit: samples"""
+from ct.units import US_PER_S as _US_PER_S  # noqa: E402  (one definition)
+from ct.units import MS_PER_S as _MS_PER_S  # noqa: E402  (one definition)
+from ct.units import MA_PER_A as _MA_PER_A  # noqa: E402  (one definition)
+from ct.units import MV_PER_V as _MV_PER_V  # noqa: E402  (one definition)
+_ADC_FULL_SCALE = 4095
+"""Full-scale count of the 12-bit STM32 ADC. source: STM32G431 reference manual (12-bit ADC); unit: counts (LSB)"""
+_MAMS_DIGITS = 6
+"""Rounding digits for mA*ms thresholds and the mA/LSB slope. source: design choice; unit: decimal digits"""
+_MAMS_FINE_DIGITS = 9
+"""Rounding digits for integral_mams and its sigma (spans orders of magnitude). source: design choice; unit: decimal digits"""
+_INT32_MAX = 0x7FFFFFFF
+"""Largest mAms-cut threshold the STM32 accepts (signed 32-bit). source: STM32 firmware threshold type; unit: LSB*samples"""
+_RECOVER_TIMEOUT_S = 30.0
+"""HTTP timeout for /api/recover (may stop heating). source: design choice; unit: s"""
+STATUS_TIMEOUT_S = 5.0
+"""HTTP timeout for quick ADC status/renew/disarm/events calls. source: design choice; unit: s"""
+_ARM_TIMEOUT_S = 10.0
+"""HTTP timeout for /api/adc/pulse-arm. source: design choice; unit: s"""
+_CUT_TEST_US = 200
+"""Default pulse width of cut_pulse_test. source: design choice; unit: us"""
+_CUT_TEST_SETTLE_S = 0.2
+"""Wait after firing the cut test pulse before reading back. source: design choice; unit: s"""
+_REF_MV_FALLBACK_LIVE = 1227.0
+"""Last-known-good ADS1115 reference used by pulse_ma when no live read is available. source: design choice (bench value); unit: mV"""
+_REF_MV_FALLBACK_EVENTS = 1200.0
+"""Nominal ADS1115 reference used by pulse_events_ma when ref_mv is not given. source: design choice (nominal); unit: mV"""
+from ._schedule import DEFAULT_WIDTH_US as _DEFAULT_WIDTH_US  # noqa: E402  (one definition)
+from ._schedule import DEFAULT_MAX_ON_MS as _DEFAULT_MAX_ON_MS  # noqa: E402  (one definition)
+_DEFAULT_TOTAL_MS = 15000
+"""Default total time budget of measure_pulse_current. source: design choice; unit: ms"""
+_MEASURE_TIMEOUT_S = 15.0
+"""Default timeout of measure_pulse_current. source: design choice; unit: s"""
+
+
 
 
 class MeasureMixin:
@@ -32,7 +71,7 @@ class MeasureMixin:
     # Safe to run this script alongside an open GUI tab; just don't assume
     # you got the rate_hz you asked for if something else armed it first.
 
-    def ready_arm(self, rate_hz: int = 1000000, n_samples: int = 2000,
+    def ready_arm(self, rate_hz: int = _DEFAULT_RATE_HZ, n_samples: int = _DEFAULT_N_SAMPLES,
                   ttl_ms: int | None = None,
                   bg_gap_us: float | None = None,
                   bg_window_us: float | None = None) -> dict:
@@ -87,7 +126,7 @@ class MeasureMixin:
         # all", so it must not double as "caller said nothing".
         for key, us in (("bg_gap", bg_gap_us), ("bg_window", bg_window_us)):
             if us is not None:
-                body[key] = max(0, int(round(float(us) * rate_hz / 1_000_000)))
+                body[key] = max(0, int(round(float(us) * rate_hz / _US_PER_S)))
         return self._post("/api/adc/ready-arm", body)
 
     def recover(self, stop_heating: bool = False) -> dict:
@@ -114,7 +153,7 @@ class MeasureMixin:
         cleanup is not running.
         """
         r = self._post("/api/recover", {"stop_heating": bool(stop_heating)},
-                          timeout=30.0)
+                          timeout=_RECOVER_TIMEOUT_S)
         found = r.get("found") if isinstance(r, dict) else None
         if isinstance(found, dict) and isinstance(found.get("energised_filaments"), list):
             # The backend lists FIDs; say them in YOUR numbering.
@@ -126,7 +165,7 @@ class MeasureMixin:
         """Whether the pulse-envelope relay is armed, and how many edges it has
         relayed. Useful when an arm is refused as "already armed" -- there is no
         owner recorded, so this is all there is to go on."""
-        return self._post("/api/adc/ready-status", {}, timeout=5.0)
+        return self._post("/api/adc/ready-status", {}, timeout=STATUS_TIMEOUT_S)
 
     def ready_renew(self) -> dict:
         """Push the relay's auto-disarm deadline out by its TTL.
@@ -135,13 +174,13 @@ class MeasureMixin:
         ordinary fire finishes well inside it. The timeout exists to reclaim an
         ABANDONED arm, so renewing is the exception, not a keepalive you are
         expected to run."""
-        return self._post("/api/adc/ready-renew", {}, timeout=5.0)
+        return self._post("/api/adc/ready-renew", {}, timeout=STATUS_TIMEOUT_S)
 
     def ready_disarm(self) -> dict:
         """Stop relaying pulse envelopes and release the STM32 CS claim."""
         return self._post("/api/adc/ready-disarm", {})
 
-    def pulse_arm(self, rate_hz: int = 1000000) -> dict:
+    def pulse_arm(self, rate_hz: int = _DEFAULT_RATE_HZ) -> dict:
         """Arm the STM32 per-pulse current detector. Nothing is measured
         until pulses actually fire -- this just gets the STM32's ADC
         streaming and its hardware edge-triggered detector armed and
@@ -149,7 +188,7 @@ class MeasureMixin:
         section comment above) -- safe to call even if a GUI tab already
         has one of those running; check result["shared"]/["other_users"]
         if you need to know whether you got your own arm or joined one."""
-        return self._post("/api/adc/pulse-arm", {"rate": int(rate_hz)}, timeout=10.0)
+        return self._post("/api/adc/pulse-arm", {"rate": int(rate_hz)}, timeout=_ARM_TIMEOUT_S)
 
     def pulse_disarm(self) -> dict:
         """Release this script's claim on the shared detector arm. Only
@@ -157,7 +196,7 @@ class MeasureMixin:
         now (see the section comment above) -- a result with
         {"shared": True, "still_armed_for": [...]} means it's still armed
         for someone else, which is NOT an error, just information."""
-        return self._post("/api/adc/pulse-disarm", {}, timeout=5.0)
+        return self._post("/api/adc/pulse-disarm", {}, timeout=STATUS_TIMEOUT_S)
 
     def pulse_cursor(self) -> int:
         """Where the pulse log is RIGHT NOW, as a `since` value for later.
@@ -381,7 +420,7 @@ class MeasureMixin:
                         Reporting 0 would make the |charge| > sigma test pass
                         for anything -- the guard would silently stop guarding.
         Returns {"ok", "events": [...], "last_id": int}."""
-        return self._get(f"/api/pulse-events?since={int(since)}", timeout=5.0)
+        return self._get(f"/api/pulse-events?since={int(since)}", timeout=STATUS_TIMEOUT_S)
 
     def get_ads1115_ref_mv(self) -> float | None:
         """Live ADS1115 "1.2V ref" channel reading (mV) — the external
@@ -414,11 +453,11 @@ class MeasureMixin:
         """Current per ADC LSB (mA), the slope integral_mams uses."""
         r_sense = float(r_sense_ohm if r_sense_ohm is not None else self._PULSE_R_SENSE_OHM)
         vref = float(adc_vref_v if adc_vref_v is not None else self._PULSE_ADC_VREF_V)
-        return 2.0 * (vref / 4095.0) / r_sense / self._PULSE_AMC3301_GAIN * 1000.0
+        return 2.0 * (vref / _ADC_FULL_SCALE) / r_sense / self._PULSE_AMC3301_GAIN * _MA_PER_A
 
     def _cut_rate_hz(self) -> float:
         rate = (self.ready_status() or {}).get("rate_hz")
-        return float(rate) if rate else 1_000_000.0
+        return float(rate) if rate else float(_DEFAULT_RATE_HZ)
 
     def _mams_cut_view(self, r: dict, rate: float, slope: float, requested=None) -> dict:
         if not r.get("ok"):
@@ -427,15 +466,15 @@ class MeasureMixin:
         at = r.get("last_cut_at_samples")
         out = {"ok": True,
                "on": thr > 0,
-               "mams": round(thr * 1000.0 * slope / rate, 6) if thr else 0.0,
-               "threshold": thr, "rate_hz": rate, "ma_per_lsb": round(slope, 6),
+               "mams": round(thr * _MS_PER_S * slope / rate, _MAMS_DIGITS) if thr else 0.0,
+               "threshold": thr, "rate_hz": rate, "ma_per_lsb": round(slope, _MAMS_DIGITS),
                "cuts": r.get("cuts"),
-               "last_cut_us": round(at * 1e6 / rate, 1) if at is not None else None}
+               "last_cut_us": round(at * _US_PER_S / rate, 1) if at is not None else None}
         # What gets put back after a restart clears the STM32's threshold: the
         # ESP32 restores after an STM32 reset, the backend after both restart.
         for src, key in (("keep_threshold", "esp32_keeps_mams"), ("backend_keep_threshold", "backend_keeps_mams")):
             k = r.get(src)
-            out[key] = round(int(k) * 1000.0 * slope / rate, 6) if k is not None else None
+            out[key] = round(int(k) * _MS_PER_S * slope / rate, _MAMS_DIGITS) if k is not None else None
         out["esp32_restores"] = r.get("restores")
         if requested is not None:
             out["requested_mams"] = requested
@@ -471,11 +510,11 @@ class MeasureMixin:
                 return {"ok": False, "error": f"mams must be a finite number, got {mams}"}
             if mams < 0:
                 return {"ok": False, "error": f"mams must be > 0 (or None/0 for off), got {mams}"}
-            thr = int(round(float(mams) * rate / (1000.0 * slope)))
+            thr = int(round(float(mams) * rate / (_MS_PER_S * slope)))
             if thr < 1:
                 return {"ok": False, "error": f"{mams} mA*ms is below one LSB*sample "
-                                             f"({1000.0 * slope / rate:.3g} mA*ms) -- too small to set"}
-            if thr > 0x7FFFFFFF:
+                                             f"({_MS_PER_S * slope / rate:.3g} mA*ms) -- too small to set"}
+            if thr > _INT32_MAX:
                 return {"ok": False, "error": f"{mams} mA*ms is above the STM32's range"}
         r = self._post("/api/stm32/mams-cut", {"threshold": thr})
         return self._mams_cut_view(r, rate, slope, requested=mams)
@@ -487,7 +526,7 @@ class MeasureMixin:
         return self._mams_cut_view(self._get("/api/stm32/mams-cut"), rate,
                                    self._ma_per_lsb(r_sense_ohm, adc_vref_v))
 
-    def cut_pulse_test(self, us: int = 200, controller: int = 1) -> dict:
+    def cut_pulse_test(self, us: int = _CUT_TEST_US, controller: int = 1) -> dict:
         """Wiring test, no HV needed: drive the CUT line (STM32 PA2) high `us`
         microseconds and check the RP2350 saw it on GP46 (its 'cut with no pulse
         on' counter, cutsLate, must go up by one). Refused while a cut is armed
@@ -497,7 +536,7 @@ class MeasureMixin:
         r = self._post("/api/stm32/cut-pulse", {"us": int(us)})
         if not r.get("ok"):
             return {"ok": False, "error": r.get("error") or r.get("message")}
-        time.sleep(0.2)
+        time.sleep(_CUT_TEST_SETTLE_S)
         after = (self.shv_status(controller) or {}).get("cutsLate")
         if before is None or after is None:
             return {"ok": False, "error": "this RP2350 firmware does not report cut counts "
@@ -543,11 +582,11 @@ class MeasureMixin:
         # MAGNITUDES can only be measured on a populated board.
         if ref_mv is None:
             live = self.get_ads1115_ref_mv()
-            ref_mv = live if live is not None else 1227.0   # last-known-good fallback
+            ref_mv = live if live is not None else _REF_MV_FALLBACK_LIVE   # last-known-good fallback
         r_sense = float(r_sense_ohm if r_sense_ohm is not None else self._PULSE_R_SENSE_OHM)
         vref = float(adc_vref_v if adc_vref_v is not None else self._PULSE_ADC_VREF_V)
-        v = raw * vref / 4095 - 0.5 * (ref_mv / 1000.0)
-        return 2 * v / r_sense / self._PULSE_AMC3301_GAIN * 1000
+        v = raw * vref / _ADC_FULL_SCALE - 0.5 * (ref_mv / _MV_PER_V)
+        return 2 * v / r_sense / self._PULSE_AMC3301_GAIN * _MA_PER_A
 
     # Saturation markers the STM32 reports instead of a value it cannot hold.
     # integral is SIGNED, so both ends are markers, and both are REACHABLE: the
@@ -742,12 +781,12 @@ class MeasureMixin:
         # orders of magnitude, so keep the resolution and normalise negative
         # zero away -- "-0.0 mA*ms" reads as a sign error rather than a number.
         def _q(v: float) -> float:
-            r = round(v, 9)
+            r = round(v, _MAMS_FINE_DIGITS)
             return 0.0 if r == 0 else r
         # rate is in Hz, so slope*integral/rate is mA*s; x1000 -> mA*ms, which
         # is the scale these pulses actually live at (a 1 ms pulse of a few mA
         # is ~0.2 mA*ms, vs 0.0002 mA*s -- four leading zeros of nothing).
-        e["integral_mams"] = _q(slope * raw * 1000.0 / rate)
+        e["integral_mams"] = _q(slope * raw * _MS_PER_S / rate)
         # Random error, not bias: summing N samples of noise with sigma each
         # gives a spread of about sigma*sqrt(N). (The old clamped integral
         # needed a BIAS estimate instead -- it could only ever accumulate
@@ -775,7 +814,7 @@ class MeasureMixin:
         elif sigma4 is not None and dur:
             e["duration_saturated"] = False
             e["integral_mams_sigma"] = _q(
-                slope * (sigma4 / 4.0) * math.sqrt(dur) * 1000.0 / rate)
+                slope * (sigma4 / 4.0) * math.sqrt(dur) * _MS_PER_S / rate)
 
     def pulse_events_ma(self, since: int = 0,
                         r_sense_ohm: float | None = None,   # see pulse_ma()
@@ -833,7 +872,7 @@ class MeasureMixin:
         # pulse_ma() below — passing None would make IT fetch its own live
         # reading per event, defeating the one-shared-reading point of
         # this method entirely.
-        resolved_ref_mv = ref_mv if ref_mv is not None else 1200.0
+        resolved_ref_mv = ref_mv if ref_mv is not None else _REF_MV_FALLBACK_EVENTS
         for e in r.get("events", []):
             # A zero-length envelope is a PA4 glitch, not a pulse: a rise and a
             # fall landing on the same sample still commit a full event. In it,
@@ -928,14 +967,14 @@ class MeasureMixin:
         self,
         filament: int,
         num_pulses: int = 1,
-        width_us: int = 1000,
-        rate_hz: int = 1000000,
+        width_us: int = _DEFAULT_WIDTH_US,
+        rate_hz: int = _DEFAULT_RATE_HZ,
         inter_pulse_ms: int | None = None,   # old name -- see fire_single_pulse
-        max_on_ms: int = 40,
-        total_ms: int = 15000,
+        max_on_ms: int = _DEFAULT_MAX_ON_MS,
+        total_ms: int = _DEFAULT_TOTAL_MS,
         controller: int | None = None,
         trigger: str = "sim",
-        timeout_s: float = 15.0,
+        timeout_s: float = _MEASURE_TIMEOUT_S,
         verify: bool = True,
         reuse: bool = False,
         bg_gap_us: float | None = None,

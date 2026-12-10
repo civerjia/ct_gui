@@ -34,19 +34,29 @@ import inspect
 import sys
 import threading
 import weakref
+from http import HTTPStatus
 from typing import Any
 
 # Standard library only: the subset of `requests` this client uses (ct/_http.py).
 # Named `requests` so every call site reads as before.
 from ct import _http as requests  # noqa: N812
 
+from ct.power_state import PowerState
 from ct.remote_codec import decode, encode
 
 from . import _base
 from ct.failures import note_failure  # noqa: E402
 
 PING_S = 3.0
+"""Seconds between liveness pings to the backend. source: design choice; unit: s"""
+_CONNECT_TIMEOUT_S = 5
+"""HTTP connect timeout (and total timeout of short remote calls). source: design choice; unit: s"""
+_READ_TIMEOUT_S = 30
+"""HTTP read timeout of a remote call. source: design choice; unit: s"""
+_BANNER_WIDTH = 78
+"""Width of the '!' banner line printed for a stale-version warning. source: design choice (fits an 80-column terminal); unit: characters"""
 _MY_VERSION: dict = {}
+"""Cache of this process's loaded ct_gui version (filled by _my_version). source: runtime cache; unit: none"""
 
 
 def _my_version() -> dict:
@@ -75,13 +85,15 @@ def _warn_stale(client_id: str, j: dict) -> None:
                f"({vc.get('why')}). If the backend is the newer one, restart this program.")
     else:
         return
-    print("\n" + "!" * 78 + "\n" + msg + "\n" + "!" * 78, file=sys.stderr, flush=True)
+    print("\n" + "!" * _BANNER_WIDTH + "\n" + msg + "\n" + "!" * _BANNER_WIDTH, file=sys.stderr, flush=True)
     import logging
     logging.getLogger("ct_gui").warning(msg)
 
 _BUILTIN_EXC = {e.__name__: e for e in (ValueError, TypeError, KeyError, IndexError,
                                         RuntimeError, AttributeError, TimeoutError,
                                         LookupError, ZeroDivisionError, OSError)}
+"""Builtin exception classes by name, rebuilt on this side when the backend
+reports one. source: Python builtins; unit: none"""
 
 
 def _has_callable(v: Any) -> bool:
@@ -138,8 +150,8 @@ class RemoteCTClient:
             r = requests.post(base + "/api/remote/open",
                               json={"client_id": a["client_id"], "init": init,
                                     "version": _my_version()},
-                              headers={"X-CT-Client": a["client_id"]}, timeout=(5, 30))
-            if r.status_code != 200 or not r.json().get("ok"):
+                              headers={"X-CT-Client": a["client_id"]}, timeout=(_CONNECT_TIMEOUT_S, _READ_TIMEOUT_S))
+            if r.status_code != HTTPStatus.OK or not r.json().get("ok"):
                 return None
             j = r.json()
             sid = j["sid"]
@@ -203,7 +215,7 @@ class RemoteCTClient:
         box["sid"] = None
         try:
             requests.post(base + "/api/remote/close", json={"sid": sid},
-                          headers={"X-CT-Client": client_id}, timeout=5)
+                          headers={"X-CT-Client": client_id}, timeout=_CONNECT_TIMEOUT_S)
         except OSError:
             pass   # best effort at exit: the backend may already be gone; its session times out
         except Exception as exc:
@@ -222,7 +234,7 @@ class RemoteCTClient:
             if not sid:
                 continue
             try:
-                http.post(base + "/api/remote/ping", json={"sid": sid}, timeout=5)
+                http.post(base + "/api/remote/ping", json={"sid": sid}, timeout=_CONNECT_TIMEOUT_S)
             except Exception as exc:
                 note_failure("_rp_pinger: http.post", exc)
 
@@ -241,7 +253,7 @@ class RemoteCTClient:
         r = requests.post(self.base + "/api/remote/open",
                           json={"client_id": self.client_id, "init": self._rp_init,
                                 "version": _my_version()},
-                          headers={"X-CT-Client": self.client_id}, timeout=(5, 30))
+                          headers={"X-CT-Client": self.client_id}, timeout=(_CONNECT_TIMEOUT_S, _READ_TIMEOUT_S))
         j = r.json()
         if not j.get("ok"):
             raise _base.CTConnectionError(f"could not reopen the remote session: {j}")
@@ -256,7 +268,7 @@ class RemoteCTClient:
                            "kwargs": encode({})})
         if st.get("keepalive"):
             self._rp_send({"kind": "call", "name": "_ensure_keepalive",
-                           "args": encode([5]), "kwargs": encode({})})   # 5 = ACTIVE: energising
+                           "args": encode([int(PowerState.ACTIVE)]), "kwargs": encode({})})   # ACTIVE: energising
         print(f"[ct remote] backend session re-opened for {self.client_id!r}"
               + (" (filament numbering kept)" if st.get("order") is not None else "")
               + (" (watchdog keepalive resumed)" if st.get("keepalive") else ""), flush=True)
@@ -274,7 +286,7 @@ class RemoteCTClient:
         payload = {**body, "sid": self._rp_sid_box().get("sid"), "ptid": ptid}
         try:
             r = self._rp_http().post(self.base + path, json=payload,
-                                     timeout=(5, None))
+                                     timeout=(_CONNECT_TIMEOUT_S, None))
             return r.json()
         except KeyboardInterrupt:
             # Ctrl-C must stop the CALL, not just this wait: the backend raises
@@ -283,7 +295,7 @@ class RemoteCTClient:
             try:
                 requests.post(self.base + "/api/remote/cancel",
                               json={"sid": payload["sid"], "ptid": ptid},
-                              headers={"X-CT-Client": self.client_id}, timeout=5)
+                              headers={"X-CT-Client": self.client_id}, timeout=_CONNECT_TIMEOUT_S)
             except Exception as exc:
                 note_failure("_rp_send: requests.post", exc)
             raise

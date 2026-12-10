@@ -18,10 +18,17 @@ import { $ } from './dom.js';
 import { postJ } from './net.js';
 import { beat } from './liveness.js';
 import { noteFailure } from './failures.js';
+import { MS_PER_S, S_PER_MIN } from './shared_constants.js';
 
+/** Seconds of the live feed kept in memory (and the widest view the live feed alone can cover). source: design choice. unit: s */
 const KEEP_S = 3600;
-const RANGE_S = 24 * 3600, MIN_SPAN_S = 20;
+/** Longest zoomed-out view (24 h). source: design choice. unit: s */
+const RANGE_S = 24 * 3600;
+/** Shortest zoomed-in view. source: design choice. unit: s */
+const MIN_SPAN_S = 20;
+/** Candidate time-axis tick spacings, smallest that fits wins. source: design choice. unit: s */
 const TICKS = [5, 10, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600];
+/** The strips, top to bottom: backend series key, label, unit, line colour, value format (log = log y-axis, limit = vacuum limit line). source: design choice. unit: none */
 const STRIPS = [
   { key: 'sp_kv', label: 'Spellman V', unit: 'kV', color: '#2f6db5', fmt: (v) => v.toFixed(2) },
   { key: 'sp_ma', label: 'Spellman I', unit: 'mA', color: '#7a4fb3', fmt: (v) => v.toFixed(3) },
@@ -30,29 +37,86 @@ const STRIPS = [
   { key: 'vac', label: 'Vacuum', unit: 'Torr', color: '#56636b', fmt: (v) => v.toExponential(2), log: true, limit: null },   // limit: the backend's
   { key: 'gmc_cpm', label: 'Radiation', unit: 'cpm', color: '#a3342b', fmt: (v) => v.toFixed(0) },   // GMC-300S, control2
 ];
+/** Strip height, gap between strips, time-axis height, left label column, right margin. source: design choice. unit: css px */
 const STRIP_H = 58, GAP = 6, AXIS_H = 18, LEFT = 84, RIGHT = 8;
+
+// ---- layout / drawing / timing constants (design choices) -------------------
+/** Window shown on first load. source: design choice. unit: s */
+const DEFAULT_WINDOW_S = 120;
+/** Canvas width assumed before layout. source: design choice. unit: css px */
+const FALLBACK_CANVAS_W_PX = 340;
+/** Characters of Date.toTimeString() kept for HH:MM and HH:MM:SS. source: Date.toTimeString layout. unit: characters */
+const HHMM_CHARS = 5, HHMMSS_CHARS = 8;
+/** A view whose right edge is within this fraction of its span of now is live again. source: design choice. unit: ratio of span */
+const LIVE_EDGE_FRAC = 0.01;
+/** Wheel deltaY that scales the span by e (clamped to +-1 e-fold per event). source: design choice. unit: wheel delta */
+const WHEEL_E_FOLD_DELTA = 300;
+/** Slack when deciding the live feed covers the view start. source: design choice. unit: s */
+const LIVE_COVER_SLACK_S = 5;
+/** Range reply is kept while within this fraction of the window of the view edge. source: design choice. unit: ratio of window */
+const RANGE_TOL_FRAC = 0.05;
+/** Range reply is refetched when its span exceeds / falls under these multiples of the window (resolution). source: design choice. unit: ratio of window */
+const RANGE_SPAN_MAX_RATIO = 2.5, RANGE_SPAN_MIN_RATIO = 0.6;
+/** In live mode the old part of the view is refetched this often. source: design choice. unit: ms */
+const RANGE_REFRESH_MS = 15000;
+/** Fewest buckets requested from /api/series?from=. source: design choice. unit: buckets */
+const MIN_BUCKETS = 50;
+/** Polyline gap: break the line after max(MIN_GAP_S, window / GAP_WINDOW_DIVISOR, 3 buckets). source: design choice. unit: s and ratio */
+const MIN_GAP_S = 10, GAP_WINDOW_DIVISOR = 30;
+/** Baseline of the strip label and of the latest-value line. source: design choice. unit: css px */
+const LABEL_Y_PX = 11, VALUE_Y_PX = 24;
+/** A latest sample older than this reads 'no data'. source: design choice. unit: s */
+const NO_DATA_AFTER_S = 15;
+/** Floor before log10 so zero or negative readings stay finite. source: design choice. unit: strip units */
+const LOG_FLOOR = 1e-12;
+/** Smallest y span before it is widened (log strips / linear strips). source: design choice. unit: decades / strip units */
+const MIN_SPAN_LOG = 0.2, MIN_SPAN_LIN = 1e-6;
+/** Half-span a flat trace is widened to: decades (log), fraction of the level, and its floor. source: design choice. unit: decades / ratio / strip units */
+const FLAT_HALF_SPAN_LOG = 0.1, FLAT_HALF_SPAN_FRAC = 0.01, FLAT_HALF_SPAN_MIN = 1e-3;
+/** Headroom added above and below the data range. source: design choice. unit: ratio of range */
+const Y_PAD_FRAC = 0.08;
+/** Vertical room a trace leaves inside its strip (total of top and bottom inset). source: design choice. unit: css px */
+const STRIP_PLOT_INSET_PX = 6;
+/** Floor of the data span when deriving label decimals. source: design choice. unit: strip units */
+const SPAN_FLOOR = 1e-9;
+/** Base of the log y-axis. source: decimal log axis. unit: none */
+const LOG_BASE = 10;
+/** Trace line width. source: design choice. unit: css px */
+const LINE_W_PX = 1.5;
+/** Range labels: top baseline, backing box right inset / ascent / height. source: design choice. unit: css px */
+const RANGE_TOP_LABEL_Y_PX = 10, RANGE_BOX_RIGHT_PX = 5, RANGE_BOX_ASCENT_PX = 9, RANGE_BOX_H_PX = 11;
+/** Hover marker snaps to a point within max(3 s, window / this). source: design choice. unit: ratio */
+const HOVER_SNAP_WINDOW_DIV = 60;
+/** Hover value text flips to the left of the marker within this of the right edge. source: design choice. unit: css px */
+const HOVER_FLIP_PX = 90;
+/** Hover value text horizontal offset from the marker. source: design choice. unit: css px */
+const HOVER_TEXT_DX_PX = 6;
+/** Time axis: label baseline below the last strip, minimum width per tick, edge clearance, hover-line end gap. source: design choice. unit: css px */
+const AXIS_LABEL_Y_PX = 12, TICK_MIN_PX = 90, AXIS_EDGE_PX = 22, HOVER_LINE_END_GAP_PX = 10;
+/** Redraw/fetch period while the card is open / folded. source: design choice. unit: ms */
+const LOOP_OPEN_MS = 250, LOOP_FOLDED_MS = 1000;
 
 export function initTrends() {
   const card = $('trendCard'), canvas = $('trendCanvas');
   if (!card || !canvas) return;
   const data = Object.fromEntries(STRIPS.map((s) => [s.key, []]));
-  let last = 0, windowS = 120, hoverX = null;
+  let last = 0, windowS = DEFAULT_WINDOW_S, hoverX = null;
   let clockOffset = 0;   // backend time - browser time, s (from each reply's `now`)
   // The view: live (right edge = now) or parked with its right edge at endT.
   let follow = true, endT = 0;
   let vacEdited = false;   // the limit input holds a value not yet Set
   let rng = null, rngBusy = false, rngWant = null, rngAt = 0;   // /api/series?from= reply
-  const nowT = () => Date.now() / 1000 + clockOffset;
+  const nowT = () => Date.now() / MS_PER_S + clockOffset;
   const view = () => {
     const t1 = follow ? nowT() : endT;
     return [t1 - windowS, t1];
   };
-  const plotW = () => (canvas.clientWidth || 340) - LEFT - RIGHT;
+  const plotW = () => (canvas.clientWidth || FALLBACK_CANVAS_W_PX) - LEFT - RIGHT;
 
   const seg = $('trendWindow'), viewLbl = $('trendView');
   const markSeg = () => {
     if (seg) seg.querySelectorAll('button').forEach((x) => x.classList.toggle('active', follow && +x.dataset.s === windowS));
-    const hm = (t) => new Date(t * 1000).toTimeString().slice(0, 5);
+    const hm = (t) => new Date(t * MS_PER_S).toTimeString().slice(0, HHMM_CHARS);
     if (viewLbl) viewLbl.textContent = follow ? 'live' : `${hm(endT - windowS)}–${hm(endT)}`;
   };
   // Clamp a view to [now - 24 h, now]; a right edge at now is live again.
@@ -60,7 +124,7 @@ export function initTrends() {
     const now = nowT();
     let span = Math.min(RANGE_S, Math.max(MIN_SPAN_S, t1 - t0));
     t1 = t0 + span;
-    if (t1 >= now - Math.max(1, span * 0.01)) { follow = true; windowS = span; markSeg(); draw(); return; }
+    if (t1 >= now - Math.max(1, span * LIVE_EDGE_FRAC)) { follow = true; windowS = span; markSeg(); draw(); return; }
     if (t0 < now - RANGE_S) { t0 = now - RANGE_S; t1 = t0 + span; }
     follow = false; windowS = span; endT = t1;
     markSeg(); draw();
@@ -72,7 +136,7 @@ export function initTrends() {
     e.preventDefault();
     const r = canvas.getBoundingClientRect(), [t0, t1] = view();
     const fx = Math.min(1, Math.max(0, (e.clientX - r.left - LEFT) / plotW()));
-    const k = Math.exp(Math.max(-1, Math.min(1, e.deltaY / 300)));   // down = out
+    const k = Math.exp(Math.max(-1, Math.min(1, e.deltaY / WHEEL_E_FOLD_DELTA)));   // down = out
     const span = Math.min(RANGE_S, Math.max(MIN_SPAN_S, windowS * k));
     const tc = t0 + fx * (t1 - t0);
     if (follow && k < 1) { windowS = span; markSeg(); draw(); return; }   // live stays live zooming in
@@ -103,15 +167,15 @@ export function initTrends() {
   // one bucket per pixel. One request at a time; the newest view wins.
   function liveCovers(t0) {
     const a = data.sp_kv.length ? data.sp_kv : data.em_i;
-    return windowS <= KEEP_S && a.length && a[0][0] <= t0 + 5;
+    return windowS <= KEEP_S && a.length && a[0][0] <= t0 + LIVE_COVER_SLACK_S;
   }
   function needRange(t0, t1) {
     if (liveCovers(t0)) return false;
     if (!rng || rngWant) return !rngWant;
-    const tol = windowS * 0.05, span = rng.to - rng.from;
-    if (span > windowS * 2.5 || span < windowS * 0.6) return true;            // resolution
+    const tol = windowS * RANGE_TOL_FRAC, span = rng.to - rng.from;
+    if (span > windowS * RANGE_SPAN_MAX_RATIO || span < windowS * RANGE_SPAN_MIN_RATIO) return true;            // resolution
     if (t0 < rng.from - tol) return true;
-    if (follow) return Date.now() - rngAt > 15000;                           // live: refresh the old part
+    if (follow) return Date.now() - rngAt > RANGE_REFRESH_MS;                           // live: refresh the old part
     return t1 > rng.to + tol;
   }
   async function fetchRange(t0, t1) {
@@ -121,7 +185,7 @@ export function initTrends() {
       // a margin each side so a small pan does not refetch
       const m = windowS * 0.5, a = t0 - m, b = t1 + m;
       const n = Math.round(plotW() * (b - a) / windowS);
-      const r = await (await fetch(`/api/series?from=${a.toFixed(1)}&to=${b.toFixed(1)}&buckets=${Math.max(50, n)}`)).json();
+      const r = await (await fetch(`/api/series?from=${a.toFixed(1)}&to=${b.toFixed(1)}&buckets=${Math.max(MIN_BUCKETS, n)}`)).json();
       if (r.ok) { rng = r; rngAt = Date.now(); }
     } catch (e) { noteFailure('trends: fetchRange', e); /* keep the last; the next draw asks again */ }
     rngBusy = false;
@@ -131,10 +195,10 @@ export function initTrends() {
 
   async function fetchNew() {
     try {
-      const t0 = Date.now() / 1000;
+      const t0 = Date.now() / MS_PER_S;
       const r = await (await fetch(`/api/series?since=${last}&max_points=4000`)).json();
       if (!r.ok) return;
-      if (typeof r.now === 'number') clockOffset = r.now - (t0 + Date.now() / 1000) / 2;
+      if (typeof r.now === 'number') clockOffset = r.now - (t0 + Date.now() / MS_PER_S) / 2;
       if (typeof r.vacuum_limit_torr === 'number') {
         STRIPS[4].limit = r.vacuum_limit_torr;
         // Not while someone is typing a new limit: clicking Set blurs the
@@ -155,7 +219,7 @@ export function initTrends() {
       // heartbeat: how old the newest sample of each source is, on the backend's clock
       for (const [stream, key] of [['vac', 'vac'], ['spellman', 'sp_kv'], ['hvmon', 'em_i']]) {
         const a = data[key];
-        beat(stream, a.length ? (r.now - a[a.length - 1][0]) * 1000 : null);
+        beat(stream, a.length ? (r.now - a[a.length - 1][0]) * MS_PER_S : null);
       }
     } catch (e) { noteFailure('trends: fetchNew', e); /* keep the last data; try again next tick */ }
   }
@@ -163,16 +227,16 @@ export function initTrends() {
   function draw() {
     if (!card.open) return;
     const dpr = Math.max(1, window.devicePixelRatio || 1);
-    const W = canvas.clientWidth || 340, H = STRIPS.length * (STRIP_H + GAP) + AXIS_H;
-    canvas.style.height = H + 'px';
-    canvas.width = W * dpr; canvas.height = H * dpr;
+    const wPx = canvas.clientWidth || FALLBACK_CANVAS_W_PX, hPx = STRIPS.length * (STRIP_H + GAP) + AXIS_H;
+    canvas.style.height = hPx + 'px';
+    canvas.width = wPx * dpr; canvas.height = hPx * dpr;
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, W, H);
-    const [t0, t1] = view(), pw = W - LEFT - RIGHT, tNow = nowT();
+    ctx.clearRect(0, 0, wPx, hPx);
+    const [t0, t1] = view(), pw = wPx - LEFT - RIGHT, tNow = nowT();
     const useLive = liveCovers(t0);
     if (!useLive && needRange(t0, t1)) fetchRange(t0, t1);
-    const gapS = Math.max(10, windowS / 30, 3 * (useLive || !rng ? 0 : rng.bucket_s || 0));
+    const gapS = Math.max(MIN_GAP_S, windowS / GAP_WINDOW_DIVISOR, 3 * (useLive || !rng ? 0 : rng.bucket_s || 0));
     // the points of one strip in view: the live feed, or the range reply
     // (live mode: plus the live points newer than it)
     const ptsOf = (key) => {
@@ -194,22 +258,22 @@ export function initTrends() {
       ctx.strokeStyle = '#e3e0d6'; ctx.lineWidth = 1;
       ctx.strokeRect(LEFT + 0.5, y0 + 0.5, pw - 1, STRIP_H - 1);
       ctx.fillStyle = '#3c4348'; ctx.textAlign = 'left';
-      ctx.fillText(s.label, 2, y0 + 11);
+      ctx.fillText(s.label, 2, y0 + LABEL_Y_PX);
       const latest = data[s.key].length ? data[s.key][data[s.key].length - 1] : null;
       ctx.fillStyle = latest ? '#1d2327' : '#9aa3a8';
-      ctx.fillText(latest && tNow - latest[0] < 15 ? `${s.fmt(latest[1])} ${s.unit}` : 'no data', 2, y0 + 24);
+      ctx.fillText(latest && tNow - latest[0] < NO_DATA_AFTER_S ? `${s.fmt(latest[1])} ${s.unit}` : 'no data', 2, y0 + VALUE_Y_PX);
       if (!pts.length) return;
-      const f = s.log ? (v) => Math.log10(Math.max(v, 1e-12)) : (v) => v;
+      const f = s.log ? (v) => Math.log10(Math.max(v, LOG_FLOOR)) : (v) => v;
       let lo = Infinity, hi = -Infinity;
       for (const p of pts) { const v = f(p[1]); if (v < lo) lo = v; if (v > hi) hi = v; }
-      if (hi - lo < (s.log ? 0.2 : 1e-6)) { const m = (hi + lo) / 2, d = s.log ? 0.1 : Math.max(Math.abs(m) * 0.01, 1e-3); lo = m - d; hi = m + d; }
-      const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
-      const yOf = (v) => y0 + STRIP_H - 3 - ((f(v) - lo) / (hi - lo)) * (STRIP_H - 6);
+      if (hi - lo < (s.log ? MIN_SPAN_LOG : MIN_SPAN_LIN)) { const m = (hi + lo) / 2, d = s.log ? FLAT_HALF_SPAN_LOG : Math.max(Math.abs(m) * FLAT_HALF_SPAN_FRAC, FLAT_HALF_SPAN_MIN); lo = m - d; hi = m + d; }
+      const pad = (hi - lo) * Y_PAD_FRAC; lo -= pad; hi += pad;
+      const yOf = (v) => y0 + STRIP_H - 3 - ((f(v) - lo) / (hi - lo)) * (STRIP_H - STRIP_PLOT_INSET_PX);
       // y range (muted, inside the plot's right edge -- the left column is
       // the label and the latest value)
       // Decimals from the span, not the size: -197.6..-198.0 must not both read "-198".
-      const dec = Math.max(0, Math.min(4, Math.ceil(-Math.log10(Math.max(hi - lo - 2 * pad, 1e-9))) + 1));
-      const lab = (x) => (s.log ? Math.pow(10, x).toExponential(1) : x.toFixed(dec));
+      const dec = Math.max(0, Math.min(4, Math.ceil(-Math.log10(Math.max(hi - lo - 2 * pad, SPAN_FLOOR))) + 1));
+      const lab = (x) => (s.log ? Math.pow(LOG_BASE, x).toExponential(1) : x.toFixed(dec));
       // auto range like every other strip; the limit line shows only when it
       // falls inside the range (the over-limit check is the backend's, not this)
       if (s.limit && f(s.limit) >= lo && f(s.limit) <= hi) {
@@ -219,7 +283,7 @@ export function initTrends() {
       }
       ctx.save();
       ctx.beginPath(); ctx.rect(LEFT, y0, pw, STRIP_H); ctx.clip();
-      ctx.strokeStyle = s.color; ctx.lineWidth = 1.5; ctx.lineJoin = 'round';
+      ctx.strokeStyle = s.color; ctx.lineWidth = LINE_W_PX; ctx.lineJoin = 'round';
       ctx.beginPath();
       let prev = null;
       for (const p of pts) {
@@ -232,39 +296,39 @@ export function initTrends() {
       ctx.restore();
       // range labels on top of the line, on a backing box
       ctx.textAlign = 'right';
-      for (const [txt, ty] of [[lab(hi - pad), y0 + 10], [lab(lo + pad), y0 + STRIP_H - 4]]) {
+      for (const [txt, ty] of [[lab(hi - pad), y0 + RANGE_TOP_LABEL_Y_PX], [lab(lo + pad), y0 + STRIP_H - 4]]) {
         const tw = ctx.measureText(txt).width;
         ctx.fillStyle = 'rgba(252,251,247,0.85)';
-        ctx.fillRect(LEFT + pw - 5 - tw, ty - 9, tw + 4, 11);
+        ctx.fillRect(LEFT + pw - RANGE_BOX_RIGHT_PX - tw, ty - RANGE_BOX_ASCENT_PX, tw + 4, RANGE_BOX_H_PX);
         ctx.fillStyle = '#8b949a';
         ctx.fillText(txt, LEFT + pw - 3, ty);
       }
       if (hoverT != null) {
         let best = null;
         for (const p of pts) if (!best || Math.abs(p[0] - hoverT) < Math.abs(best[0] - hoverT)) best = p;
-        if (best && Math.abs(best[0] - hoverT) < Math.max(3, windowS / 60)) {
+        if (best && Math.abs(best[0] - hoverT) < Math.max(3, windowS / HOVER_SNAP_WINDOW_DIV)) {
           const x = xOf(best[0]), y = yOf(best[1]);
           ctx.fillStyle = s.color; ctx.beginPath(); ctx.arc(x, y, 3, 0, 2 * Math.PI); ctx.fill();
-          ctx.fillStyle = '#1d2327'; ctx.textAlign = x > LEFT + pw - 90 ? 'right' : 'left';
-          ctx.fillText(`${s.fmt(best[1])} ${s.unit}`, x + (ctx.textAlign === 'left' ? 6 : -6), y0 + 11);
+          ctx.fillStyle = '#1d2327'; ctx.textAlign = x > LEFT + pw - HOVER_FLIP_PX ? 'right' : 'left';
+          ctx.fillText(`${s.fmt(best[1])} ${s.unit}`, x + (ctx.textAlign === 'left' ? HOVER_TEXT_DX_PX : -HOVER_TEXT_DX_PX), y0 + LABEL_Y_PX);
         }
       }
     });
     // time axis
-    const ya = STRIPS.length * (STRIP_H + GAP) + 12;
+    const ya = STRIPS.length * (STRIP_H + GAP) + AXIS_LABEL_Y_PX;
     ctx.fillStyle = '#8b949a'; ctx.textAlign = 'center';
-    const step = TICKS.find((st) => windowS / st <= Math.max(3, pw / 90)) || TICKS[TICKS.length - 1];
+    const step = TICKS.find((st) => windowS / st <= Math.max(3, pw / TICK_MIN_PX)) || TICKS[TICKS.length - 1];
     // ticks on local wall-clock boundaries (an hour tick at :00, not UTC-offset)
-    const tz = -new Date(t0 * 1000).getTimezoneOffset() * 60;
+    const tz = -new Date(t0 * MS_PER_S).getTimezoneOffset() * S_PER_MIN;
     for (let s = Math.ceil((t0 + tz) / step) * step - tz; s <= t1; s += step) {
       const x = xOf(s);
-      if (x < LEFT + 22 || x > LEFT + pw - 22) continue;     // would be clipped
-      ctx.fillText(new Date(s * 1000).toTimeString().slice(0, step < 60 ? 8 : 5), x, ya);
+      if (x < LEFT + AXIS_EDGE_PX || x > LEFT + pw - AXIS_EDGE_PX) continue;     // would be clipped
+      ctx.fillText(new Date(s * MS_PER_S).toTimeString().slice(0, step < S_PER_MIN ? HHMMSS_CHARS : HHMM_CHARS), x, ya);
     }
     if (hoverT != null && !drag) {
       ctx.strokeStyle = 'rgba(29,35,39,0.35)'; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(hoverX + 0.5, 0); ctx.lineTo(hoverX + 0.5, ya - 10); ctx.stroke();
-      ctx.fillStyle = '#1d2327'; ctx.fillText(new Date(hoverT * 1000).toTimeString().slice(0, 8), hoverX, ya);
+      ctx.beginPath(); ctx.moveTo(hoverX + 0.5, 0); ctx.lineTo(hoverX + 0.5, ya - HOVER_LINE_END_GAP_PX); ctx.stroke();
+      ctx.fillStyle = '#1d2327'; ctx.fillText(new Date(hoverT * MS_PER_S).toTimeString().slice(0, HHMMSS_CHARS), hoverX, ya);
     }
   }
 
@@ -288,6 +352,6 @@ export function initTrends() {
   markSeg();
   card.addEventListener('toggle', draw);
   window.addEventListener('resize', draw);
-  const loop = async () => { await fetchNew(); draw(); setTimeout(loop, card.open ? 250 : 1000); };
+  const loop = async () => { await fetchNew(); draw(); setTimeout(loop, card.open ? LOOP_OPEN_MS : LOOP_FOLDED_MS); };
   loop();
 }

@@ -13,6 +13,12 @@ FILAMENT_COUNT = 96
 """Filaments on the ring, global indices 0..95. source: rig (2 controllers x
 6 channels x 8 positions). unit: filaments."""
 
+CHANNELS_PER_CONTROLLER = 8
+"""I2C mux channels on one RP2350 power controller (CH1-CH8). source: hardware. unit: channels."""
+
+BOARDS_PER_CHANNEL = 8
+"""Sub-board positions on one channel (8-way mux). source: hardware. unit: boards."""
+
 ACTIVE_FLOOR_MA = 1500
 """ACTIVE below this is refused: it is the idle operating current, and
 promoting to ACTIVE must not LOWER the current. source: firmware

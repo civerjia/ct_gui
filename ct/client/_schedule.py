@@ -31,6 +31,124 @@ choice (16 reads in SNAPSHOT_FRESH_WAIT_S). unit: s."""
 from ct.units import US_PER_MS  # noqa: E402  (the one unit table)
 NOTE_MAX_LISTED = 5
 """A note lists at most this many unmatched events; the rest are counted. source: design choice. unit: events."""
+from ct.units import MS_PER_S  # noqa: E402  (one definition)
+from ct.units import SECONDS_PER_HOUR as S_PER_H  # noqa: E402  (one definition)
+MS_PER_H = 3_600_000
+"""Milliseconds per hour. source: SI. unit: ms/h."""
+from ct.protocol import BYTE_MASK  # noqa: E402  (one definition)
+U8_MAX = 255
+"""Largest unsigned 8-bit value; also the 'no data' marker of a status byte. source: u8 field width. unit: count."""
+LOADED_SCHEDULE_TIMEOUT_S = 5.0
+"""HTTP timeout of GET /api/loaded-schedule (a cache read on the backend). source: design choice. unit: s."""
+GANTRY_MAX_DEG_DEFAULT = 10.0
+"""Default gantry sweep half-range of a scan schedule. source: design choice (GUI scan default). unit: deg."""
+GANTRY_STEPS_DEFAULT = 5
+"""Default number of gantry sweep steps. source: design choice (GUI scan default). unit: steps."""
+DEFAULT_WIDTH_US = 1000
+"""Default pulse width of a scan/shot. source: design choice (1 ms). unit: us."""
+DEFAULT_IDLE_MA = 1500
+"""Default IDLE heating current of a built schedule. source: design choice. unit: mA."""
+DEFAULT_ACTIVE_MA = 2950
+"""Default ACTIVE heating current of a built schedule. source: design choice (heating-speed tuning). unit: mA."""
+SIM_ACTIVE_MA = 2900
+"""ACTIVE current the run-report expects for a simulated-trigger run. source: design choice. unit: mA."""
+CFG_MIN_INTER_PULSE_MS = 3000
+"""Floor of the schedule's interPulseMs timeout. source: design choice (= the external-trigger default timeout). unit: ms."""
+DEFAULT_MAX_ON_MS = 40
+"""Default maxOnMs arm-time gate (must exceed the widest pulse). source: design choice. unit: ms."""
+CFG_MIN_TOTAL_MS = 60000
+"""Floor of the schedule's totalMs firmware deadline. source: design choice. unit: ms."""
+POWER_SLOT_COUNT = 64
+"""Bits in the unsafeSlots mask of an SHV status. source: RP2350 SHV status unsafeSlots (u64). unit: bits."""
+COLD_FRACTION = 0.8
+"""A measured heating current below this fraction of its setpoint counts as cold. source: design choice. unit: fraction."""
+from ct.units import PERCENT  # noqa: E402  (one definition)
+GANTT_WIDTH_DEFAULT = 72
+"""Default width of the text Gantt chart. source: design choice (terminal width). unit: characters."""
+GANTT_DIGIT_MAX = 9
+"""Largest single digit the Gantt ACTIVE row prints. source: decimal digit. unit: count."""
+SETTLE_EPS_MS = 1e-6
+"""Float tolerance when comparing lead time with the settle time. source: design choice. unit: ms."""
+DOWNLOAD_TIMEOUT_S = 30.0
+"""HTTP timeout of a whole schedule download. source: design choice (a full table with currents is slow). unit: s."""
+RETRY_NAP_S = 0.2
+"""Sleep between retries of a failed or refused backend call. source: design choice. unit: s."""
+HTTP_TIMEOUT_S = 10.0
+"""HTTP timeout of one ordinary backend call. source: design choice. unit: s."""
+SIM_TIMEOUT_MARGIN_MS = 100
+"""Margin added to 2 x the pulse interval for the default simulated-trigger timeout. source: design choice. unit: ms."""
+LOWLEVEL_TOTAL_MS_DEFAULT = 30000
+"""Default totalMs of the low-level schedule arm (firmware schedule deadline, uint32). source: design choice. unit: ms."""
+PULSE_LOG_MAX_PAGES = 512
+"""Page cap when reading a pulse log (4096 entries / smallest page). source: design choice. unit: pages."""
+SCAN_RETRY_UNTIL_S = 10.0
+"""Default budget of _scan_retry. source: design choice. unit: s."""
+I2C_RETRY_NAP_S = 0.01
+"""Sleep between re-reads while an I2C step reports busy. source: design choice. unit: s."""
+PREHEAT_MARGIN_S = 0.3
+"""Default extra lead of 'auto' pre-heat. source: design choice. unit: s."""
+MAX_HOT_DEFAULT = 6
+"""Default number of filaments heating at once in a scan. source: design choice (power budget). unit: filaments."""
+MAX_VOLTAGE_DROP_MV_DEFAULT = 500
+"""Default voltage drop (3 reads) above which a filament counts as not hot. source: design choice. unit: mV."""
+SHOT_WAIT_TIMEOUT_S = 15.0
+"""Default wait for a shot to complete (matches SHOT_TOTAL_MS_DEFAULT). source: design choice. unit: s."""
+SHOT_TOTAL_MS_DEFAULT = 15000
+"""Default totalMs of a shot: the RP2350 firmware's own schedule timeout. source: design choice. unit: ms."""
+HEAT_TIMEOUT_S = 5.0
+"""Default longest wait for the heating to reach its setpoint. source: design choice. unit: s."""
+LINK_LOST_TIMEOUT_S = 5.0
+"""Default time a link may stay lost before a run stops. source: design choice. unit: s."""
+DEFAULT_RATE_HZ = 1000000
+"""Default detector ADC sample rate. source: design choice (1 MSPS). unit: Hz."""
+NUM_PULSES_MAX = 255
+"""Most pulses one shot may carry (u8 field). source: u8 field width. unit: pulses."""
+SETTLE_MS_MAX = 60000
+"""Largest settle_ms accepted. source: design choice (60 s). unit: ms."""
+TURN_SLACK_S = 5.0
+"""Slack added to one filament's worst-case turn time. source: design choice. unit: s."""
+TOTAL_MS_SLACK_S = 30.0
+"""Slack added to the whole-list timeouts of a scan. source: design choice. unit: s."""
+SETTLE_REPLY_MIN_LEN = 7
+"""Bytes of a valid set-settle reply. source: design choice (observed reply layout). unit: bytes."""
+ARRIVAL_MV_TOL = 300
+"""A history sample counts when its voltage is within this of the learned one. source: design choice. unit: mV."""
+ARRIVAL_MIN_S = 0.05
+"""Smallest learned arrival time that is trusted as a ratio base. source: design choice. unit: s."""
+SIM_TURN_OVERHEAD_S = 0.3
+"""Per-turn overhead of a simulated train beyond n x interval. source: design choice. unit: s."""
+HOLD_MAX_S = 3600.0
+"""Longest a filament is held hot in one turn request. source: design choice. unit: s."""
+SHORT_NAP_S = 0.02
+"""Shortest poll sleep (waiting for the arm thread). source: design choice. unit: s."""
+FAST_NAP_S = 0.05
+"""Fast poll sleep (50 ms, steady). source: design choice. unit: s."""
+NAP_S = 0.1
+"""Ordinary poll sleep. source: design choice. unit: s."""
+EVENT_RING_HALF = 64
+"""Half of the ESP32's 128-event ring: drain it before it fills. source: ESP32 firmware event ring. unit: events."""
+UNLIMITED_ROWS = 1 << 30
+"""Row cap that never bites (scan_view downloads one schedule per view). source: design choice. unit: rows."""
+GUARD_POLL_NAP_S = 0.3
+"""Sleep between re-reads of a guard report / STM32 status. source: design choice. unit: s."""
+TS_TIME_START = 11
+"""Start of HH:MM:SS in an ISO timestamp string. source: ISO 8601. unit: characters."""
+TS_TIME_END = 19
+"""End of HH:MM:SS in an ISO timestamp string. source: ISO 8601. unit: characters."""
+EVENT_MESSAGE_MAX_CHARS = 300
+"""Longest event message quoted in a guard detail. source: design choice. unit: characters."""
+ARM_TOTAL_MARGIN_MS = 1000
+"""Margin added to totalMs on top of the heat-up time. source: design choice. unit: ms."""
+POLL_BACKOFF_MIN_S = 0.1
+"""Start of the back-off poll interval. source: design choice. unit: s."""
+POLL_BACKOFF_MAX_S = 0.3
+"""End of the back-off poll interval. source: design choice. unit: s."""
+POLL_BACKOFF_MAX_SHOT_S = 0.5
+"""End of the shot_wait back-off poll interval. source: design choice. unit: s."""
+SIM_INTERVAL_FLOOR_MS = 10
+"""Smallest interval sent to /api/sync/simulate. source: design choice (backend sim loop). unit: ms."""
+SLOTS_PER_CHANNEL = 8
+"""Power slots (positions) per channel. source: board layout, 8 filaments per channel. unit: slots."""
 
 
 
@@ -62,7 +180,7 @@ class ScheduleMixin:
         if self._loaded_fetched:
             return
         self._loaded_fetched = True
-        r = self._get("/api/loaded-schedule", timeout=5.0)
+        r = self._get("/api/loaded-schedule", timeout=LOADED_SCHEDULE_TIMEOUT_S)
         if not r.get("ok"):
             return
         for cid_s, row in (r.get("loaded") or {}).items():
@@ -159,18 +277,21 @@ class ScheduleMixin:
     # window around a ring of filaments; these say how big the ring and the
     # window are.
     N_FILAMENTS = 96
-    COLLIMATOR_COVERAGE = 35      # filaments under the collimator at once
-    MAX_SCHEDULE_ROWS = 8192      # firmware schedule cap
+    """Filaments on the ring. source: GUI ct/constants.js. unit: filaments."""
+    COLLIMATOR_COVERAGE = 35
+    """Filaments under the collimator at once. source: GUI ct/constants.js. unit: filaments."""
+    MAX_SCHEDULE_ROWS = 8192
+    """Firmware schedule cap. source: RP2350 firmware schedule table size. unit: rows."""
 
     def build_scan_schedule(self, *,
                             mode: str = "stationary",   # or "precision"
                             collimator_center: int = 0,
                             collimator_dir: int = +1,   # +1 CCW ring step, -1 CW
                             filament_dir: int = +1,     # gantry sweep direction
-                            gantry_max_deg: float = 10.0,
-                            gantry_steps: int = 5,
+                            gantry_max_deg: float = GANTRY_MAX_DEG_DEFAULT,
+                            gantry_steps: int = GANTRY_STEPS_DEFAULT,
                             pulses: int = 1,            # burst length per filament
-                            width_us: int = 1000,
+                            width_us: int = DEFAULT_WIDTH_US,
                             ring_order=None,            # ring position -> filament
                             skip=(),                    # filaments that fire nothing
                             skip_dead: bool = True,
@@ -290,13 +411,13 @@ class ScheduleMixin:
                                                #   "burstLen"?, "widthUs"?}]
                                                # in trigger order
                         active_count: int = 3,  # peak filaments ACTIVE at once
-                        idle_ma: int = 1500,
-                        active_ma: int = 2950,
+                        idle_ma: int = DEFAULT_IDLE_MA,
+                        active_ma: int = DEFAULT_ACTIVE_MA,
                         rotation_ms: int = 0,   # whole-scan wall time; only
                                                 # shapes the config timeouts
                         hold_ms: int = 0,       # stay ACTIVE this long past a
                                                 # filament's last pulse
-                        width_us: int = 1000,   # default per-entry width
+                        width_us: int = DEFAULT_WIDTH_US,   # default per-entry width
                         repeats: int = 1,
                         no_heat=()) -> dict:    # fire but never heat these
         """Build a full scan plan — the same shape the GUI downloads.
@@ -378,9 +499,9 @@ class ScheduleMixin:
                 # maxOnMs MUST exceed the widest pulse or arm rejects
                 # WidthTooLarge; the other two scale with the scan so a slow
                 # run does not trip InterPulseTimeout / TotalTimeout mid-scan.
-                "interPulseMs": max(3000, int(-(-pulse_ms * 4 // 1)) if pulse_ms else 0),
-                "maxOnMs": max(40, -(-max_width // 1000) + 1),
-                "totalMs": max(60000, int(-(-rotation_ms * repeats * 2 // 1)) if rotation_ms else 0),
+                "interPulseMs": max(CFG_MIN_INTER_PULSE_MS, int(-(-pulse_ms * 4 // 1)) if pulse_ms else 0),
+                "maxOnMs": max(DEFAULT_MAX_ON_MS, -(-max_width // US_PER_MS) + 1),
+                "totalMs": max(CFG_MIN_TOTAL_MS, int(-(-rotation_ms * repeats * 2 // 1)) if rotation_ms else 0),
                 "triggerEdge": 0,
             },
             "emission": [{"filament": int(r["filament"]), "numPulses": int(r["burstLen"]),
@@ -459,7 +580,7 @@ class ScheduleMixin:
                                 f"bookkeeping disagrees with what the hardware fired")
             if st.get("unsafeSlots"):
                 u = st["unsafeSlots"]
-                slots = [i for i in range(64) if (u >> i) & 1]
+                slots = [i for i in range(POWER_SLOT_COUNT) if (u >> i) & 1]
                 problems.append(tag + f"arm SKIPPED power slots {slots} as unsafe — those "
                                 f"filaments did not fire even though the run looks normal")
             if st.get("uncounted"):
@@ -546,10 +667,10 @@ class ScheduleMixin:
                 continue
             if t is None or t <= 0:
                 continue
-            if m < t * 0.8:      # 20% short of the setpoint it was told to hold
+            if m < t * COLD_FRACTION:      # 20% short of the setpoint it was told to hold
                 cold.append({"filament": r.get("filament"), "seq": r.get("seq"),
                              "meas_mA": m, "target_mA": t,
-                             "pct": round(100.0 * m / t, 1)})
+                             "pct": round(PERCENT * m / t, 1)})
         if cold:
             worst = min(cold, key=lambda c: c["pct"])
             problems.append(
@@ -639,7 +760,7 @@ class ScheduleMixin:
         return {f: v for f, v in out.items()
                 if v["promote"] is not None and v["demote"] is not None}
 
-    def gantt(self, plan: dict, width: int = 72) -> str:
+    def gantt(self, plan: dict, width: int = GANTT_WIDTH_DEFAULT) -> str:
         """Render the schedule as text — the terminal form of the GUI's Gantt.
 
         One row per filament: `#` where it fires, `=` where it is held ACTIVE,
@@ -681,7 +802,7 @@ class ScheduleMixin:
                     concurrent[c] += 1
             lines.append(f"  fil {f:>3} |{''.join(row)}|")
         peak = max(concurrent) if concurrent else 0
-        lines.append(f"  ACTIVE   |{''.join(str(min(9, c)) if c else '.' for c in concurrent)}|"
+        lines.append(f"  ACTIVE   |{''.join(str(min(GANTT_DIGIT_MAX, c)) if c else '.' for c in concurrent)}|"
                      f"  peak {peak}")
         lines.append("  legend: # pulse   = held ACTIVE   digits = concurrent ACTIVE")
         return "\n".join(lines)
@@ -727,7 +848,7 @@ class ScheduleMixin:
         peak = max((sum(1 for f in windows if self.is_active_at(plan, f, t))
                     for t in range(length)), default=0)
         problems = []
-        if t_settle_ms and lead_ms + 1e-6 < t_settle_ms:
+        if t_settle_ms and lead_ms + SETTLE_EPS_MS < t_settle_ms:
             problems.append(
                 f"pre-heat lead is {lead_ms:.0f} ms ({lead} triggers) but the "
                 f"filament needs {t_settle_ms:.0f} ms to settle — pulses will "
@@ -742,7 +863,7 @@ class ScheduleMixin:
 
     def download(self, plan: dict,       # {"config", "emission", "heating"?,
                                           # "currents"?} -- see the shape below
-                timeout: float = 30.0) -> dict:  # generous default; a full
+                timeout: float = DOWNLOAD_TIMEOUT_S) -> dict:  # generous default; a full
                                                   # multi-filament schedule with
                                                   # currents can take a while
         """Download a schedule plan to every connected controller.
@@ -833,7 +954,7 @@ class ScheduleMixin:
                 for r in rows)
             if not timeouts_only:
                 return v
-            time.sleep(0.2)
+            time.sleep(RETRY_NAP_S)
         return v
 
     def verify_schedule(self, plan: dict) -> dict:
@@ -862,7 +983,7 @@ class ScheduleMixin:
         if err:
             return {"ok": False, "results": {}, "error": err}
         wire_plan, dead_skipped = self._plan_to_fids(plan)
-        r = self._post("/api/verify-schedule", {"plan": wire_plan}, timeout=10.0)
+        r = self._post("/api/verify-schedule", {"plan": wire_plan}, timeout=HTTP_TIMEOUT_S)
         # SAY that entries were dropped. Without this a dead filament in the
         # plan makes the counts differ from what the CALLER built -- they built
         # 32 heating entries, 30 were verified -- and the only visible symptom
@@ -919,17 +1040,21 @@ class ScheduleMixin:
     #                       external 3000.
     # inter_pulse_ms still works and keeps its old meaning per mode; which one
     # it was taken as is logged once per process.
-    _DEFAULT_PULSE_INTERVAL_MS = 500       # = CTClient.SHOT_PULSE_INTERVAL_MS
+    _DEFAULT_PULSE_INTERVAL_MS = 500
+    """= CTClient.SHOT_PULSE_INTERVAL_MS. source: design choice. unit: ms."""
     _DEFAULT_TRIGGER_TIMEOUT_MS = 3000
-    # Whole ms, as the field is. The 10 ms floor this used to be came from the
-    # backend's old HTTP-per-pulse sim loop; the train is a hardware timer now
-    # (us resolution), so the real limits are the pulse width and, measuring,
-    # the backgrounds -- both checked where they apply. Spacings that do not
-    # divide 1 s need ESP32 firmware with period_us (the backend refuses them
-    # on older firmware rather than firing at a different spacing).
+    """Default external-trigger timeout (interPulseMs). source: design choice. unit: ms."""
     _SIM_MIN_INTERVAL_MS = 1
-    # Largest spacing whose default timeout (2 x + 100) still fits the u32 field.
+    """Whole ms, as the field is. The 10 ms floor this used to be came from the
+    backend's old HTTP-per-pulse sim loop; the train is a hardware timer now
+    (us resolution), so the real limits are the pulse width and, measuring,
+    the backgrounds -- both checked where they apply. Spacings that do not
+    divide 1 s need ESP32 firmware with period_us (the backend refuses them
+    on older firmware rather than firing at a different spacing).
+    source: design choice. unit: ms."""
     _MAX_PULSE_INTERVAL_MS = (4294967295 - 100) // 2
+    """Largest spacing whose default timeout (2 x + 100) still fits the u32 field.
+    source: u32 field width of the timeout. unit: ms."""
 
     def _pulse_timing(self, trigger: str, inter_pulse_ms=None, pulse_interval_ms=None,
                       trigger_timeout_ms=None) -> dict:
@@ -963,7 +1088,7 @@ class ScheduleMixin:
                              f"space edges (range {self._SIM_MIN_INTERVAL_MS}.."
                              f"{self._MAX_PULSE_INTERVAL_MS} ms)"}
         if trigger_timeout_ms is None:
-            trigger_timeout_ms = (int(pulse_interval_ms) * 2 + 100 if sim
+            trigger_timeout_ms = (int(pulse_interval_ms) * 2 + SIM_TIMEOUT_MARGIN_MS if sim
                                   else self._DEFAULT_TRIGGER_TIMEOUT_MS)
         interval = None if pulse_interval_ms is None else int(pulse_interval_ms)
         timeout = int(trigger_timeout_ms)
@@ -992,17 +1117,18 @@ class ScheduleMixin:
 
     # The old-name note is logged ONCE per process and kind, not attached to
     # every result: on every shot it buried the real error (2026-10-15, #78).
-    _NOTES_LOGGED: set = set()
+    _notes_logged: set = set()
     _NOTES_LOCK = threading.Lock()
+    """Guards _notes_logged. source: design choice (lock, no value). unit: none."""
 
     @classmethod
     def _log_note_once(cls, kind: str, note) -> None:
         if not note:
             return
         with cls._NOTES_LOCK:
-            if kind in cls._NOTES_LOGGED:
+            if kind in cls._notes_logged:
                 return
-            cls._NOTES_LOGGED.add(kind)
+            cls._notes_logged.add(kind)
         logging.getLogger("ct_gui").info(note)
 
     def _range_error(self, name: str, value: int, max_value: int) -> str | None:
@@ -1026,7 +1152,7 @@ class ScheduleMixin:
                                               # REJECTED here if out of range
                                               # (the backend encodes it &0xFF,
                                               # so 300 would silently become 44)
-                      width_us: int = 1000) -> dict:  # pulse width (µs);
+                      width_us: int = DEFAULT_WIDTH_US) -> dict:  # pulse width (µs);
                                                        # uint16, 0-65535,
                                                        # rejected here if out
                                                        # of range
@@ -1044,13 +1170,13 @@ class ScheduleMixin:
     def shv_set_config(self, controller: int,
                        inter_pulse_ms: int | None = None,  # old name of
                                                      # trigger_timeout_ms
-                       max_on_ms: int = 40,          # arm-time safety gate
+                       max_on_ms: int = DEFAULT_MAX_ON_MS,          # arm-time safety gate
                                                       # (ms); uint16, 0-65535 --
                                                       # see fire_single_pulse's
                                                       # docstring for the full
                                                       # "checked at arm, not
                                                       # runtime" explanation
-                       total_ms: int = 30000,  # FIRMWARE's own schedule
+                       total_ms: int = LOWLEVEL_TOTAL_MS_DEFAULT,  # FIRMWARE's own schedule
                                                 # deadline (ms); uint32
                        trigger_edge: int = 0,  # 0=rising, 1=falling —
                                                 # which SyncIn edge
@@ -1160,7 +1286,7 @@ class ScheduleMixin:
         # filamentIndex/faultFilament come back as FID (0xFF/255 = none)
         # -- re-key to USER_INDEX so they match YOUR numbering.
         for key in ("filamentIndex", "faultFilament"):
-            if key in st and st[key] not in (None, 0xFF, 255):
+            if key in st and st[key] not in (None, BYTE_MASK, U8_MAX):
                 st[key] = self._user_index_of(st[key])
         return st
 
@@ -1193,7 +1319,7 @@ class ScheduleMixin:
         out: list[dict] = []
         idx = int(start)
         total = None
-        for _ in range(512 if max_pages is None else int(max_pages)):  # 4096 / smallest page
+        for _ in range(PULSE_LOG_MAX_PAGES if max_pages is None else int(max_pages)):  # 4096 / smallest page
             r = self._shv(controller, {"op": "pulse_log", "start": idx})
             page = r.get("records") or []
             if total is None:
@@ -1236,7 +1362,7 @@ class ScheduleMixin:
                                                        # to seed the run-report's
                                                        # expected-filament
                                                        # tracking, like a real scan
-                      active_ma: int = 2900,  # paired with `expect` --
+                      active_ma: int = SIM_ACTIVE_MA,  # paired with `expect` --
                                                         # the ACTIVE current the
                                                         # run-report expects
                       pulse_interval_ms: float | None = None) -> dict:
@@ -1277,7 +1403,7 @@ class ScheduleMixin:
             body["duration_s"] = float(duration_s)
         if expect is not None:
             body["expect"] = [int(self._fid_of(f)) for f in expect]   # the backend speaks FID
-        return self._post("/api/sync/simulate", body, timeout=10.0)
+        return self._post("/api/sync/simulate", body, timeout=HTTP_TIMEOUT_S)
 
     def simulate_sync_stop(self) -> dict:
         """Stop an in-progress simulated SyncIn train early. Safe to call
@@ -1304,14 +1430,14 @@ class ScheduleMixin:
             return code, self._SHV_REJECT_NAMES.get(code, f"unknown reject code {code}")
         return None, (r.get("error") or "no reason given by the backend")
 
-    # Error texts that mean the LINK, not the request: worth asking again.
     _LINK_TROUBLE = ("not connected", "timed out", "timeout", "did not ack", "unreachable",
                      "connection", "bridge")
+    """Error texts that mean the LINK, not the request: worth asking again."""
 
-    # A failed I2C step of a transition: not the link, but not a refusal either.
     _I2C_TRANSIENT = ("bus_error",)
+    """A failed I2C step of a transition: not the link, but not a refusal either."""
 
-    def _scan_retry(self, fn, until_s: float = 10.0, ok=lambda r: bool(r and r.get("ok")),
+    def _scan_retry(self, fn, until_s: float = SCAN_RETRY_UNTIL_S, ok=lambda r: bool(r and r.get("ok")),
                     transient_until_s: float = 0.0):
         """An IDEMPOTENT call, repeated until it succeeds or until_s runs out (a
         bridge that reconnects takes ~6 s). An I2C bus error is asked again
@@ -1337,7 +1463,7 @@ class ScheduleMixin:
                 last = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
             if time.monotonic() >= deadline:
                 return last
-            time.sleep(0.2)
+            time.sleep(RETRY_NAP_S)
 
     def filament_perf(self, filaments=None) -> dict:
         """The backend's per-filament performance table (what scan_view
@@ -1361,27 +1487,34 @@ class ScheduleMixin:
         which = "all" if filaments == "all" else [int(self._fid_of(f)) for f in filaments]
         return self._post("/api/filament-perf", {"clear": which})
 
-    # ── scan_view: a list of filaments, in order, each fired once HOT ─────────
-    # Design: docs/scan_view_design.md. Needs RP2350 fw 5c77778+ (gated runs,
-    # SHV_ROW 0x84, CH_GET_HOT 0x85) on every controller it uses.
     _ROW_RESULT = {0: "ok", 1: "not gated (firmware too old?)", 2: "not armed/running",
                    3: "not the next row", 4: "busy", 5: "bad action"}
-    # Arrival ("hot") is polled from EVERY wait loop at most this often (s) ...
+    """── scan_view: a list of filaments, in order, each fired once HOT ─────────
+    Design: docs/scan_view_design.md. Needs RP2350 fw 5c77778+ (gated runs,
+    SHV_ROW 0x84, CH_GET_HOT 0x85) on every controller it uses.
+    source: RP2350 uart_protocol.md (SHV_ROW result codes). unit: code -> text."""
     HOT_POLL_S = 0.25
-    # ... and only an arrival seen within this window (s) is learned by heat_est().
+    """Arrival ("hot") is polled from EVERY wait loop at most this often (s) ...
+    source: design choice. unit: s."""
     HOT_SAMPLE_MAX_S = 0.5
+    """... and only an arrival seen within this window (s) is learned by heat_est()."""
     # heat_est(): smoothed arrival s and deviation v per filament, each sample
     # moving them by HEAT_GAIN; estimate (s + HEAT_DEV_K * v) * run factor.
     HEAT_GAIN = 0.25
+    """Weight of each new arrival sample in the smoothed estimate. source: design choice. unit: fraction."""
     HEAT_DEV_K = 2.0
-    HEAT_FACTOR_MAX = 3.0      # the run factor is kept within 1/3 .. 3
-    HEAT_DEFAULT_S = 3.0       # no history and nothing seen this run yet
+    """Deviations added to the smoothed arrival in the estimate. source: design choice. unit: none."""
+    HEAT_FACTOR_MAX = 3.0
+    """the run factor is kept within 1/3 .. 3"""
+    HEAT_DEFAULT_S = 3.0
+    """no history and nothing seen this run yet"""
     # A controller whose SHV status the run has not read for this long is
     # "stalled" (link stall): ride through it ...
     LINK_STALL_S = 1.5
-    # ... for at most this long; past it the run stops (and so do row commands'
-    # retries for a reply).
+    """SHV status age after which a controller counts as stalled. source: design choice. unit: s."""
     LINK_STALL_MAX_S = 30.0
+    """... for at most this long; past it the run stops (and so do row commands'
+    retries for a reply). source: design choice. unit: s."""
 
     class _ScanStop(Exception):
         """A DANGEROUS fault: stop now (the finally makes everything safe)."""
@@ -1402,7 +1535,7 @@ class ScheduleMixin:
                     note_failure("_shv_row: self._post", exc)
                     code = None
                 if code in (4, None) and time.monotonic() < deadline:
-                    time.sleep(0.01)
+                    time.sleep(I2C_RETRY_NAP_S)
                     continue
                 out[int(c)] = code
                 break
@@ -1449,25 +1582,25 @@ class ScheduleMixin:
                   settle_ms: int,                  # hot = this long after its FIRST arrival
                   *,
                   preheat_ahead="auto",            # "auto" or a number of filaments ahead
-                  preheat_margin_s: float = 0.3,   # "auto": heat this much earlier still
-                  max_hot: int = 6,                # at most this many heating at once
-                  max_voltage_drop_mv: int = 500,  # a drop bigger than this (3 reads) = not hot
+                  preheat_margin_s: float = PREHEAT_MARGIN_S,   # "auto": heat this much earlier still
+                  max_hot: int = MAX_HOT_DEFAULT,                # at most this many heating at once
+                  max_voltage_drop_mv: int = MAX_VOLTAGE_DROP_MV_DEFAULT,  # a drop bigger than this (3 reads) = not hot
                   on_armed=None,                   # on_armed(filament): fire it NOW
                   trigger: str = "sim",            # "sim" | "ext"
                   num_pulses: int = 1,
-                  width_us: int = 1000,
+                  width_us: int = DEFAULT_WIDTH_US,
                   pulse_interval_ms: int | None = None,
                   trigger_timeout_ms: int | None = None,
-                  max_on_ms: int = 40,
+                  max_on_ms: int = DEFAULT_MAX_ON_MS,
                   total_ms: int | None = None,     # None = computed from the list
-                  shot_wait_timeout_s: float = 15.0,
-                  heat_timeout_s: float = 5.0,
+                  shot_wait_timeout_s: float = SHOT_WAIT_TIMEOUT_S,
+                  heat_timeout_s: float = HEAT_TIMEOUT_S,
                   on_armed_timeout_s: float | None = None,   # None = shot_wait_timeout_s
                   no_pulse_timeout_s: float | None = None,   # None = see below
-                  link_lost_timeout_s: float = 5.0,
+                  link_lost_timeout_s: float = LINK_LOST_TIMEOUT_S,
                   verify: bool = True,
                   measure: bool = False,
-                  rate_hz: int = 1000000,
+                  rate_hz: int = DEFAULT_RATE_HZ,
                   bg_gap_us: float | None = None,
                   bg_window_us: float | None = None) -> dict:
         """Fire a list of filaments one after another, strictly in that order,
@@ -1656,12 +1789,12 @@ class ScheduleMixin:
             return refuse(timing["error"])
         interval, tmo = timing["interval_ms"], timing["timeout_ms"]
         n = int(num_pulses)
-        if not 1 <= n <= 255:
+        if not 1 <= n <= NUM_PULSES_MAX:
             return refuse(f"num_pulses={n} out of range 1..255")
-        if interval is not None and interval * 1000 <= int(width_us):
+        if interval is not None and interval * US_PER_MS <= int(width_us):
             return refuse(f"pulse_interval_ms={interval} is not longer than width_us={width_us}")
-        settle_s = int(settle_ms) / 1000.0
-        if not 0 <= int(settle_ms) <= 60000:
+        settle_s = int(settle_ms) / MS_PER_S
+        if not 0 <= int(settle_ms) <= SETTLE_MS_MAX:
             return refuse(f"settle_ms={settle_ms} out of range 0..60000")
         armed_wait_s = float(shot_wait_timeout_s if on_armed_timeout_s is None
                              else on_armed_timeout_s)
@@ -1759,9 +1892,9 @@ class ScheduleMixin:
                           f"IDLE first: ct.learn_idle_voltages({no_idle_v})")
 
         # Per-row worst case, for the firmware's whole-list cap and the timed heat.
-        turn_max_s = float(heat_timeout_s) + settle_s + armed_wait_s + float(shot_wait_timeout_s) + 5.0
+        turn_max_s = float(heat_timeout_s) + settle_s + armed_wait_s + float(shot_wait_timeout_s) + TURN_SLACK_S
         if total_ms is None:
-            total_ms = min(self._U32_MAX, int((len(fils) * turn_max_s + 30.0) * 1000))
+            total_ms = min(self._U32_MAX, int((len(fils) * turn_max_s + TOTAL_MS_SLACK_S) * MS_PER_S))
         plan = {"config": {"interPulseMs": int(tmo), "maxOnMs": int(max_on_ms),
                            "totalMs": int(total_ms), "triggerEdge": 0, "gated": 1},
                 "emission": [{"filament": f, "numPulses": n, "widthUs": int(width_us)}
@@ -1864,7 +1997,7 @@ class ScheduleMixin:
                                             "settle_ms": int(settle_ms),
                                             "max_voltage_drop_mv": int(max_voltage_drop_mv)})
                 raw = (r.get("response") or {}).get("raw") or []
-                if not (len(raw) >= 7 and raw[0] == 0):
+                if not (len(raw) >= SETTLE_REPLY_MIN_LEN and raw[0] == 0):
                     return refuse(f"controller {c}: could not set settle_ms / max_voltage_drop_mv "
                                   f"(firmware before 5c77778?): {r.get('error') or raw}")
                 settle_set = True
@@ -1872,7 +2005,7 @@ class ScheduleMixin:
                 m = self.shot_measure_arm({"ok": True, "trigger_timeout_ms": int(tmo),
                                            "num_pulses": n * len(fils)},
                                           rate_hz, bg_gap_us=bg_gap_us, bg_window_us=bg_window_us,
-                                          shot_wait_timeout_s=len(fils) * turn_max_s + 30.0)
+                                          shot_wait_timeout_s=len(fils) * turn_max_s + TOTAL_MS_SLACK_S)
                 if not m.get("ok"):
                     return refuse(m.get("error"))
                 measuring = m
@@ -1960,7 +2093,7 @@ class ScheduleMixin:
             for f in fils:
                 for x in ((hist.get(int(f)) or {}).get("samples") or []):
                     if (x.get("arrive_raw_s") is not None and x.get("mv") is not None
-                            and abs(int(x["mv"]) - mv[f]) <= 300):
+                            and abs(int(x["mv"]) - mv[f]) <= ARRIVAL_MV_TOL):
                         learn(f, float(x["arrive_raw_s"]))
 
             def run_factor():
@@ -1980,7 +2113,7 @@ class ScheduleMixin:
             def saw_arrival(f, arrive):
                 """An arrival seen in time: learn it now, for the rest of the run."""
                 sv = learned.get(f)
-                if sv is not None and sv[0] > 0.05:
+                if sv is not None and sv[0] > ARRIVAL_MIN_S:
                     run_ratios.append(arrive / sv[0])
                 run_arrivals.append(arrive)
                 learn(f, arrive)
@@ -2018,12 +2151,12 @@ class ScheduleMixin:
                 if turn_times:
                     return sorted(turn_times)[len(turn_times) // 2]
                 if trigger == "sim":
-                    return n * int(interval) / 1000.0 + 0.3
+                    return n * int(interval) / MS_PER_S + SIM_TURN_OVERHEAD_S
                 return 1.0
 
             def raise_(j, wait_s):
                 f = fils[j]
-                hold = min(3600.0, wait_s + float(heat_timeout_s) + settle_s + turn_max_s)
+                hold = min(HOLD_MAX_S, wait_s + float(heat_timeout_s) + settle_s + turn_max_s)
                 r = self._scan_retry(lambda: self._state_one(
                     f, VOLTAGE, mv[f], "scan_view",
                     extra={"active_s": hold, "then_idle_voltage": True, "in_run": True,
@@ -2191,7 +2324,7 @@ class ScheduleMixin:
                     th.start()
                     t_call = time.monotonic()
                     while th.is_alive():
-                        time.sleep(0.02)
+                        time.sleep(SHORT_NAP_S)
                         if time.monotonic() - t_call > armed_wait_s:
                             raise self._ScanStop(f"on_armed({f}) still running after "
                                                  f"{armed_wait_s:g} s (on_armed_timeout_s)")
@@ -2216,11 +2349,11 @@ class ScheduleMixin:
                     busy_end = time.monotonic() + 2.0
                     while True:
                         r = self._post("/api/sync/simulate", {"count": n, "interval_ms": float(interval),
-                                                             "controller": int(head)}, timeout=10.0)
+                                                             "controller": int(head)}, timeout=HTTP_TIMEOUT_S)
                         if (r.get("ok") or "already running" not in str(r.get("error", ""))
                                 or time.monotonic() > busy_end):
                             break
-                        time.sleep(0.05)
+                        time.sleep(FAST_NAP_S)
                     if not r.get("ok"):
                         row["on_armed_error"] = f"simulated trigger refused: {r.get('error', r)}"
                         return row["on_armed_error"]
@@ -2267,7 +2400,7 @@ class ScheduleMixin:
                             # counted. Nothing can be mis-fired either; give
                             # the train its own length, then go on.
                             if quiet_end is None:
-                                quiet_end = time.monotonic() + n * float(interval) / 1000.0 + 0.3
+                                quiet_end = time.monotonic() + n * float(interval) / MS_PER_S + SIM_TURN_OVERHEAD_S
                             if time.monotonic() > quiet_end:
                                 break
                         if time.monotonic() > check_at:
@@ -2277,7 +2410,7 @@ class ScheduleMixin:
                         preheat(i + 1)
                         poll_hot()
                         drain_log_page()
-                        time.sleep(0.05)
+                        time.sleep(FAST_NAP_S)
                 drops1 = {c: int(shv_st(c).get("droppedEdges") or 0) for c in ctrls}
                 out["ignored_edges"] += sum(max(0, drops1[c] - drops0[c]) for c in ctrls)
                 row["ignored_edges"] = got
@@ -2332,7 +2465,7 @@ class ScheduleMixin:
                     turn_at["stalled"] = True          # its turn came, it was not hot
                     preheat(i)
                     drain_log_page()       # not hot yet: the wait reads the log
-                    time.sleep(0.05)
+                    time.sleep(FAST_NAP_S)
                 if why:
                     fake_turn(i, f, why)
                     continue
@@ -2383,7 +2516,7 @@ class ScheduleMixin:
                         last_pulse_at = time.monotonic()
                     # Half the ESP32's 128-event ring unread: read it now, while
                     # waiting for pulses anyway (nothing waits on this read).
-                    if measuring is not None and counted_before + fired - len(ev["pool"]) >= 64:
+                    if measuring is not None and counted_before + fired - len(ev["pool"]) >= EVENT_RING_HALF:
                         drain_events()
                     if (st.get("entryIndex") or 0) > fw[i] or st.get("state") == SHV_COMPLETE:
                         break
@@ -2393,7 +2526,7 @@ class ScheduleMixin:
                         # count what fired and finish or skip the rest.
                         row["link_stall"] = True
                         dangers(first_armed_at, last_pulse_at)
-                        time.sleep(0.1)
+                        time.sleep(NAP_S)
                         continue
                     if trig_err or time.monotonic() > wait_end:
                         dangers(first_armed_at, last_pulse_at)   # a guard trip says why
@@ -2418,7 +2551,7 @@ class ScheduleMixin:
                                            # (and the next release) waits for no poll
                     if fired < n:
                         drain_log_page()   # still firing: earlier rows' records
-                    time.sleep(0.05)
+                    time.sleep(FAST_NAP_S)
                 row["counted"] = fired      # incl. pulses staged 0x00 (not hot)
                 row["done_s"] = since()
                 last_done_at = time.monotonic()
@@ -2672,7 +2805,7 @@ class ScheduleMixin:
         # Not the firmware's 8192-row cap: scan_view() downloads one schedule
         # PER VIEW (<= 35 rows), so the plan itself has no row limit. With the
         # cap, a precision plan silently stopped at 241 of 1056 views.
-        geometry.setdefault("max_rows", 1 << 30)
+        geometry.setdefault("max_rows", UNLIMITED_ROWS)
         sched = self.build_scan_schedule(mode=mode, **geometry)
         views: list = []
         key = None
@@ -2768,19 +2901,19 @@ class ScheduleMixin:
         self,
         filament: int,
         num_pulses: int = 1,
-        width_us: int = 1000,
+        width_us: int = DEFAULT_WIDTH_US,
         inter_pulse_ms: int | None = None,   # OLD NAME, ambiguous -- use
                                               # pulse_interval_ms (sim spacing)
                                               # or trigger_timeout_ms; see
                                               # _pulse_timing
-        max_on_ms: int = 40,
-        total_ms: int = 15000,       # RP2350 FIRMWARE's own schedule timeout (ms)
+        max_on_ms: int = DEFAULT_MAX_ON_MS,
+        total_ms: int = SHOT_TOTAL_MS_DEFAULT,       # RP2350 FIRMWARE's own schedule timeout (ms)
                                       # — see docstring, "total_ms vs shot_wait_timeout_s"
         controller: int | None = None,   # None = auto-infer from `filament` via
                                           # the active-list mapping — see docstring,
                                           # "why controller exists at all"
         trigger: str = "sim",
-        shot_wait_timeout_s: float = 15.0,   # shot_wait's timeout: how long THIS
+        shot_wait_timeout_s: float = SHOT_WAIT_TIMEOUT_S,   # shot_wait's timeout: how long THIS
                                       # script waits, from READY (armed), for
                                       # the trigger and the run to finish (s) --
                                       # see docstring, "total_ms vs shot_wait_timeout_s"
@@ -2794,7 +2927,7 @@ class ScheduleMixin:
         measure: bool = False,   # ALSO measure the HV current of each
                                   # pulse on the STM32 detector -- see
                                   # "measure" in the docstring
-        rate_hz: int = 1000000,  # detector ADC sample rate; only used
+        rate_hz: int = DEFAULT_RATE_HZ,  # detector ADC sample rate; only used
                                   # when measure=True
         bg_gap_us: float | None = None,  # measure=True only: wait this long
                                                # after the pulse ends before
@@ -2812,7 +2945,7 @@ class ScheduleMixin:
         idle_ma: float | str | None = None,  # IDLE current (mA) to return to
                                           # right after the pulse, or "voltage":
                                           # the filament's own voltage IDLE
-        heat_timeout_s: float = 5.0,     # longest wait for the heating to
+        heat_timeout_s: float = HEAT_TIMEOUT_S,     # longest wait for the heating to
                                           # ARRIVE (ACTIVE current, or the
                                           # VOLTAGE within +-150 mV); not
                                           # arrived = not fired
@@ -3227,11 +3360,11 @@ class ScheduleMixin:
         # Only when measure=True: firing faster is legitimate when nobody is
         # integrating, and this client has no business dictating pulse spacing
         # for a run whose charge nobody reads.
-        if measure and interval is not None and interval * 1000 < self.MIN_INTER_PULSE_US:
+        if measure and interval is not None and interval * US_PER_MS < self.MIN_INTER_PULSE_US:
             return {"ok": False, "fired": 0, "records": [], "status": {},
                     "measured": [], "ref_mv": None,
                     "error": (f"pulse_interval_ms={interval} is "
-                              f"{interval * 1000} us, below the "
+                              f"{interval * US_PER_MS} us, below the "
                               f"{self.MIN_INTER_PULSE_US} us each pulse needs for "
                               f"its backgrounds (gap {self._BG_GAP_US:.0f} + window "
                               f"{self._BG_WINDOW_US:.0f} us on each side). Fire "
@@ -3247,7 +3380,7 @@ class ScheduleMixin:
                         "error": "settle_ms needs active_ma or active_mv: it is a wait AFTER "
                                  "the heating arrives, and without them this call does not heat"}
             settle = int(settle_ms)
-            if not 0 <= settle <= 60000:
+            if not 0 <= settle <= SETTLE_MS_MAX:
                 return {"ok": False, "fired": 0, "records": [], "status": {},
                         "error": f"settle_ms={settle_ms} out of range 0..60000 ms"}
             r = self.set_arrival_settle(settle)
@@ -3255,7 +3388,7 @@ class ScheduleMixin:
                 return {"ok": False, "fired": 0, "records": [], "status": {},
                         "error": f"settle_ms={settle}: could not set the firmware's arrival "
                                  f"settle time: {r.get('error')} -- not fired"}
-            heat_timeout_s = float(heat_timeout_s) + settle / 1000.0
+            heat_timeout_s = float(heat_timeout_s) + settle / MS_PER_S
         trips0 = None
         if measure:
             ready = self._hv_ready_for_shot()
@@ -3298,6 +3431,7 @@ class ScheduleMixin:
         return res
 
     _GUARD_DETAIL_PENDING = "its report follows when it recovers"
+    """Text shown in place of a guard detail not yet reported. source: design choice. unit: text."""
 
     def _guard_last_action(self, since=None, wait_s: float = 0.0) -> str:
         """The HV guard's action since `since` (aware datetime), from the
@@ -3321,12 +3455,12 @@ class ScheduleMixin:
                 ev = [e for e in ev if at(e) is not None and at(e) >= since]
             if ev or time.monotonic() >= end:
                 break
-            time.sleep(0.3)
+            time.sleep(GUARD_POLL_NAP_S)
         if not ev:
             return self._GUARD_DETAIL_PENDING
         e = ev[-1]
-        return (f"{e.get('at', '')[11:19]} {e.get('kind')} (source {e.get('source')}): "
-                f"{str(e.get('message') or '')[:300]}")
+        return (f"{e.get('at', '')[TS_TIME_START:TS_TIME_END]} {e.get('kind')} (source {e.get('source')}): "
+                f"{str(e.get('message') or '')[:EVENT_MESSAGE_MAX_CHARS]}")
 
     def _hv_ready_for_shot(self) -> dict:
         """{"ok": True, "trips": n} when the HV guard is not tripped, else
@@ -3384,8 +3518,9 @@ class ScheduleMixin:
                 on_armed=on_armed)
         return res
 
-    # active_one(verify=True)'s default tolerance: "within this of the target".
     _HEAT_BAND_MA = 150.0
+    """active_one(verify=True)'s default tolerance: "within this of the target".
+    source: design choice. unit: mA."""
 
     @classmethod
     def _heat_in_band(cls, h: dict, target_ma: float) -> bool:
@@ -3438,7 +3573,7 @@ class ScheduleMixin:
             # still returns the filament to idle_ma.
             r = self.active_one(filament, active_ma, verify=True,
                                 timeout_s=heat_timeout_s,
-                                active_s=float(heat_timeout_s) + float(kw["timeout_s"]) + 5.0,
+                                active_s=float(heat_timeout_s) + float(kw["timeout_s"]) + TURN_SLACK_S,
                                 **back)
             heat["active"] = r
             if not r.get("ok"):
@@ -3476,7 +3611,7 @@ class ScheduleMixin:
 
         def raise_voltage():
             r = self.voltage_one(filament, active_mv,
-                                 active_s=float(heat_timeout_s) + float(kw["timeout_s"]) + 5.0,
+                                 active_s=float(heat_timeout_s) + float(kw["timeout_s"]) + TURN_SLACK_S,
                                  wait_arrival=False, **back)   # its own wait follows
             heat["active"] = r
             if not r.get("ok"):
@@ -3491,7 +3626,7 @@ class ScheduleMixin:
             # With settle_ms the firmware times the wait and on_armed should
             # follow "settled" at once: poll at a steady 50 ms then, not on a
             # back-off that can add 0.3 s.
-            naps = iter(lambda: 0.05, None) if fast_poll else self._poll_intervals(0.1, 0.3)
+            naps = iter(lambda: FAST_NAP_S, None) if fast_poll else self._poll_intervals(POLL_BACKOFF_MIN_S, POLL_BACKOFF_MAX_S)
             t0 = time.monotonic()
             d, arrival = {}, None
             while True:
@@ -3538,7 +3673,7 @@ class ScheduleMixin:
                 heat["t_idle"] = time.monotonic()
 
         # The firmware's total clock runs from ARM; the heat-up is now inside it.
-        kw["total_ms"] = int(kw["total_ms"]) + int(float(heat_timeout_s) * 1000) + 1000
+        kw["total_ms"] = int(kw["total_ms"]) + int(float(heat_timeout_s) * MS_PER_S) + ARM_TOTAL_MARGIN_MS
         try:
             out = self._fire_single(filament, on_armed=raise_active,
                                     after_fire=drop_idle, **kw)
@@ -3609,7 +3744,7 @@ class ScheduleMixin:
         # carrying these very pulses (measured 65 ms per request idle,
         # 200-300 ms under load). A tight loop here steals loop() time from the
         # path the events arrive on, so polling harder makes them arrive later.
-        naps = self._poll_intervals(0.05, 0.3)
+        naps = self._poll_intervals(FAST_NAP_S, POLL_BACKOFF_MAX_S)
         while len(measured) < want and time.monotonic() < deadline:
             ev = self.pulse_events_ma(cursor)
             if ev.get("ok"):
@@ -3617,7 +3752,7 @@ class ScheduleMixin:
                 if ev.get("events"):
                     measured.extend(ev["events"])
                     cursor = ev["events"][-1]["id"]
-                    naps = self._poll_intervals(0.05, 0.3)   # events flowing: re-arm fast
+                    naps = self._poll_intervals(FAST_NAP_S, POLL_BACKOFF_MAX_S)   # events flowing: re-arm fast
             if len(measured) < want:
                 time.sleep(next(naps))
         return measured, ref_mv
@@ -3666,9 +3801,9 @@ class ScheduleMixin:
                 f"so a missing measurement there is not evidence about the pulse")
         return out
 
-    def shot_prepare(self, filament: int, num_pulses: int = 1, width_us: int = 1000,
-                     inter_pulse_ms: int | None = None, max_on_ms: int = 40,
-                     total_ms: int = 15000, controller: int | None = None,
+    def shot_prepare(self, filament: int, num_pulses: int = 1, width_us: int = DEFAULT_WIDTH_US,
+                     inter_pulse_ms: int | None = None, max_on_ms: int = DEFAULT_MAX_ON_MS,
+                     total_ms: int = SHOT_TOTAL_MS_DEFAULT, controller: int | None = None,
                      trigger: str = "sim", verify: bool = True,
                      reuse: bool = False, pulse_interval_ms: int | None = None,
                      trigger_timeout_ms: int | None = None) -> dict:
@@ -3716,12 +3851,12 @@ class ScheduleMixin:
                or self._range_error("max_on_ms", int(max_on_ms), self._U16_MAX)
                or self._range_error("width_us", int(width_us), self._U16_MAX)
                or self._range_error("total_ms", int(total_ms), self._U32_MAX))
-        if not err and interval is not None and interval * 1000 <= int(width_us):
-            err = (f"pulse_interval_ms={interval} ({interval * 1000} us) is not longer than "
+        if not err and interval is not None and interval * US_PER_MS <= int(width_us):
+            err = (f"pulse_interval_ms={interval} ({interval * US_PER_MS} us) is not longer than "
                    f"width_us={int(width_us)}: the next pulse would start before this one "
                    f"ends")
         if not err and trigger == "sim":
-            train_ms = (int(num_pulses) - 1) * interval + -(-int(width_us) // 1000)
+            train_ms = (int(num_pulses) - 1) * interval + -(-int(width_us) // US_PER_MS)
             if train_ms >= int(total_ms):
                 err = (f"{int(num_pulses)} pulses {interval} ms apart take {train_ms} ms, "
                        f"not inside total_ms={int(total_ms)} (the firmware's limit for the "
@@ -3935,9 +4070,9 @@ class ScheduleMixin:
             # would never see it and never open the window.
             r = self._post("/api/sync/simulate", {
                 "count": int(num_pulses),
-                "interval_ms": float(max(int(interval), 10)),
+                "interval_ms": float(max(int(interval), SIM_INTERVAL_FLOOR_MS)),
                 "controller": int(companion or controller),
-            }, timeout=10.0)
+            }, timeout=HTTP_TIMEOUT_S)
             if not r.get("ok"):
                 self._disarm_all(armed_set)
                 return {"ok": False, "error": f"could not start SyncIn simulation: "
@@ -3946,7 +4081,7 @@ class ScheduleMixin:
 
         return {**shot, "triggered": trigger == "sim"}
 
-    def shot_wait(self, shot: dict, timeout_s: float = 15.0) -> dict:
+    def shot_wait(self, shot: dict, timeout_s: float = SHOT_WAIT_TIMEOUT_S) -> dict:
         """Step 4: wait, up to timeout_s from now, for the trigger AND the run
         it starts to finish -- poll the controller until it completes (ok True,
         "complete": True), faults or times out (ok False, everything disarmed).
@@ -3957,7 +4092,7 @@ class ScheduleMixin:
         r = self._shot_wait(shot, timeout_s)
         return r if r.get("ok") else {**shot, **r}
 
-    def _shot_wait(self, shot: dict, timeout_s: float = 15.0) -> dict:
+    def _shot_wait(self, shot: dict, timeout_s: float = SHOT_WAIT_TIMEOUT_S) -> dict:
         if not shot.get("ok"):
             return shot
         controller, armed_set = shot["controller"], shot["armed_set"]
@@ -3970,7 +4105,7 @@ class ScheduleMixin:
         # round trip is 15 ms, so the sleep was smaller than the request).
         # Fast at first so an immediate fault or a 1-pulse completion is still
         # seen at once, then backing off to 2 requests/s.
-        naps = self._poll_intervals(0.05, 0.5)
+        naps = self._poll_intervals(FAST_NAP_S, POLL_BACKOFF_MAX_SHOT_S)
         while time.monotonic() < deadline:
             st = self.shv_status(controller)
             state = st.get("state", SHV_IDLE)
@@ -3995,7 +4130,7 @@ class ScheduleMixin:
 
     @staticmethod
     def _hex8(v) -> str:
-        return f"0x{int(v) & 0xFF:02X}" if isinstance(v, int) else str(v)
+        return f"0x{int(v) & BYTE_MASK:02X}" if isinstance(v, int) else str(v)
 
     def _mosfet_bit(self, filament):
         """The grid-MOSFET byte a pulse on `filament` commands (one bit per
@@ -4008,7 +4143,7 @@ class ScheduleMixin:
         if not site:
             return None
         pos = site.get("position")
-        return 1 << int(pos if pos is not None else int(site["slot"]) % 8)
+        return 1 << int(pos if pos is not None else int(site["slot"]) % SLOTS_PER_CHANNEL)
 
     def _mosfet_site(self, filament) -> str:
         try:
@@ -4019,8 +4154,8 @@ class ScheduleMixin:
         if not site:
             return ""
         slot = site.get("slot")
-        ch = site.get("channel", None if slot is None else int(slot) // 8)
-        pos = site.get("position", None if slot is None else int(slot) % 8)
+        ch = site.get("channel", None if slot is None else int(slot) // SLOTS_PER_CHANNEL)
+        pos = site.get("position", None if slot is None else int(slot) % SLOTS_PER_CHANNEL)
         if ch is None or pos is None:
             return f" (P{site.get('controller')})"
         return f" (P{site.get('controller')} CH{int(ch) + 1}.{int(pos) + 1})"
@@ -4081,7 +4216,7 @@ class ScheduleMixin:
                 if isinstance(rd, int) and isinstance(cmd, int):
                     if rd == 0:
                         s += " (no bit)"
-                    elif rd in ((cmd << 1) & 0xFF, cmd >> 1):
+                    elif rd in ((cmd << 1) & BYTE_MASK, cmd >> 1):
                         s += " (the neighbouring bit)"
                 return s
             self._add_detail(out, "MOSFET read-back: " + "; ".join(
@@ -4103,10 +4238,10 @@ class ScheduleMixin:
             self._disarm_all([companion])
         return out
 
-    def shot_measure_arm(self, shot: dict, rate_hz: int = 1000000,
+    def shot_measure_arm(self, shot: dict, rate_hz: int = DEFAULT_RATE_HZ,
                          bg_gap_us: float | None = None,
                          bg_window_us: float | None = None,
-                         shot_wait_timeout_s: float = 15.0,
+                         shot_wait_timeout_s: float = SHOT_WAIT_TIMEOUT_S,
                          timeout_s: float | None = None) -> dict:
         """Optional, before shot_arm(): arm the STM32 detector (via the ESP32
         relay) so every pulse of this shot is measured, and remember where the
@@ -4148,7 +4283,7 @@ class ScheduleMixin:
         # of the run, before the first pulse.
         arm_ttl_ms = max(self._READY_TTL_FLOOR_MS,
                          gap_ms * self._READY_TTL_GAP_FACTOR // 2,
-                         int(shot_wait_timeout_s * 1000))
+                         int(shot_wait_timeout_s * MS_PER_S))
         arm = self.ready_arm(rate_hz, ttl_ms=arm_ttl_ms,
                              bg_gap_us=bg_gap_us,
                              bg_window_us=bg_window_us)
@@ -4197,7 +4332,9 @@ class ScheduleMixin:
     # Well above the ESP32's own 5 s "alive" window so a hiccup, an STM32 reset
     # or an OTA never turns measurement off; only a board that is really gone.
     _STM32_OFFLINE_MS = 60_000
+    """Heartbeat silence after which the master's STM32 counts as offline. source: design choice. unit: ms."""
     _STM32_STATUS_TRIES = 5
+    """Attempts to read the STM32 status before giving up. source: design choice. unit: attempts."""
 
     def _stm32_offline_reason(self) -> str | None:
         """Why the master's STM32 cannot measure, or None when it can (or when
@@ -4208,7 +4345,7 @@ class ScheduleMixin:
         stm = row = master = None
         for attempt in range(self._STM32_STATUS_TRIES):
             if attempt:
-                time.sleep(0.3)
+                time.sleep(GUARD_POLL_NAP_S)
             try:
                 st = self.status() or {}
             except Exception as exc:
@@ -4233,8 +4370,8 @@ class ScheduleMixin:
         age = stm.get("age_ms")
         if isinstance(age, (int, float)) and age > self._STM32_OFFLINE_MS:
             return (f"the master's (Power {master}) STM32 has been silent for "
-                    f"{age / 1000 / 3600:.1f} h" if age >= 3_600_000 else
-                    f"the master's (Power {master}) STM32 has been silent for {age / 1000:.0f} s")
+                    f"{age / MS_PER_S / S_PER_H:.1f} h" if age >= MS_PER_H else
+                    f"the master's (Power {master}) STM32 has been silent for {age / MS_PER_S:.0f} s")
         return None
 
     def shot_measured(self, shot: dict, result: dict | None = None,
@@ -4298,9 +4435,10 @@ class ScheduleMixin:
                 out["error"] = msg + ((" " + out["error"]) if out.get("error") else "")
         return out
 
-    #: A pulse whose net current is at least this fraction of the emission
-    #: current limit is taken as clamped by the supply.
     SUPPLY_LIMIT_FRAC = 0.8
+    """: A pulse whose net current is at least this fraction of the emission
+    : current limit is taken as clamped by the supply.
+    source: design choice. unit: fraction."""
 
     @classmethod
     def _supply_limited(cls, measured: list, lim) -> list:
@@ -4339,10 +4477,12 @@ class ScheduleMixin:
                        + (f" (heating {mean_heat:.0f} mA)" if mean_heat is not None else "")
                        + ". Check this filament.")
 
-    #: Heating current above which a clamped pulse is reported as hot breakdown.
     _HOT_HEAT_MA = 500
+    """: Heating current above which a clamped pulse is reported as hot breakdown.
+    source: design choice. unit: mA."""
 
     _ON_MISMATCH_UNMEASURED = ("Not measured, so it is unknown whether those pulses fired.")
+    """Explanation appended when pulse counts could not be measured. source: design choice. unit: text."""
 
     @staticmethod
     def _pulse_list(idx) -> str:
@@ -4409,17 +4549,17 @@ class ScheduleMixin:
         self,
         filament: int,
         num_pulses: int = 1,
-        width_us: int = 1000,
+        width_us: int = DEFAULT_WIDTH_US,
         pulse_interval_ms: int | None = None,
         trigger_timeout_ms: int | None = None,
-        max_on_ms: int = 40,
-        total_ms: int = 15000,       # RP2350 FIRMWARE's own schedule timeout (ms)
+        max_on_ms: int = DEFAULT_MAX_ON_MS,
+        total_ms: int = SHOT_TOTAL_MS_DEFAULT,       # RP2350 FIRMWARE's own schedule timeout (ms)
                                       # — see docstring, "total_ms vs shot_wait_timeout_s"
         controller: int | None = None,   # None = auto-infer from `filament` via
                                           # the active-list mapping — see docstring,
                                           # "why controller exists at all"
         trigger: str = "sim",
-        timeout_s: float = 15.0,     # = fire_single_pulse's shot_wait_timeout_s (s)
+        timeout_s: float = SHOT_WAIT_TIMEOUT_S,     # = fire_single_pulse's shot_wait_timeout_s (s)
         verify: bool = True,
         on_armed=None,         # callable() run after arming, immediately before
                                 # the trigger — the only place a caller can start

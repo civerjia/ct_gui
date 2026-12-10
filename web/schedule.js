@@ -6,7 +6,10 @@
  * stays smooth. setActive() highlights/scrolls the live row.
  */
 
+/** Schedule table row height (must match the .sch-row CSS). source: design choice. unit: px */
 const ROW_H = 24;
+/** Body height assumed before the table is laid out. source: design choice. unit: px */
+const FALLBACK_BODY_H_PX = 440;
 
 export function initScheduleTable({ body, head, onRowClick }) {
   body.classList.add('sch-body');
@@ -21,7 +24,7 @@ export function initScheduleTable({ body, head, onRowClick }) {
   let cell = (r) => [r.seq, r.filament, r.pulses, `${r.duration} µs`];
 
   function renderVisible() {
-    const top = body.scrollTop, h = body.clientHeight || 440;
+    const top = body.scrollTop, h = body.clientHeight || FALLBACK_BODY_H_PX;
     const first = Math.max(0, Math.floor(top / ROW_H) - 4);
     const last = Math.min(rows.length, Math.ceil((top + h) / ROW_H) + 4);
     layer.textContent = '';

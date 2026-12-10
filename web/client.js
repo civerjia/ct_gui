@@ -1,4 +1,5 @@
 import { noteFailure } from './failures.js';
+import { HEX_RADIX } from './ct/constants.js';
 /*
  * Client identity + the cooperative write lease.
  *
@@ -16,8 +17,12 @@ import { noteFailure } from './failures.js';
  * The lease expires on its own, so a closed tab never wedges the bench.
  */
 
+/** Write-lease time-to-live requested from the backend. source: ct/server/_common.py LOCK_TTL_DEFAULT_S (30.0). unit: s */
 const LEASE_TTL_S = 30;
+/** Lease renew period while an exclusive operation runs (a third of the TTL). source: design choice. unit: ms */
 const RENEW_MS = 10_000;
+/** Slice of the random hex string kept as the client id suffix. source: design choice. unit: characters (start, end index) */
+const ID_SLICE_START = 2, ID_SLICE_END = 8;
 
 // Per-tab id: two tabs of the same GUI are two clients (they can hold the lease
 // independently), but a reload keeps the same identity so a lease survives it.
@@ -27,8 +32,9 @@ function makeId() {
   let id = null;
   try { id = sessionStorage.getItem('ctgui.clientId'); } catch (e) { noteFailure('client: makeId', e); /* blocked */ }
   if (!id) {
-    id = 'gui-' + Math.random().toString(16).slice(2, 8);
+    id = 'gui-' + Math.random().toString(HEX_RADIX).slice(ID_SLICE_START, ID_SLICE_END);
     try { sessionStorage.setItem('ctgui.clientId', id); } catch (e) { noteFailure('client: makeId', e); /* blocked */ }
+
   }
   return id;
 }
@@ -39,7 +45,8 @@ export const clientId = makeId();
 // /api/* calls. HTTP error responses (4xx/5xx) count as alive — only a rejected
 // promise (connection refused / backend process dead) increments the streak.
 let _failStreak = 0;
-const _FAIL_THRESHOLD = 2;   // show banner after this many consecutive failures
+/** Show the backend banner after this many consecutive network failures. source: design choice. unit: failed calls */
+const _FAIL_THRESHOLD = 2;
 function _onApiOk() {
   if (_failStreak === 0) return;
   _failStreak = 0;

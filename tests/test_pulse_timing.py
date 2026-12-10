@@ -33,7 +33,7 @@ logging.getLogger("ct_gui").setLevel(logging.INFO)
 
 
 def fresh_notes():
-    CTClient._NOTES_LOGGED.clear()
+    CTClient._notes_logged.clear()
     NOTES.clear()
 
 

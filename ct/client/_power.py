@@ -17,6 +17,52 @@ from ._base import *  # noqa: F401,F403
 import re
 from ct.failures import note_failure  # noqa: E402
 
+from ct.power_state import FILAMENT_COUNT
+
+_PREP_HTTP_TIMEOUT_S = 20.0
+"""HTTP timeout of the filament-prep / idle-voltage batch endpoints. source: design choice; unit: s"""
+_TPS_STATUS_HTTP_TIMEOUT_S = 10.0
+"""HTTP timeout of /api/tps-status polls. source: design choice; unit: s"""
+_QUICK_HTTP_TIMEOUT_S = 5.0
+"""HTTP timeout of quick cached-snapshot reads (board-snapshot, tps-struggling). source: design choice; unit: s"""
+_OCP_HTTP_TIMEOUT_S = 30.0
+"""HTTP timeout of /api/ocp-threshold (the backend walks every board). source: design choice; unit: s"""
+_CMD_HTTP_TIMEOUT_S = 10.0
+"""HTTP timeout of a single raw /api/cmd firmware command. source: design choice; unit: s"""
+_VERIFY_TIMEOUT_S = 5.0
+"""Default verify=True wait for a power-state change to be confirmed. source: design choice; unit: s"""
+_VERIFY_TIMEOUT_LONG_S = 10.0
+"""Default verify=True wait for a slower change (voltage / active). source: design choice; unit: s"""
+_VERIFY_TIMEOUT_CC_S = 20.0
+"""Default verify=True wait for the CC loop to reach a commanded current. source: design choice; unit: s"""
+_CC_TOLERANCE_MA = 150.0
+"""Default "arrived" tolerance around a target current. source: design choice; unit: mA"""
+_STOP_TOLERANCE_MA = 50
+"""Tolerance for "current is ~0" after a STOP/SLEEP. source: design choice; unit: mA"""
+_POLL_INTERVAL_S = 0.2
+"""Default poll period while waiting for a current. source: design choice; unit: s"""
+_POLL_BACKOFF_FACTOR = 1.6
+"""Growth factor between successive poll sleeps. source: design choice; unit: ratio"""
+_POLL_FIRST_S = 0.1
+"""First sleep of the voltage-arrival poll backoff. source: design choice; unit: s"""
+_POLL_CAP_S = 0.3
+"""Longest sleep of the voltage-arrival poll backoff. source: design choice; unit: s"""
+_FAST_POLL_S = 0.05
+"""Fixed sleep when fast_poll=True. source: design choice; unit: s"""
+_NEVER_S = 1e9
+"""Offset that makes 'last live read' look infinitely old so the first iteration reads live. source: design choice; unit: s"""
+_MIN_VOLTAGE_MV = 800
+"""Lowest voltage the TPS55289 can regulate (0.8 V); firmware clamps to it. source: RP2350 firmware clamp (0.8-15 V); unit: mV"""
+_MAX_VOLTAGE_MV = 15000
+"""Highest voltage the firmware accepts (15 V). source: RP2350 firmware clamp (0.8-15 V); unit: mV"""
+_CMD_REPLY_LEN = 5
+"""Bytes of a CH_VOLTAGE_CAP / CH_ARRIVAL_SETTLE reply: status + u16 + u16. source: RP2350 uart_protocol.md; unit: bytes"""
+from ct.protocol import BYTE_BITS as _BYTE_BITS  # noqa: E402  (one definition)
+_ERR_UNKNOWN_TYPE = 0x04
+"""RP2350 status code UNKNOWN_TYPE (old firmware lacks the command). source: RP2350 uart_protocol.md status table; unit: code"""
+_ERR_UNSUPPORTED = 0x0E
+"""RP2350 status code UNSUPPORTED. source: RP2350 uart_protocol.md status table; unit: code"""
+
 
 
 class PowerMixin:
@@ -51,10 +97,10 @@ class PowerMixin:
             # `excluded` on a one-controller bench, so a STOP that reached
             # everything that exists came back ok:False.
             return self._name_states(self._reindex_response(
-                self._post("/api/filament-prep", body, timeout=20.0),
+                self._post("/api/filament-prep", body, timeout=_PREP_HTTP_TIMEOUT_S),
                 keys=("applied", "failed", "excluded", "touched",
                       "not_this_controller", "unslotted", "dead_stopped")))
-        requested = [int(f) for f in filaments] if filaments is not None else list(range(96))
+        requested = [int(f) for f in filaments] if filaments is not None else list(range(FILAMENT_COUNT))
         dead = self._dead_users()   # USER_INDEX view of the physical mask
         dead_skipped = [f for f in requested if f in dead]
         live = self._live(filaments)
@@ -75,7 +121,7 @@ class PowerMixin:
         # would leak FIDs into what is supposed to be an all-USER_INDEX
         # response.
         r = self._reindex_response(
-            self._post("/api/filament-prep", body, timeout=20.0),
+            self._post("/api/filament-prep", body, timeout=_PREP_HTTP_TIMEOUT_S),
             keys=("applied", "failed", "excluded", "touched", "not_this_controller",
                   "unslotted", "ladder_blocked", "dead_skipped"))
         # ladder_reasons is keyed by FID (as a string) -- re-key it too, or the
@@ -133,7 +179,7 @@ class PowerMixin:
         last: dict[int, dict] = {}
         modes: dict[int, object] = {}
         while True:
-            st = self._get("/api/tps-status", timeout=10.0)
+            st = self._get("/api/tps-status", timeout=_TPS_STATUS_HTTP_TIMEOUT_S)
             polls += 1
             for _cid, row in (st.get("controllers") or {}).items():
                 for fid, v in ((row or {}).get("filaments") or {}).items():
@@ -196,7 +242,7 @@ class PowerMixin:
     def stop_all(self, filaments=None,
                  verify: bool = False,      # confirm every output is off -- see
                                              # _verify_state()
-                 timeout_s: float = 5.0) -> dict:  # only used if verify=True
+                 timeout_s: float = _VERIFY_TIMEOUT_S) -> dict:  # only used if verify=True
         """STOP a BATCH of filaments (all populated boards, or `filaments`).
         Dead filaments are INCLUDED: the dead mask only ever blocks energising.
         For exactly one filament, use stop_one().
@@ -211,7 +257,7 @@ class PowerMixin:
 
     def sleep_all(self, filaments=None,
                   verify: bool = False,     # confirm every output is off
-                  timeout_s: float = 5.0) -> dict:  # only used if verify=True
+                  timeout_s: float = _VERIFY_TIMEOUT_S) -> dict:  # only used if verify=True
         """SLEEP a BATCH of filaments. For exactly one filament, use sleep_one().
 
         DEAD FILAMENTS ARE STOPPED, NOT SLEPT. SLEEP is not heating, but it
@@ -232,7 +278,7 @@ class PowerMixin:
     def standby_all(self, filaments=None,
                     verify: bool = False,    # confirm every output is on at
                                               # the 0.8 V voltage-mode floor
-                    timeout_s: float = 5.0) -> dict:  # only used if verify=True
+                    timeout_s: float = _VERIFY_TIMEOUT_S) -> dict:  # only used if verify=True
         """STANDBY a BATCH of filaments, excluding the dead mask.
         For exactly one filament, use standby_one().
 
@@ -300,8 +346,8 @@ class PowerMixin:
                 verify: bool = False,          # wait until every commanded
                                                 # filament has settled -- see
                                                 # _verify_batch()
-                tolerance_ma: float = 150.0,   # only used if verify=True
-                timeout_s: float = 20.0) -> dict:  # only used if verify=True;
+                tolerance_ma: float = _CC_TOLERANCE_MA,   # only used if verify=True
+                timeout_s: float = _VERIFY_TIMEOUT_CC_S) -> dict:  # only used if verify=True;
                                                     # IDLE from cold takes ~15 s
         """IDLE a BATCH of filaments, excluding the dead mask.
         For exactly one filament, use idle_one() instead — it's clearer and
@@ -355,7 +401,7 @@ class PowerMixin:
         body: dict = {"learn": True}
         if filaments is not None:
             body["filaments"] = [int(self._fid_of(f)) for f in filaments]
-        r = self._post("/api/idle-voltage", body, timeout=20.0) or {}
+        r = self._post("/api/idle-voltage", body, timeout=_PREP_HTTP_TIMEOUT_S) or {}
         return self._idle_voltage_users(r)
 
     def set_idle_voltages(self, values: dict) -> dict:
@@ -382,8 +428,8 @@ class PowerMixin:
                                                      # idle_all, see above
                    verify: bool = False,          # wait until every commanded
                                                    # filament has settled
-                   tolerance_ma: float = 150.0,   # only used if verify=True
-                   timeout_s: float = 10.0,       # only used if verify=True
+                   tolerance_ma: float = _CC_TOLERANCE_MA,   # only used if verify=True
+                   timeout_s: float = _VERIFY_TIMEOUT_LONG_S,       # only used if verify=True
                    active_s: float | None = None,     # hold ACTIVE this long,
                                                        # then the BACKEND returns
                                                        # each filament to IDLE
@@ -418,7 +464,7 @@ class PowerMixin:
                     millivolts: dict | None = None,  # {filament: mV} --
                                                       # explicit PER-FILAMENT
                                                       # target-voltage override
-                    default_mv: float = 800) -> dict:  # mV for any filament
+                    default_mv: float = _MIN_VOLTAGE_MV) -> dict:  # mV for any filament
                                                         # NOT in `millivolts` --
                                                         # defaults to 800 (the
                                                         # firmware's own
@@ -580,12 +626,12 @@ class PowerMixin:
                                                         # (idle_one/active_one's
                                                         # current_ma) — what we're
                                                         # waiting to see measured
-                         tolerance_ma: float = 150.0,   # how close counts as "there"
+                         tolerance_ma: float = _CC_TOLERANCE_MA,   # how close counts as "there"
                                                          # (CC loop settles near, not
                                                          # exactly at, the target)
-                         timeout_s: float = 5.0,        # give up and return
+                         timeout_s: float = _VERIFY_TIMEOUT_S,        # give up and return
                                                          # ok=False after this long
-                         poll_interval_s: float = 0.2) -> dict:  # how often to
+                         poll_interval_s: float = _POLL_INTERVAL_S) -> dict:  # how often to
                                                                   # re-check while waiting
         """Poll the REAL measured heating current until it settles within
         `tolerance_ma` of `target_ma`, or `timeout_s` elapses.
@@ -643,7 +689,7 @@ class PowerMixin:
         # Deliberately `start - 1e9`, not `start`: the FIRST iteration should be
         # allowed to take the live read (that is the one that answers a stale
         # cache immediately); the rate limit is only about the ones after it.
-        last_live_read = start - 1e9
+        last_live_read = start - _NEVER_S
         fault_streak = 0            # consecutive mode 2/3 reads; see below
         peak = 0.0                  # highest real reading this wait (see _not_arrived)
         deadline = start + timeout_s
@@ -805,7 +851,7 @@ class PowerMixin:
             if (abs(float(target_ma)) > tolerance_ma
                     and time.monotonic() - last_struggle_check >= 2.0):
                 last_struggle_check = time.monotonic()
-                sr = self._get("/api/tps-struggling", timeout=5.0)
+                sr = self._get("/api/tps-struggling", timeout=_QUICK_HTTP_TIMEOUT_S)
                 rows = (sr.get("struggling") or {}) if sr.get("ok") else {}
                 fid = int(self._fid_of(filament))
                 for _cid, fids in rows.items():
@@ -886,9 +932,12 @@ class PowerMixin:
             time.sleep(poll_interval_s)
 
     # The output dropped to (near) nothing after having carried real current.
-    _OUTPUT_OFF_PEAK_MA = 500.0      # it had climbed at least this far ...
-    _OUTPUT_OFF_NOW_MA = 50.0        # ... and now carries less than this
-    _OUTPUT_OFF_MV = 800             # the TPS cannot regulate below this: output off
+    _OUTPUT_OFF_PEAK_MA = 500.0
+    """It had climbed at least this far ... source: design choice; unit: mA"""
+    _OUTPUT_OFF_NOW_MA = 50.0
+    """... and now carries less than this. source: design choice; unit: mA"""
+    _OUTPUT_OFF_MV = _MIN_VOLTAGE_MV
+    """The TPS cannot regulate below this: output off. source: TPS55289 limit, see _MIN_VOLTAGE_MV; unit: mV"""
 
     def _board_output(self, filament: int) -> dict:
         """The board monitor's latest row for this filament (bus_mV etc.), or {}
@@ -897,7 +946,7 @@ class PowerMixin:
         try:
             site = self.filament_to_board(int(filament)) or {}
             b = self._get(f"/api/board-snapshot?controller={site.get('controller', 1)}",
-                          timeout=5.0)
+                          timeout=_QUICK_HTTP_TIMEOUT_S)
             if not b.get("fresh"):
                 return {}
             fid = int(self._fid_of(filament))
@@ -952,7 +1001,7 @@ class PowerMixin:
         return r
 
     @staticmethod
-    def _poll_intervals(first_s: float, cap_s: float, factor: float = 1.6):
+    def _poll_intervals(first_s: float, cap_s: float, factor: float = _POLL_BACKOFF_FACTOR):
         """Sleep durations for a wait loop: responsive at first, then backing
         off geometrically to `cap_s`.
 
@@ -978,9 +1027,9 @@ class PowerMixin:
             delay = min(cap_s, delay * factor)
 
     def wait_for_currents(self, targets: dict,        # {filament: target mA}
-                          tolerance_ma: float = 150.0,
-                          timeout_s: float = 10.0,
-                          poll_interval_s: float = 0.2) -> dict:
+                          tolerance_ma: float = _CC_TOLERANCE_MA,
+                          timeout_s: float = _VERIFY_TIMEOUT_LONG_S,
+                          poll_interval_s: float = _POLL_INTERVAL_S) -> dict:
         """Wait for MANY filaments to reach their targets, in ONE polling loop.
 
         Same rules and the same per-filament result shape as
@@ -1054,7 +1103,7 @@ class PowerMixin:
             struggling: set = set()
             if time.monotonic() - last_struggle_check >= 2.0:
                 last_struggle_check = time.monotonic()
-                sr = self._get("/api/tps-struggling", timeout=5.0)
+                sr = self._get("/api/tps-struggling", timeout=_QUICK_HTTP_TIMEOUT_S)
                 if sr.get("ok"):
                     fid_to_user = {int(self._fid_of(f)): f for f in pending}
                     for _cid, fids in (sr.get("struggling") or {}).items():
@@ -1130,7 +1179,7 @@ class PowerMixin:
     def stop_one(self, filament: int,
                 verify: bool = False,      # confirm current drops to ~0 mA
                                             # afterward (real feedback, see docstring)
-                timeout_s: float = 5.0) -> dict:  # only used if verify=True
+                timeout_s: float = _VERIFY_TIMEOUT_S) -> dict:  # only used if verify=True
         """STOP a single filament. Returns {"ok": False, "dead": True, ...}
         if the filament is dead — does not raise.
 
@@ -1140,14 +1189,14 @@ class PowerMixin:
         """
         r = self._state_one(filament, STOP, 0, "stop_one")
         if verify and not r.get("dead"):
-            r = {**r, "heating": self.wait_for_current(filament, 0, tolerance_ma=50,
+            r = {**r, "heating": self.wait_for_current(filament, 0, tolerance_ma=_STOP_TOLERANCE_MA,
                                                        timeout_s=timeout_s)}
         return r
 
     def sleep_one(self, filament: int,
                  verify: bool = False,      # confirm current drops to ~0 mA
                                              # afterward (real feedback, see docstring)
-                 timeout_s: float = 5.0) -> dict:  # only used if verify=True
+                 timeout_s: float = _VERIFY_TIMEOUT_S) -> dict:  # only used if verify=True
         """SLEEP a single filament. A dead filament is STOPped instead (SLEEP
         would power its rail -- see sleep_all); the result then carries
         "dead_stopped": True and the state actually sent. Does not raise.
@@ -1156,14 +1205,14 @@ class PowerMixin:
         """
         r = self._state_one(filament, SLEEP, 0, "sleep_one")
         if verify and not r.get("dead"):
-            r = {**r, "heating": self.wait_for_current(filament, 0, tolerance_ma=50,
+            r = {**r, "heating": self.wait_for_current(filament, 0, tolerance_ma=_STOP_TOLERANCE_MA,
                                                        timeout_s=timeout_s)}
         return r
 
     def standby_one(self, filament: int,
                     verify: bool = False,      # confirm the board reports STANDBY
                                                 # and report what it actually draws
-                    timeout_s: float = 5.0) -> dict:  # only used if verify=True
+                    timeout_s: float = _VERIFY_TIMEOUT_S) -> dict:  # only used if verify=True
         """STANDBY a single filament. Returns {"ok": False, "dead": True, ...}
         if the filament is dead — does not raise.
 
@@ -1202,10 +1251,10 @@ class PowerMixin:
                                                 # current, e.g. 1500 vs 2900
                 verify: bool = False,          # poll real measured current
                                                 # after commanding -- see below
-                tolerance_ma: float = 150.0,   # only used if verify=True --
+                tolerance_ma: float = _CC_TOLERANCE_MA,   # only used if verify=True --
                                                 # passed straight to
                                                 # wait_for_current()
-                timeout_s: float = 5.0) -> dict:  # only used if verify=True
+                timeout_s: float = _VERIFY_TIMEOUT_S) -> dict:  # only used if verify=True
         """IDLE a single filament at `current_ma` mA. Returns
         {"ok": False, "dead": True, ...} if the filament is dead — does
         not raise.
@@ -1238,10 +1287,10 @@ class PowerMixin:
                                                    # at IDLE already -- see below
                    verify: bool = False,          # poll real measured current
                                                    # after commanding -- see below
-                   tolerance_ma: float = 150.0,   # only used if verify=True --
+                   tolerance_ma: float = _CC_TOLERANCE_MA,   # only used if verify=True --
                                                    # passed straight to
                                                    # wait_for_current()
-                   timeout_s: float = 5.0,        # only used if verify=True
+                   timeout_s: float = _VERIFY_TIMEOUT_S,        # only used if verify=True
                    active_s: float | None = None,     # hold ACTIVE this long,
                                                        # then the BACKEND returns
                                                        # it to IDLE -- see below
@@ -1327,7 +1376,7 @@ class PowerMixin:
                                                     # actually entered
                                                     # voltage-regulation mode
                                                     # afterward -- see below
-                    timeout_s: float = 5.0,         # only used if verify=True
+                    timeout_s: float = _VERIFY_TIMEOUT_S,         # only used if verify=True
                     active_s: float | None = None,  # TIMED: heat at this voltage
                                                     # this long, then the BACKEND
                                                     # returns it to IDLE
@@ -1380,7 +1429,7 @@ class PowerMixin:
         if isinstance(extra, str):
             return {"ok": False, "filament": int(filament), "error": extra}
         mv = int(millivolts)
-        if mv < 800 or mv > 15000:
+        if mv < _MIN_VOLTAGE_MV or mv > _MAX_VOLTAGE_MV:
             return {"ok": False, "filament": int(filament),
                     "error": f"millivolts={mv} out of range 800-15000 (firmware clamps to 0.8-15 V)"}
         r = self._state_one(filament, VOLTAGE, mv, "voltage_one", extra=extra)
@@ -1402,7 +1451,7 @@ class PowerMixin:
         (load within +-150 mV of mv, held for the arrival settle time) is ok;
         "capped", an output fault or the deadline is not, with the reason."""
         deadline = time.monotonic() + float(timeout_s)
-        naps = iter(lambda: 0.05, None) if fast_poll else self._poll_intervals(0.1, 0.3)
+        naps = iter(lambda: _FAST_POLL_S, None) if fast_poll else self._poll_intervals(_POLL_FIRST_S, _POLL_CAP_S)
         t0 = time.monotonic()
         d, arrival, mode = {}, None, None
         while True:
@@ -1435,7 +1484,7 @@ class PowerMixin:
         return h
 
     def _wait_for_voltage_mode(self, filament: int, timeout_s: float,
-                               poll_interval_s: float = 0.2) -> dict:
+                               poll_interval_s: float = _POLL_INTERVAL_S) -> dict:
         """Poll read_filament_currents() until cc_mode reports 0 (voltage),
         or timeout_s elapses. Same no-I2C cached read as wait_for_current();
         used by voltage_one(verify=True), which has no mA target to wait on."""
@@ -1558,7 +1607,7 @@ class PowerMixin:
         body: dict = {"threshold_ma": int(threshold_ma)}
         if filaments is not None:
             body["filaments"] = self._fids_of(filaments)
-        return self._reindex_response(self._post("/api/ocp-threshold", body, timeout=30.0),
+        return self._reindex_response(self._post("/api/ocp-threshold", body, timeout=_OCP_HTTP_TIMEOUT_S),
                                     keys=("applied", "failed", "excluded", "touched",
                                             "not_this_controller", "unslotted",
                                             "mismatched", "unstable"))
@@ -1667,13 +1716,13 @@ class PowerMixin:
         body = {"controller": int(controller), "command": "CH_VOLTAGE_CAP"}
         if millivolts is not None:
             body["millivolts"] = int(millivolts)
-        r = self._post("/api/cmd", body, timeout=10.0)
+        r = self._post("/api/cmd", body, timeout=_CMD_HTTP_TIMEOUT_S)
         raw = ((r.get("response") or {}).get("raw")) if r.get("ok") else None
-        if not raw or len(raw) < 5 or raw[0] != 0:
+        if not raw or len(raw) < _CMD_REPLY_LEN or raw[0] != 0:
             return {"ok": False, "controller": int(controller),
                     "error": r.get("error") or f"bad CH_VOLTAGE_CAP response {raw}"}
-        out = {"ok": True, "controller": int(controller), "mv": raw[1] | (raw[2] << 8),
-               "ceiling_mv": raw[3] | (raw[4] << 8)}
+        out = {"ok": True, "controller": int(controller), "mv": raw[1] | (raw[2] << _BYTE_BITS),
+               "ceiling_mv": raw[3] | (raw[4] << _BYTE_BITS)}
         if millivolts is not None and out["mv"] != int(millivolts):
             out["clamped"] = True
         return out
@@ -1700,16 +1749,16 @@ class PowerMixin:
         body = {"controller": int(controller), "command": "CH_ARRIVAL_SETTLE"}
         if settle_ms is not None:
             body["settle_ms"] = int(settle_ms)
-        r = self._post("/api/cmd", body, timeout=10.0)
+        r = self._post("/api/cmd", body, timeout=_CMD_HTTP_TIMEOUT_S)
         raw = ((r.get("response") or {}).get("raw")) if r.get("ok") else None
-        if not raw or len(raw) < 5 or raw[0] != 0:
-            old = bool(raw) and raw[0] in (0x04, 0x0E)
+        if not raw or len(raw) < _CMD_REPLY_LEN or raw[0] != 0:
+            old = bool(raw) and raw[0] in (_ERR_UNKNOWN_TYPE, _ERR_UNSUPPORTED)
             return {"ok": False, "controller": int(controller), "unsupported": old,
                     "error": ("this RP2350 firmware has no arrival settle time "
                               "(CH_ARRIVAL_SETTLE, fw 903cd23+) -- flash a newer build")
                              if old else (r.get("error") or f"bad CH_ARRIVAL_SETTLE response {raw}")}
-        out = {"ok": True, "controller": int(controller), "settle_ms": raw[1] | (raw[2] << 8),
-               "max_ms": raw[3] | (raw[4] << 8)}
+        out = {"ok": True, "controller": int(controller), "settle_ms": raw[1] | (raw[2] << _BYTE_BITS),
+               "max_ms": raw[3] | (raw[4] << _BYTE_BITS)}
         if settle_ms is not None and out["settle_ms"] != int(settle_ms):
             out["clamped"] = True
         return out
@@ -1812,6 +1861,8 @@ class PowerMixin:
 
     _ENTRY_KEYS = ("index", "present", "bus_mV", "current_mA", "target_mA",
                    "cc_mode", "source", "valid", "unavailable", "cached")
+    """Keys of one normalised heating-current entry, in output order (mirror the
+    backend JSON field names). source: backend /api entries; unit: none"""
 
     @staticmethod
     def _want_filaments(filaments):
@@ -1836,14 +1887,14 @@ class PowerMixin:
         # Cached: current_mA is already None when stale/unavailable. Live: it is
         # 0 for an absent board, which is exactly the fabricated value this
         # normalisation exists to remove.
-        mA = raw.get("current_mA")
-        mV = raw.get("bus_mV")
+        m_a = raw.get("current_mA")
+        m_v = raw.get("bus_mV")
         if not present:
-            mA = mV = None
-        valid = mA is not None or mV is not None
+            m_a = m_v = None
+        valid = m_a is not None or m_v is not None
         return {"index": user_index, "present": present,
-                "bus_mV": float(mV) if mV is not None else None,
-                "current_mA": float(mA) if mA is not None else None,
+                "bus_mV": float(m_v) if m_v is not None else None,
+                "current_mA": float(m_a) if m_a is not None else None,
                 "target_mA": (float(raw["target_mA"])
                               if raw.get("target_mA") is not None else None),
                 "cc_mode": raw.get("cc_mode"),

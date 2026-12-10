@@ -34,6 +34,10 @@ Fid = NewType("Fid", int)
 # Named `requests` so every call site reads as before.
 from ct import _http as requests  # noqa: N812
 
+from ct.units import MS_PER_S  # noqa: E402  (one definition)
+"""Milliseconds in a second. source: SI. unit: ms/s."""
+from ct.units import US_PER_MS  # noqa: E402  (one definition)
+
 # ── exceptions ────────────────────────────────────────────────────────────────
 # See "ERROR HANDLING" at the top of this file. These classes exist mainly
 # for CTLeaseError, the one thing this client actually raises. The others
@@ -43,9 +47,11 @@ from ct import _http as requests  # noqa: N812
 #: SHV run state and stop reason, as the firmware numbers them (RP2350
 #: simple_hv_schedule.h). One table for the printer and the decoder.
 SHV_STATE_NAMES = {0: "idle", 1: "armed", 2: "running", 3: "complete", 4: "fault"}
+"""SHV run state number to name, as ShvGetStatus.state reports it. source: RP2350 simple_hv_schedule.h (SimpleHvState). unit: none (enum names)."""
 SHV_STOP_REASON_NAMES = {0: "none", 1: "complete", 2: "read-back mismatch",
                          3: "inter-pulse timeout", 4: "total timeout",
                          5: "fault", 6: "disarmed"}
+"""SHV stop-reason number to name. source: RP2350 simple_hv_schedule.h. unit: none (enum names)."""
 
 
 class Result(dict):
@@ -78,18 +84,10 @@ class Result(dict):
     #: carries it, which is usually the order the code that built it chose.
     _LEAD = ("ok", "error", "summary", "not_reached", "reason", "filament", "filaments", "state",
              "state_name", "verdict", "fired", "measured_ma", "arrival")
+    """Result fields printed first, in this order. source: design choice (verdict-first layout). unit: none (field names)."""
     _WIDTH = 78
+    """Column at which Result.__repr__ wraps its k=v pairs. source: design choice (fits an 80-column terminal). unit: characters."""
 
-    #: How a RECORD in a list is laid out: one labelled line per group, in
-    #: order. A pulse event carries ~35 fields, and as one wrapped run of k=v
-    #: pairs the answer (emission_ma) sat in the middle of raw ADC counts.
-    #: Grouping changes only the layout: a field in no group goes on the final
-    #: `other` line, so nothing is dropped. The first group is the record's
-    #: identity and is printed on the [n] line itself, unlabelled.
-    #:
-    #: One layout per KIND of record; a record takes the first layout that
-    #: places most of its fields (see _group_record), else no grouping.
-    #: Pulse events and pulse-log rows:
     _PULSE_GROUPS = (
         ("", ("id", "filament", "controller", "seq", "tOnUs", "on_us",
               "durationUs", "empty_envelope")),
@@ -113,8 +111,16 @@ class Result(dict):
                      "heat_bus_unavailable", "heat_cmd_unavailable",
                      "heat_dt_unavailable")),
     )
-    #: Emission-curve points (emission_vs_heating / emission_ramp) and their
-    #: per-shot rows:
+    """: How a RECORD in a list is laid out: one labelled line per group, in
+    : order. A pulse event carries ~35 fields, and as one wrapped run of k=v
+    : pairs the answer (emission_ma) sat in the middle of raw ADC counts.
+    : Grouping changes only the layout: a field in no group goes on the final
+    : `other` line, so nothing is dropped. The first group is the record's
+    : identity and is printed on the [n] line itself, unlabelled.
+    :
+    : One layout per KIND of record; a record takes the first layout that
+    : places most of its fields (see _group_record), else no grouping.
+    : Pulse events and pulse-log rows:"""
     _CURVE_GROUPS = (
         ("", ("shot", "seq", "commanded_ma", "usable", "cold", "n_used",
               "n_fired", "n_cold", "empty_envelope")),
@@ -127,16 +133,25 @@ class Result(dict):
         ("temperature", ("T_K", "residual", "inv_T", "ln_i_over_t2")),
         ("noise", ("bg_ma", "sigma_ma")),
     )
+    """: Emission-curve points (emission_vs_heating / emission_ramp) and their
+    : per-shot rows:"""
     #: scan_view rows: one filament of a view.
     _SCAN_GROUPS = (
         ("", ("filament", "site", "mv", "arrival")),
         ("times (s)", ("raise_s", "settled_s", "trigger_s", "fired_s")),
         ("heating", ("heated_s", "waited_s", "heat_mV", "heat_mA")),
     )
+    """Grouping of a scan_view row's fields into labelled lines. source: scan_view row fields in ct/server. unit: none (field names)."""
     _ROW_LAYOUTS = (_PULSE_GROUPS, _CURVE_GROUPS, _SCAN_GROUPS)
+    """All record layouts tried by _group_record, in order. source: design choice. unit: none (tuple of layouts)."""
     _GROUP_LABEL_W = 12
+    """Width of the label column of a grouped record line. source: design choice (longest label 'resistance'). unit: characters."""
     _GROUP_MIN_FRAC = 0.6
-    _GROUP_MIN_FIELDS = 6       # below this one line reads fine ungrouped
+    """Fraction of a record's fields a layout must place to be used. source: design choice. unit: fraction 0..1."""
+    _NESTED_INDENT = 6
+    """Extra indent of a container nested inside a record line. source: design choice (aligns under the [n] label). unit: characters."""
+    _GROUP_MIN_FIELDS = 6
+    """below this one line reads fine ungrouped  source: design choice. unit: fields."""
 
     def raw(self) -> dict:
         """The plain dict. `dict(r)` does the same."""
@@ -317,7 +332,7 @@ class Result(dict):
                     # lines -- a record is not allowed to swallow its children.
                     for k2, v2 in item.items():
                         if isinstance(v2, (dict, list, tuple)) and v2:
-                            cls._render(k2, v2, indent + 6, out)
+                            cls._render(k2, v2, indent + cls._NESTED_INDENT, out)
                 else:
                     cls._render(f"[{n}]", item, indent + 2, out)
             return
@@ -374,7 +389,7 @@ class Result(dict):
                                             ("STUCK-ON", "hv_stuck_on"),
                                             ("unverified", "unverified")) if r.get(key)]
             row = (str(n), num(r.get("filament")),
-                   num(None if r.get("tOnUs") is None else r["tOnUs"] / 1000.0, "{:.1f}"),
+                   num(None if r.get("tOnUs") is None else r["tOnUs"] / US_PER_MS, "{:.1f}"),
                    num(r.get("durationUs")), heat,
                    num(t) if t is not None else f"n/a ({r.get('heat_target_unavailable') or '?'})",
                    num(m - t, "{:+.0f}") if m is not None and t is not None else "-")
@@ -412,15 +427,15 @@ class Result(dict):
                                           for i, (c, w) in enumerate(zip(r, widths))).rstrip())
         return out
 
-    #: With a pulse table shown, these are firmware-level detail: the raw pulse
-    #: records (in the table), the per-pulse ADC internals (answer in the
-    #: table), the SHV status block (summarised on one `run:` line), the ADC
-    #: reference and the schedule-reuse note. Hidden from the PRINT only --
-    #: the dict and the call log keep every field; r.full() prints them all.
     _PULSE_DETAIL = ("records", "measured", "status", "ref_mv", "schedule")
-    #: Status counters that mean something went wrong -- shown when non-zero.
+    """: With a pulse table shown, these are firmware-level detail: the raw pulse
+    : records (in the table), the per-pulse ADC internals (answer in the
+    : table), the SHV status block (summarised on one `run:` line), the ADC
+    : reference and the schedule-reuse note. Hidden from the PRINT only --
+    : the dict and the call log keep every field; r.full() prints them all."""
     _RUN_COUNTERS = ("mismatches", "off_mismatches", "uncounted", "underfed",
                      "rbDropped", "rbStale", "rbSaturated", "unsafeSlots")
+    """: Status counters that mean something went wrong -- shown when non-zero."""
 
     @classmethod
     def _run_line(cls, st) -> list:
@@ -436,9 +451,9 @@ class Result(dict):
         bad = [f"{k}={st[k]}" for k in cls._RUN_COUNTERS if st.get(k)]
         return [line] + ([f"  firmware counters: {'  '.join(bad)}"] if bad else [])
 
-    #: A key in a result dict whose value is a list of that dict's keys to
-    #: leave out of the PRINT (r.full() and the dict keep them).
     _DETAIL_KEY = "_detail"
+    """: A key in a result dict whose value is a list of that dict's keys to
+    : leave out of the PRINT (r.full() and the dict keep them)."""
 
     @classmethod
     def _has_detail(cls, v) -> bool:
@@ -471,13 +486,13 @@ class Result(dict):
         """Every field, nothing hidden -- the firmware-level detail included."""
         return self._render_all(brief=False)
 
-    # ---- scan_view / scan_views: one line per filament ----------------------
-    # The user, 2026-10-31: a 33-filament view printed 18 447 lines (every
-    # pulse's record and measurement spelled out) and the Windows console took
-    # seconds to show it. The brief print is a table, one line per filament;
-    # the data is all still in the dict and r.full() prints every field.
     _SCAN_HIDDEN_NOTE = ("  (per-pulse records / measurements hidden -- r.full() prints every "
                          "field; r['rows'][i]['records'] / ['measured'] hold them)")
+    """---- scan_view / scan_views: one line per filament ----------------------
+    The user, 2026-10-31: a 33-filament view printed 18 447 lines (every
+    pulse's record and measurement spelled out) and the Windows console took
+    seconds to show it. The brief print is a table, one line per filament;
+    the data is all still in the dict and r.full() prints every field."""
 
     @staticmethod
     def _is_scan(d) -> bool:
@@ -608,10 +623,15 @@ class CTTimeoutError(CTError):
 # ── SHV schedule state constants (ShvGetStatus.state) ────────────────────────
 
 SHV_IDLE     = 0
+"""ShvGetStatus.state value: no schedule loaded or run. source: RP2350 simple_hv_schedule.h. unit: enum value."""
 SHV_ARMED    = 1
+"""ShvGetStatus.state value: armed, waiting for the trigger. source: RP2350 simple_hv_schedule.h. unit: enum value."""
 SHV_RUNNING  = 2
+"""ShvGetStatus.state value: firing the schedule. source: RP2350 simple_hv_schedule.h. unit: enum value."""
 SHV_COMPLETE = 3
+"""ShvGetStatus.state value: schedule finished. source: RP2350 simple_hv_schedule.h. unit: enum value."""
 SHV_FAULT    = 4
+"""ShvGetStatus.state value: stopped on a fault. source: RP2350 simple_hv_schedule.h. unit: enum value."""
 
 # ── power state constants ─────────────────────────────────────────────────────
 
@@ -619,15 +639,23 @@ from ct.power_state import PowerState  # noqa: E402  (defined once, shared with 
 
 
 STOP    = PowerState.STOP
+"""Power state: output off, isolated rail off. source: ct/power_state.py PowerState. unit: enum."""
 SLEEP   = PowerState.SLEEP
+"""Power state: rail on, output off. source: ct/power_state.py PowerState. unit: enum."""
 STANDBY = PowerState.STANDBY
+"""Power state: output at the 0.8 V floor. source: ct/power_state.py PowerState. unit: enum."""
 IDLE    = PowerState.IDLE
+"""Power state: warm idle current (vacuum-keeping). source: ct/power_state.py PowerState. unit: enum."""
 ACTIVE  = PowerState.ACTIVE
+"""Power state: heated to the target emission current. source: ct/power_state.py PowerState. unit: enum."""
 VOLTAGE = PowerState.VOLTAGE
+"""Power state: heated at a fixed voltage. source: ct/power_state.py PowerState. unit: enum."""
 
 # Derived: two hand-maintained copies of one ladder is how one ends up wrong.
 _STATE_NAMES = {int(s): s.name for s in PowerState}
+"""Power-state number to name, derived from PowerState. source: ct/power_state.py. unit: none (enum names)."""
 _FAULT_NAMES = {0: "none", 1: "open", 2: "OCP/SCP"}
+"""TPS55289 fault code to name. source: design choice (names for the firmware fault byte values 0/1/2). unit: none (enum names)."""
 
 
 # ── client ────────────────────────────────────────────────────────────────────
@@ -659,8 +687,8 @@ __all__ = [
     "backend_base",
     "ACTIVE", "CLIENT_LOG_DIR", "CTConnectionError", "CTError", "CTLeaseError",
     "CTTimeoutError", "Fid", "IDLE", "NewType", "Path", "PowerState", "PulseLog",
-    "Result", "SHV_ARMED", "SHV_COMPLETE", "SHV_FAULT", "SHV_IDLE", "SHV_RUNNING",
-    "SHV_STATE_NAMES", "SHV_STOP_REASON_NAMES", "SLEEP", "STANDBY", "STOP", "VOLTAGE",
+    "MS_PER_S", "Result", "SHV_ARMED", "SHV_COMPLETE", "SHV_FAULT", "SHV_IDLE", "SHV_RUNNING",
+    "SHV_STATE_NAMES", "SHV_STOP_REASON_NAMES", "SLEEP", "STANDBY", "STOP", "US_PER_MS", "VOLTAGE",
     "_FAULT_NAMES", "_STATE_NAMES", "contextmanager", "ct_update", "enum", "functools",
     "inspect", "json", "math", "requests", "sys", "textwrap", "threading", "time",
     "re",

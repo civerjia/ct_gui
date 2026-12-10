@@ -89,14 +89,8 @@ POWER_SLOTS = 64
 source: RP2350b firmware include/. unit: slots."""
 
 
-I2C_CHANNELS_PER_CONTROLLER = 8
-"""I2C channels (buses) per RP2350b controller.
-source: RP2350b uart_protocol.md (board masks are mask[8], one byte per channel). unit: channels."""
 
 
-BOARDS_PER_CHANNEL = 8
-"""Boards (mux ports / positions) per channel; also the bits of a per-channel board mask.
-source: RP2350b uart_protocol.md (8 channels x 8 positions). unit: boards."""
 
 
 
@@ -501,6 +495,7 @@ _HV_DS_CH:  dict[str, str]   = {"emission": "ev",  "focus": "fv"}
 """DS3502 channel name of each HV rail (emission -> ev, focus -> fv). source: ct/hw_scale.py."""
 
 
+from ct.power_state import BOARDS_PER_CHANNEL, CHANNELS_PER_CONTROLLER as I2C_CHANNELS_PER_CONTROLLER  # noqa: E402
 from ct.units import MS_PER_S, SECONDS_PER_HOUR  # noqa: E402  (the one unit table)
 from ct.protocol import BYTE_MASK  # noqa: E402  (wire byte mask, defined with the frame)
 from ct.hw_scale import DS3502_WIPER_MAX, EM_I_FULL_MA  # noqa: E402  (defined once, shared with the client)

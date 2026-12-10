@@ -8,7 +8,7 @@
  * renderer instance, so they share the primitives without inheritance.
  */
 
-import { CT, D2R, mod, filamentBaseAngle } from './constants.js';
+import { CT, D2R, DEG_PER_TURN, HALF_TURN_DEG, mod, filamentBaseAngle } from './constants.js';
 import { drawBackground } from './scene/background.js';
 import { drawFilaments } from './scene/filaments.js';
 import { drawCollimator } from './scene/collimator.js';
@@ -16,6 +16,23 @@ import { drawDetectorRing, drawFOV, drawDetector } from './scene/detector.js';
 import { drawBeam } from './scene/beam.js';
 import { drawRotationCues } from './scene/cues.js';
 import { drawHud } from './scene/hud.js';
+
+/** Smallest canvas side. source: design choice. unit: px */
+const MIN_CANVAS_PX = 320;
+/** World margin beyond the outer band for filament labels, gantry indicator and readout. source: design choice. unit: mm */
+const WORLD_MARGIN_MM = 48;
+/** Source-ring outline stroke width. source: design choice. unit: px */
+const SOURCE_RING_LW_PX = 1.2;
+/** Glow blur of a radial bar. source: design choice. unit: px */
+const BAR_GLOW_BLUR_PX = 10;
+/** Hit-test margin inside the source ring and outside the outer band. source: design choice. unit: mm */
+const HIT_MARGIN_MM = 6;
+/** Initial (infinite) best angular distance of the hit-test search. source: sentinel. unit: deg */
+const HIT_DIST_INIT_DEG = 1e9;
+/** Offset (3 half turns) that keeps the hit-test angle difference positive before the modulo. source: geometry. unit: deg */
+const ANGLE_WRAP_OFFSET_DEG = 540;
+/** Hit-test slack beyond half a filament step. source: design choice. unit: deg */
+const HIT_SLACK_DEG = 0.3;
 
 export class CTGeometry {
   constructor(canvas) {
@@ -43,13 +60,13 @@ export class CTGeometry {
 
   _resize() {
     const box = this.canvas.parentElement.getBoundingClientRect();
-    const w = Math.max(320, box.width), h = Math.max(320, box.height);
+    const w = Math.max(MIN_CANVAS_PX, box.width), h = Math.max(MIN_CANVAS_PX, box.height);
     this.canvas.width = Math.round(w * this.dpr);
     this.canvas.height = Math.round(h * this.dpr);
     this.canvas.style.width = w + 'px';
     this.canvas.style.height = h + 'px';
     this.cssW = w; this.cssH = h;
-    const worldR = this._outerR() + 48; // room for filament labels + gantry indicator + readout
+    const worldR = this._outerR() + WORLD_MARGIN_MM; // room for filament labels + gantry indicator + readout
     this.scale = Math.min(w, h) / (2 * worldR);
     this.draw();
   }
@@ -87,7 +104,7 @@ export class CTGeometry {
       drawFilaments(this);
       drawRotationCues(this);
     }
-    this._ring(CT.R_SOURCE, 'rgba(150,170,180,0.28)', 1.2);
+    this._ring(CT.R_SOURCE, 'rgba(150,170,180,0.28)', SOURCE_RING_LW_PX);
     ctx.restore();
   }
 
@@ -144,7 +161,7 @@ export class CTGeometry {
     const [bx, by] = pt(r0, off + halfW);
     const [cx, cy] = pt(r1, off + halfW);
     const [dx, dy] = pt(r1, off - halfW);
-    if (glow) { ctx.shadowColor = glow; ctx.shadowBlur = 10; }
+    if (glow) { ctx.shadowColor = glow; ctx.shadowBlur = BAR_GLOW_BLUR_PX; }
     ctx.fillStyle = fill;
     ctx.beginPath();
     ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.lineTo(cx, cy); ctx.lineTo(dx, dy);
@@ -168,7 +185,7 @@ export class CTGeometry {
     return out;
   }
   _collimatorAngle() { return filamentBaseAngle(this.state.collimatorCenter) + this._gantry(); }
-  _detectorAngle() { return this._collimatorAngle() + 180; }
+  _detectorAngle() { return this._collimatorAngle() + HALF_TURN_DEG; }
   _detectorCenter() {
     const a = this._detectorAngle() * D2R;
     return { x: CT.R_DETECTOR * Math.cos(a), y: CT.R_DETECTOR * Math.sin(a) };
@@ -178,12 +195,12 @@ export class CTGeometry {
   hitTest(cssX, cssY) {
     if (!this.state) return -1;
     const { r, ang } = this.screenToWorld(cssX, cssY);
-    if (r < CT.R_SOURCE - 6 || r > this._bands().outer + 6) return -1;
-    let best = -1, bestd = 1e9;
+    if (r < CT.R_SOURCE - HIT_MARGIN_MM || r > this._bands().outer + HIT_MARGIN_MM) return -1;
+    let best = -1, bestd = HIT_DIST_INIT_DEG;
     for (let i = 0; i < CT.N_FILAMENTS; i++) {
-      const d = Math.abs(((this._filamentAngle(i) - ang + 540) % 360) - 180);
+      const d = Math.abs(((this._filamentAngle(i) - ang + ANGLE_WRAP_OFFSET_DEG) % DEG_PER_TURN) - HALF_TURN_DEG);
       if (d < bestd) { bestd = d; best = i; }
     }
-    return bestd <= CT.STEP_DEG / 2 + 0.3 ? best : -1;
+    return bestd <= CT.STEP_DEG / 2 + HIT_SLACK_DEG ? best : -1;
   }
 }

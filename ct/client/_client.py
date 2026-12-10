@@ -176,19 +176,54 @@ import os  # noqa: E402  (CTClient.__new__ reads CT_CLIENT_LOCAL)
 import re  # noqa: E402
 from ct import power_state  # noqa: E402
 
-_FIL_IN_TEXT = re.compile(r"\(filament (\d+)\)")   # see _reindex_response
+_FIL_IN_TEXT = re.compile(r"\(filament (\d+)\)")
+"""see _reindex_response"""
 from ._base import *  # noqa: F401,F403 -- this module IS ct_simple_control:
 #   every shared name stays reachable here, as it was in the single file
 from ._power import PowerMixin
 from ._hv import HvMixin
-from ._schedule import ScheduleMixin
-from ._measure import MeasureMixin
+from ._schedule import ScheduleMixin, U8_MAX
+from ._measure import MeasureMixin, STATUS_TIMEOUT_S
 from ._emission import EmissionMixin
 from ._diagnostics import DiagnosticsMixin
 from ._decode import DecodeMixin
 from ct.failures import note_failure  # noqa: E402
 
 
+
+
+_DEFAULT_PORT = 8770
+"""Backend HTTP port the client talks to. source: ct/server/_server.py CT_GUI_PORT default. unit: TCP port."""
+_DEFAULT_TIMEOUT_S = 5.0
+"""Default per-request timeout of a CTClient. source: design choice. unit: s."""
+_WRITE_TIMEOUT_S = 10.0
+"""Timeout of a call that persists to disk or reads a larger table (dead FIDs, bake, notes, filament order, logs list). source: design choice. unit: s."""
+_HW_TIMEOUT_S = 15.0
+"""Timeout of a call that opens a controller link or rewrites the mapping. source: design choice. unit: s."""
+_BULK_TIMEOUT_S = 30.0
+"""Timeout of a call that scans every board or reads a large log. source: design choice. unit: s."""
+_LEASE_THREAD_JOIN_S = 5.0
+"""How long lease() waits for its renewal thread to stop. source: design choice. unit: s."""
+_RETRY_BASE_DELAY_S = 0.25
+"""Base delay between retries of a transient failure; doubles each retry. source: design choice. unit: s."""
+_ERROR_TEXT_CHARS = 200
+"""How much of a non-JSON error body is quoted in the error. source: design choice. unit: characters."""
+_RESTART_WAIT_S = 60.0
+"""Default wait for the backend and its controllers to come back after restart_backend(). source: design choice. unit: s."""
+_LOG_TAIL_LINES = 200
+"""Default number of log lines read_log() returns. source: design choice (backend caps it at 20000). unit: lines."""
+_DEFAULT_LEASE_TTL_S = 60.0
+"""Default write-lease lifetime a client asks for (the backend's own default is LOCK_TTL_DEFAULT_S). source: design choice. unit: s."""
+_BAKE_MV = 5000
+"""Default bake-out turn voltage. source: ct/server/_server.py _bake_params default. unit: mV."""
+_BAKE_HOLD_S = 5.0
+"""Default hold time of one bake-out turn. source: ct/server/_server.py _bake_params default. unit: s."""
+_BAKE_IDLE_MA = 1000
+"""Default CC IDLE current of the resting filaments during a bake-out. source: ct/server/_server.py _bake_params default. unit: mA."""
+_MAX_LISTED_BAD = 8
+"""Most out-of-range entries named in a set_filament_order error. source: design choice. unit: entries."""
+_MAX_LISTED_DUPES = 6
+"""Most duplicate claims named in a set_filament_order error. source: design choice. unit: entries."""
 
 
 class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, DiagnosticsMixin, DecodeMixin):
@@ -249,13 +284,13 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
                                        # machine: backend.py's own "shared
                                        # API" IP from its startup banner.
                                        # NEVER the ESP32's IP — see docstring.
-        port: int = 8770,             # backend.py's port (its default; only
+        port: int = _DEFAULT_PORT,             # backend.py's port (its default; only
                                        # differs if CT_GUI_PORT was set there)
         client_id: str = "ct_simple_control",  # identifies THIS script in the
                                                 # backend's client list/lease
                                                 # log — pick something
                                                 # descriptive per script
-        timeout: float = 5.0,         # default per-request timeout (s); some
+        timeout: float = _DEFAULT_TIMEOUT_S,         # default per-request timeout (s); some
                                        # calls (fire_single_pulse, idle_all,
                                        # hv_grid_set_all, present_filaments)
                                        # override this with a longer built-in
@@ -329,7 +364,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         # dropped UART frame, a momentary ESP32<->STM32 hiccup, a request
         # timeout). Override per-instance if needed: ct.max_retries = 0.
         self.max_retries = 2       # extra attempts beyond the first (3 total)
-        self.retry_delay_s = 0.25  # base delay; doubles each retry
+        self.retry_delay_s = _RETRY_BASE_DELAY_S  # base delay; doubles each retry
         # Per-controller record of the last plan THIS client successfully
         # downloaded, for fire_single_pulse(reuse=True) — see its docstring.
         # _last_plan is a cheap LOCAL pre-filter (skip the network entirely
@@ -395,6 +430,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         "connection reset", "connection refused", "connection aborted",
         "broken pipe",
     )
+    """Lower-case substrings of an error text that mark it as a transient communication failure worth retrying. source: design choice (observed ESP32/UART failure wording). unit: none (text)."""
     # Deliberately NOT included: "not connected" (a controller that was
     # never connect()'d stays not-connected no matter how many times you
     # ask — retrying wastes time instead of surfacing the real fix), and
@@ -424,7 +460,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         except ValueError:
             return {"ok": False,
                     "error": f"{path} failed: HTTP {r.status_code} {r.reason} — "
-                            f"{r.text[:200]}"}
+                            f"{r.text[:_ERROR_TEXT_CHARS]}"}
         if isinstance(data, dict):
             data.setdefault("ok", r.ok)
             return Result(data)
@@ -467,7 +503,8 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
     #         rec = json.loads(line)
     #         print(rec["t"], rec["method"], Result(rec["result"] or {}))
 
-    RECORD_DEDUP_S = 5.0     # same method, args and result within this: counted, not re-written
+    RECORD_DEDUP_S = 5.0
+    """same method, args and result within this: counted, not re-written  source: design choice. unit: s."""
 
     @property
     def record_path(self) -> Path:
@@ -500,7 +537,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
                 repeats = last[2] if (last and last[0] == sig) else 0
                 self._record_last[method] = [sig, now, 0]
                 rec = {"t": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t0))
-                            + f".{int((t0 % 1) * 1000):03d}",
+                            + f".{int((t0 % 1) * MS_PER_S):03d}",
                        "client": self.client_id, "backend": self.base,
                        **call, "duration_s": round(time.time() - t0, 3), **body}
                 if repeats:
@@ -567,7 +604,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         link health once connected.
         """
         return self._post("/api/connect", {"controller": int(controller), "host": str(host)},
-                          timeout=15.0)
+                          timeout=_HW_TIMEOUT_S)
 
     def disconnect(self, controller: int) -> dict:
         """Release `controller`'s bridge connection, freeing the ESP32's
@@ -580,7 +617,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
     # ran on THAT machine (client/ct_client_<date>.jsonl). A script running
     # here writes its own records here -- see record_path. Read-only; no lease.
 
-    def restart_backend(self, wait_s: float = 60.0) -> dict:
+    def restart_backend(self, wait_s: float = _RESTART_WAIT_S) -> dict:
         """Restart the backend in place -- and, on the way up, run its GitHub
         update check, so this is also how a remote backend picks up new code.
 
@@ -593,8 +630,8 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         `wait_s` for the backend to answer again and for the controllers it
         had to be back.
         """
-        before = self._get("/api/version", timeout=5.0)
-        r = self._post("/api/restart", {}, timeout=10.0)
+        before = self._get("/api/version", timeout=STATUS_TIMEOUT_S)
+        r = self._post("/api/restart", {}, timeout=_WRITE_TIMEOUT_S)
         if not r.get("ok"):
             return {"ok": False, "error": r.get("error") or "restart refused"}
         want = {str(k) for k in (r.get("reconnect") or {})}
@@ -616,7 +653,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
             return {"ok": False, "error": f"the backend did not come back with {sorted(want)} "
                                           f"connected within {wait_s:g} s",
                     "version_before": before.get("commit")}
-        after = self._get("/api/version", timeout=5.0)
+        after = self._get("/api/version", timeout=STATUS_TIMEOUT_S)
         return {"ok": True, "version_before": before.get("commit"),
                 "version_after": after.get("commit"),
                 "updated": before.get("tree") != after.get("tree"),
@@ -628,10 +665,10 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
             ct.list_logs()   ->  {"ok", "log_dir", "files": [{"path", "size", "mtime"}]}
 
         Pass a "path" from here to read_log()."""
-        return self._get("/api/logs", timeout=10.0)
+        return self._get("/api/logs", timeout=_WRITE_TIMEOUT_S)
 
     def read_log(self, path: str = "backend.log",   # as listed by list_logs()
-                 tail: int = 200,                    # last N lines (after grep), <= 20000
+                 tail: int = _LOG_TAIL_LINES,                    # last N lines (after grep), <= 20000
                  grep: str | None = None) -> dict:   # keep only lines containing this
         """Read one log file on the backend's machine: its last `tail` lines.
 
@@ -651,7 +688,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         q = {"path": path, "tail": int(tail)}
         if grep:
             q["grep"] = grep
-        r = self._get("/api/logs/read?" + urlencode(q), timeout=30.0)
+        r = self._get("/api/logs/read?" + urlencode(q), timeout=_BULK_TIMEOUT_S)
         if r.get("ok") and str(r.get("path", "")).endswith(".jsonl"):
             recs = []
             for ln in r.get("lines") or []:
@@ -693,7 +730,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
             present = set(ct.to_physical(ct.present_filaments()))
             ct.set_dead(set(range(96)) - present, reason="not fitted")
         """
-        r = self._get("/api/present-filaments", timeout=30.0)
+        r = self._get("/api/present-filaments", timeout=_BULK_TIMEOUT_S)
         return [self._user_index_of(int(f)) for f in (r.get("present") or [])]
 
     def to_physical(self, filaments) -> list[int]:
@@ -780,7 +817,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
             body["group_size"] = int(group_size)
         if skip_channels is not None:
             body["skip_channels"] = skip_channels
-        return self._post("/api/mapping", body, timeout=15.0)
+        return self._post("/api/mapping", body, timeout=_HW_TIMEOUT_S)
 
     def filament_to_board(self, filament: int) -> dict | None:
         """Forward lookup: global filament index (0-95) -> SITE (controller/channel/position). Returns None if the filament is unassigned or overflowed
@@ -824,7 +861,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
     # acquire_lease() / lease() are the ONE place in this client that raises by
     # default — see ERROR HANDLING at the top of this file for why.
 
-    def acquire_lease(self, ttl: float = 60.0, note: str = "") -> dict:
+    def acquire_lease(self, ttl: float = _DEFAULT_LEASE_TTL_S, note: str = "") -> dict:
         """Acquire an exclusive write lock (blocks other GUI writes while held).
 
         Raises CTLeaseError if another client already holds it — proceeding
@@ -861,7 +898,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         """Release the lease. Safe to call when not held."""
         return self._post("/api/lock", {"action": "release"})
 
-    def renew_lease(self, ttl: float = 60.0) -> dict:
+    def renew_lease(self, ttl: float = _DEFAULT_LEASE_TTL_S) -> dict:
         """Extend the current lease before it expires."""
         return self._post("/api/lock", {"action": "acquire", "ttl": ttl})
 
@@ -934,7 +971,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
                                   [f"filament {int(f)}" for f in filaments], body_exc)
 
     @contextmanager
-    def lease(self, ttl: float = 60.0, note: str = ""):
+    def lease(self, ttl: float = _DEFAULT_LEASE_TTL_S, note: str = ""):
         """Hold the bench's write lease for the whole `with` block.
 
             with ct.lease(note="emission sweep"):
@@ -990,7 +1027,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
             yield self
         finally:
             stop.set()
-            t.join(timeout=5.0)
+            t.join(timeout=_LEASE_THREAD_JOIN_S)
             self.release_lease()
 
     # ── session — guaranteed safe teardown ────────────────────────────────────
@@ -1080,10 +1117,10 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
     # everything else is that COMMANDS renew the timer and READS do not, so the
     # GUI polling in another window cannot hold a filament at firing current.
 
-    #: How often _start_keepalive() renews. A third of the tightest default
-    #: (HV, 10 s) so two renewals can be lost to a slow link and the timer
-    #: still does not expire under a caller that is very much alive.
     _KEEPALIVE_PERIOD_S = 3.0
+    """: How often _start_keepalive() renews. A third of the tightest default
+    : (HV, 10 s) so two renewals can be lost to a slow link and the timer
+    : still does not expire under a caller that is very much alive."""
 
     def safety(self) -> dict:
         """Read the backend's dead-man watchdog.
@@ -1104,7 +1141,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         the hardware being walked back without anyone asking, which is worth
         reading after a run that ended badly.
         """
-        return self._get("/api/safety", timeout=5.0)
+        return self._get("/api/safety", timeout=STATUS_TIMEOUT_S)
 
     def radiation(self) -> dict:
         """The Geiger counter (GMC-300S on control2), read-only.
@@ -1115,7 +1152,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         cpm / usvh are None -- not the last number -- when no reading came in
         the last few seconds (counter unplugged, or spellman_backend down);
         `counter` says why."""
-        return self._get("/api/radiation", timeout=5.0)
+        return self._get("/api/radiation", timeout=STATUS_TIMEOUT_S)
 
     def safety_config(self, enabled: bool | None = None,
                       active_timeout_s: float | None = None,
@@ -1160,7 +1197,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
                                        else active_fallback)
         if hv_timeout_s is not None:
             body["hv_timeout_s"] = float(hv_timeout_s)
-        return self._post("/api/safety", body, timeout=5.0)
+        return self._post("/api/safety", body, timeout=STATUS_TIMEOUT_S)
 
     def keepalive(self, filaments=None) -> dict:
         """Renew the watchdog without commanding anything.
@@ -1177,7 +1214,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         body: dict = {"keepalive": True}
         if filaments is not None:
             body["filaments"] = [int(self._fid_of(f)) for f in filaments]
-        return self._post("/api/safety", body, timeout=5.0)
+        return self._post("/api/safety", body, timeout=STATUS_TIMEOUT_S)
 
     def _start_keepalive(self, filaments=None):
         """Renew in the background until the returned callable is invoked.
@@ -1261,7 +1298,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         now = time.monotonic()
         if not force and self._dead_fetched_at and (now - self._dead_fetched_at) < self._DEAD_TTL_S:
             return
-        r = self._get("/api/dead-fids", timeout=5.0)
+        r = self._get("/api/dead-fids", timeout=STATUS_TIMEOUT_S)
         if not r.get("ok"):
             # Keep the last known mask. Falling back to an EMPTY set would read
             # as "nothing is dead" and let this client happily target a filament
@@ -1290,7 +1327,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
             # why, and inventing a plausible cause here would be worse than
             # recording that nobody wrote one down.
             body["reason"] = reason or f"(no reason recorded — set by {self.client_id})"
-        r = self._post("/api/dead-fids", body, timeout=10.0)
+        r = self._post("/api/dead-fids", body, timeout=_WRITE_TIMEOUT_S)
         self._refresh_dead(force=True)
         return r
 
@@ -1337,7 +1374,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
     def dead_details(self) -> dict:
         """The dead mask with provenance: {PHYSICAL filament: {reason, by, at,
         user_index}} -- user_index is what this client calls it."""
-        r = self._get("/api/dead-fids", timeout=5.0)
+        r = self._get("/api/dead-fids", timeout=STATUS_TIMEOUT_S)
         if not r.get("ok"):
             return r
         return {"ok": True, "dead": {int(f): {**v, "user_index": self._user_index_of(int(f))}
@@ -1349,15 +1386,16 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         no fresh reading -- never an old number), "limit_torr",
         "within_limit" (None when there is no reading), "source" and
         "feeds" (the gauge read directly, the Spellman relay), "debug"."""
-        return self._get("/api/vacuum", timeout=5.0)
+        return self._get("/api/vacuum", timeout=STATUS_TIMEOUT_S)
 
     def hv_guard(self) -> dict:
         """The HV guard / vacuum latch: "tripped" is None, or {"at", "source",
         "pressure_torr", ...} while latched -- heating stays off (IDLE
         included) until a person clears it. Read-only."""
-        return self._get("/api/hv-guard", timeout=5.0)
+        return self._get("/api/hv-guard", timeout=STATUS_TIMEOUT_S)
 
-    def bake_start(self, mv: int = 5000, hold_s: float = 5.0, idle_ma: int = 1000, *,
+    def bake_start(self, mv: int = _BAKE_MV, hold_s: float = _BAKE_HOLD_S,
+                   idle_ma: int = _BAKE_IDLE_MA, *,
                    gap_s: float = 0.5, cycles: int = 0, skip=None, only=None,
                    pause_above: float | None = None, resume_below: float | None = None,
                    cut_above: float | None = None) -> dict:
@@ -1385,24 +1423,24 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
                      ("cut_above", cut_above)):
             if v is not None:
                 body[k] = float(v)
-        return self._post("/api/bake", body, timeout=10.0)
+        return self._post("/api/bake", body, timeout=_WRITE_TIMEOUT_S)
 
     def bake_stop(self) -> dict:
         """Stop the bake-out: the current turn ends at once, that filament goes
         back to IDLE. Never refused, whoever holds the lease."""
-        return self._post("/api/bake", {"action": "stop"}, timeout=10.0)
+        return self._post("/api/bake", {"action": "stop"}, timeout=_WRITE_TIMEOUT_S)
 
     def bake_status(self) -> dict:
         """The bake-out: running, params, cycle, current filament (FID), the
         vacuum wait if any, the last 50 turns, a summary per cycle (gassiest
         five), the CSV path, and how it ended."""
-        return self._get("/api/bake", timeout=5.0)
+        return self._get("/api/bake", timeout=STATUS_TIMEOUT_S)
 
     def filament_notes(self) -> dict:
         """Every filament's note: {"ok": True, "notes": {PHYSICAL filament:
         {"note", "by", "at"}}}. Filaments without a note are left out.
         Physical numbers, like `dead` -- a note belongs to the hardware."""
-        r = self._get("/api/filament-notes", timeout=5.0)
+        r = self._get("/api/filament-notes", timeout=STATUS_TIMEOUT_S)
         if not r.get("ok"):
             return r
         return {"ok": True, "notes": {int(f): dict(v) for f, v in (r.get("notes") or {}).items()},
@@ -1416,7 +1454,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         Example:
             ct.set_filament_note(26, "emits ~30 % low since 2026-11-02; sub-board swapped 11-05")
         """
-        return self._post("/api/filament-notes", {"fid": int(filament), "note": note}, timeout=10.0)
+        return self._post("/api/filament-notes", {"fid": int(filament), "note": note}, timeout=_WRITE_TIMEOUT_S)
 
     def _live(self, filaments=None) -> list[int] | None:
         """Return the filament list with dead filaments removed and the
@@ -1488,14 +1526,18 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
     # Names are unchanged, including the leading underscores, so nothing that
     # referenced them had to move with them.
 
-    FILAMENT_COUNT = power_state.FILAMENT_COUNT      # USER_INDEX filaments 0..95 (ct.power_state)
+    FILAMENT_COUNT = power_state.FILAMENT_COUNT
+    """USER_INDEX filaments 0..95 (ct.power_state)"""
 
     # -- Wire limits. Exceeding these is rejected HERE rather than silently
     #    truncated on the wire: `int(x) & 0xFF` once turned a request for 300
     #    pulses into 44.
-    _U8_MAX = 255            # numPulses is a single byte on the wire
+    _U8_MAX = U8_MAX
+    """Largest numPulses: it is one byte on the wire (ct.client._schedule.U8_MAX). unit: count."""
     _U16_MAX = 65535
+    """Largest value of a u16 wire field. source: RP2350 uart_protocol.md (little-endian u16). unit: count."""
     _U32_MAX = 4294967295
+    """Largest value of a u32 wire field. source: RP2350 uart_protocol.md (little-endian u32). unit: count."""
 
     # -- ADC -> emission current, the STM32's own scale (NOT an ESP32 ADC
     #    constant -- those belong to a different chip). mA = k*raw + c, and
@@ -1506,42 +1548,52 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
     #    R1 || R25 = 5.1 || 5.1 = 2.55 ohm. The ADC reference is the STM32's
     #    VREF+ (VDDA 3.3 V through R6 on the WeAct core, 2.048 V once VREFBUF
     #    drives it).
-    _PULSE_R_SENSE_OHM = float(os.environ.get("CT_PULSE_R_SENSE_OHM", "4.7"))   # shunt
-    _PULSE_ADC_VREF_V = float(os.environ.get("CT_PULSE_ADC_VREF_V", "3.3"))     # STM32 ADC ref
-    _PULSE_AMC3301_GAIN = 8.2     # AMC3301 fixed gain
+    _PULSE_R_SENSE_OHM = float(os.environ.get("CT_PULSE_R_SENSE_OHM", "4.7"))
+    """shunt"""
+    _PULSE_ADC_VREF_V = float(os.environ.get("CT_PULSE_ADC_VREF_V", "3.3"))
+    """STM32 ADC ref"""
+    _PULSE_AMC3301_GAIN = 8.2
+    """AMC3301 fixed gain  source: TI AMC3301 datasheet (fixed gain 8.2 V/V). unit: V/V."""
 
     # -- Saturation markers the STM32 sends instead of a value it cannot hold.
     #    `integral` is SIGNED, so both ends are markers, and both are
     #    REACHABLE: it accumulates over the firmware's internal u32 sample
     #    count, which duration_samples' u16 does not bound -- at full scale
     #    INT32 is about 520k samples, ~0.5 s at 1 MSPS.
-    _INTEGRAL_SAT_HI = 2_147_483_647     # INT32_MAX
-    _INTEGRAL_SAT_LO = -2_147_483_648    # INT32_MIN
+    _INTEGRAL_SAT_HI = 2_147_483_647
+    """INT32_MAX  source: STM32 firmware signed 32-bit integral. unit: ADC counts x samples."""
+    _INTEGRAL_SAT_LO = -2_147_483_648
+    """INT32_MIN  source: STM32 firmware signed 32-bit integral. unit: ADC counts x samples."""
     #    duration_samples is truncated to this on the way out, so the envelope
     #    was AT LEAST this long. It saturates independently of the integral: a
     #    pulse can have a good charge and an unusable width, which is why this
     #    does not invalidate integral_mams (that never uses the duration).
     _DURATION_SATURATED = 0xFFFF
+    """duration_samples value meaning 'at least this long' (u16 truncation). source: STM32 firmware pulse record (u16 duration_samples). unit: samples."""
 
-    # -- Power-state ladder. STOP/SLEEP leave the output off; STANDBY enables
-    #    it at the firmware's 0.8 V floor and is therefore NOT a no-power state
-    #    (measured: 2.1 A of inrush decaying to ~885 mA). Guards block
-    #    energising and never de-energising -- refusing STOP would leave a
-    #    faulty filament with no way to be turned off.
     _ENERGISING_STATES = frozenset({STANDBY, IDLE, ACTIVE, VOLTAGE})
+    """-- Power-state ladder. STOP/SLEEP leave the output off; STANDBY enables
+    it at the firmware's 0.8 V floor and is therefore NOT a no-power state
+    (measured: 2.1 A of inrush decaying to ~885 mA). Guards block
+    energising and never de-energising -- refusing STOP would leave a
+    faulty filament with no way to be turned off."""
 
     # -- Poll/confirm timings.
-    _DEAD_TTL_S = 5.0        # dead-mask cache; refreshed on every write
+    _DEAD_TTL_S = 5.0
+    """dead-mask cache; refreshed on every write  source: design choice. unit: s."""
     #    Consecutive mode 2/3 reads before a fault is believed. A startup-inrush
     #    OCP that recovers on the next revive can flash the fault bits, so one
     #    sighting is not a verdict; ~0.3 s at the default poll interval.
     _FAULT_CONFIRM_READS = 3
+    """Consecutive fault reads before a fault is believed. source: design choice. unit: reads."""
     #    Batch verify (wait_for_currents): a filament whose distance to target
     #    has not shrunk by STALL_PROGRESS_MA in STALL_S -- or that has had no
     #    reading for that long -- is given up on, so a board that will never
     #    get there does not hold every other filament until the timeout.
     STALL_S = 3.0
+    """Batch-verify stall window. source: design choice. unit: s."""
     STALL_PROGRESS_MA = 25.0
+    """Progress a filament must make toward target within STALL_S. source: design choice. unit: mA."""
 
     # The firmware's DEFAULTS, which are NOT the ceilings (below 2000,
     # above/warm 5000). below/above are the COLD-start rates and sit well under
@@ -1554,8 +1606,10 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
     # of their 5000 ceiling. (Before: 400 / 1000 / 2800.)
     SLEW_DEFAULTS = {"below_mV_per_s": 1000, "above_mV_per_s": 4000,
                      "warm_mV_per_s": 4000}
+    """The firmware's default slew rates. source: RP2350 firmware defaults (fw 5051982, see comment above). unit: mV/s."""
     SLEW_CEILINGS = {"below_mV_per_s": 2000, "above_mV_per_s": 5000,
                      "warm_mV_per_s": 5000}
+    """The firmware's slew-rate ceilings. source: RP2350 firmware limits (see comment above). unit: mV/s."""
 
     # -- Test/measurement flow defaults. These mirror the GUI's Calibration &
     #    Test tab input boxes one-for-one, so a run from here and a run from
@@ -1565,16 +1619,24 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
     #    STANDBY test divides one V by one I at the 0.8 V floor, where the
     #    numerator is a couple of hundred mV of slack; the sweep fits a line
     #    through a whole V-I curve and resolves a genuinely smaller R.
-    _T1_SETTLE_S = 3.0        # hold at STANDBY before reading; thermal settle
-    _T1_SHORT_OHM = 0.05      # R below this (or a TPS fault) = SHORT
-    _T1_OPEN_MA = 10.0        # current below this at 0.8 V = OPEN
-    _T6_START_MV = 800        # the firmware's own voltage floor; below it the
-                              # regulator will not start, so a sweep cannot
-                              # begin lower no matter what is asked for
+    _T1_SETTLE_S = 3.0
+    """hold at STANDBY before reading; thermal settle"""
+    _T1_SHORT_OHM = 0.05
+    """R below this (or a TPS fault) = SHORT  source: GUI Calibration & Test tab default. unit: ohm."""
+    _T1_OPEN_MA = 10.0
+    """current below this at 0.8 V = OPEN  source: GUI Calibration & Test tab default. unit: mA."""
+    _T6_START_MV = 800
+    """the firmware's own voltage floor; below it the
+    regulator will not start, so a sweep cannot
+    begin lower no matter what is asked for  source: RP2350 firmware 0.8 V voltage floor. unit: mV."""
     _T6_END_MV = 1500
+    """Impedance sweep end voltage. source: GUI Calibration & Test tab default. unit: mV."""
     _T6_STEP_MV = 100
-    _T6_DWELL_S = 1.5         # per step, for thermal equilibrium
-    _T6_SHORT_OHM = 0.02      # fitted R0 below this = SHORT
+    """Impedance sweep step. source: GUI Calibration & Test tab default. unit: mV."""
+    _T6_DWELL_S = 1.5
+    """per step, for thermal equilibrium  source: GUI Calibration & Test tab default. unit: s."""
+    _T6_SHORT_OHM = 0.02
+    """fitted R0 below this = SHORT  source: GUI Calibration & Test tab default. unit: ohm."""
     # _T6_MIN_FIT_POINTS / _T6_MAX_COLLINEARITY: on DiagnosticsMixin (fit_cold_resistance).
     #    How far R at the sweep's opening voltage may drift by the time the
     #    sweep returns to it before R₀ stops being a COLD resistance. This is a
@@ -1582,17 +1644,18 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
     #    what separates filaments from each other, and well outside INA219
     #    quantisation at these currents.
     _T6_HYSTERESIS_TOL = 0.05
+    """Allowed fractional drift of R across a sweep. source: design choice (see comment above). unit: fraction."""
 
-    # -- ready_relay arm TTL, host side. The ESP32 auto-disarms the pulse-relay
-    #    after this long with NO relayed edge, to reclaim an arm left behind by a
-    #    killed script. Relayed pulses renew it in firmware, so the only thing
-    #    the host has to size is the GAP between pulses -- a schedule sparser
-    #    than the TTL is indistinguishable from an abandoned arm.
-    # -- How far the PRE-pulse background may sit from the POST-pulse one, in
-    #    units of the background's own sigma, before it is called suspect. 3 is
-    #    the usual "outside the noise" line; the two windows measure the same
-    #    physical baseline, so on a clean pulse they agree to within noise.
     _BG_DELTA_SIGMA = 3.0
+    """-- ready_relay arm TTL, host side. The ESP32 auto-disarms the pulse-relay
+    after this long with NO relayed edge, to reclaim an arm left behind by a
+    killed script. Relayed pulses renew it in firmware, so the only thing
+    the host has to size is the GAP between pulses -- a schedule sparser
+    than the TTL is indistinguishable from an abandoned arm.
+    -- How far the PRE-pulse background may sit from the POST-pulse one, in
+    units of the background's own sigma, before it is called suspect. 3 is
+    the usual "outside the noise" line; the two windows measure the same
+    physical baseline, so on a clean pulse they agree to within noise."""
 
     # -- Background measurement, SYMMETRIC around the envelope. ONE pair, in
     #    MICROSECONDS; at 1 MSPS one microsecond is one sample.
@@ -1604,12 +1667,14 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
     #    disturbance next to each edge, so no reason to differ -- and one pair
     #    is half the wire and half the ways to get it wrong.
     _BG_GAP_US = 200.0
+    """Background gap between envelope edge and window. source: STM32 firmware pulse background windows (see comment above). unit: us."""
     _BG_WINDOW_US = 50.0
-    #    Quiet time every pulse needs around it for BOTH backgrounds to exist:
-    #    gap + window on each side. Fire tighter than this and one pulse's
-    #    background is measured over its neighbour's tail -- which does not
-    #    error, it just biases the charge.
+    """Background averaging window. source: STM32 firmware pulse background windows (see comment above). unit: us."""
     MIN_INTER_PULSE_US = 2 * (200 + 50)
+    """Quiet time every pulse needs around it for BOTH backgrounds to exist:
+    gap + window on each side. Fire tighter than this and one pulse's
+    background is measured over its neighbour's tail -- which does not
+    error, it just biases the charge.  source: 2 x (gap + window) of the background measurement. unit: us."""
 
     # -- Pulse spacing: ONE name, TWO defaults (2026-10-14). Every function
     #    that fires pulses takes `pulse_interval_ms` = the spacing between
@@ -1631,10 +1696,14 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
     # so 400 ms went out as 2 Hz = 500 ms -- 500 is what was really fired, and
     # it is exact on every ESP32 firmware (2026-10-27).
     SHOT_PULSE_INTERVAL_MS = 500
+    """Default spacing between single-shot pulses. source: design choice (see comment above). unit: ms."""
     TRAIN_PULSE_INTERVAL_MS = 100
+    """Default spacing of a pulse train fired through a heating climb. source: design choice (calibration's rig-proven value). unit: ms."""
 
-    _READY_TTL_FLOOR_MS = 60000     # never below the firmware's own default
-    _READY_TTL_GAP_FACTOR = 4       # x inter_pulse_ms; room for a late pulse
+    _READY_TTL_FLOOR_MS = 60000
+    """never below the firmware's own default  source: ESP32 firmware ready-relay arm TTL default. unit: ms."""
+    _READY_TTL_GAP_FACTOR = 4
+    """x inter_pulse_ms; room for a late pulse"""
                                      # without waiting a whole extra cycle to
                                      # reclaim a genuinely dead arm
 
@@ -1662,7 +1731,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         backend.
         """
         if self._order is None:
-            self._adopt_order(self._get("/api/filament-order", timeout=10.0))
+            self._adopt_order(self._get("/api/filament-order", timeout=_WRITE_TIMEOUT_S))
         return self._order
 
     def _adopt_order(self, snap: dict) -> None:
@@ -1706,7 +1775,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         call it at a point where you know no partially-issued operation is in
         flight, not inside a loop.
         """
-        self._adopt_order(self._get("/api/filament-order", timeout=10.0))
+        self._adopt_order(self._get("/api/filament-order", timeout=_WRITE_TIMEOUT_S))
         return self.get_filament_order()
 
     def filament_order_status(self) -> dict:
@@ -1724,7 +1793,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         start will get identity, so re-apply the order if it still reflects the
         hardware.
         """
-        live = self._get("/api/filament-order", timeout=10.0)
+        live = self._get("/api/filament-order", timeout=_WRITE_TIMEOUT_S)
         mine = self.get_filament_order()
         if not live.get("ok"):
             return {"ok": False, "error": live.get("error"), "in_sync": None,
@@ -1811,8 +1880,8 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         if bad:
             raise ValueError(
                 f"set_filament_order: value(s) outside 0..{n - 1}: "
-                + ", ".join(f"order[{i}]={v}" for i, v in bad[:8])
-                + (f" (and {len(bad) - 8} more)" if len(bad) > 8 else ""))
+                + ", ".join(f"order[{i}]={v}" for i, v in bad[:_MAX_LISTED_BAD])
+                + (f" (and {len(bad) - _MAX_LISTED_BAD} more)" if len(bad) > _MAX_LISTED_BAD else ""))
         seen: dict[int, int] = {}
         dupes: list[str] = []
         for i, v in enumerate(seq):
@@ -1824,8 +1893,8 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         if dupes:
             raise ValueError(
                 "set_filament_order: mapping is not one-to-one — "
-                + "; ".join(dupes[:6])
-                + (f" (and {len(dupes) - 6} more)" if len(dupes) > 6 else "")
+                + "; ".join(dupes[:_MAX_LISTED_DUPES])
+                + (f" (and {len(dupes) - _MAX_LISTED_DUPES} more)" if len(dupes) > _MAX_LISTED_DUPES else "")
                 + ". Every filament 0..%d must appear exactly once, or "
                   "translating results back to your numbering is ambiguous." % (n - 1))
         self._push_order(seq)
@@ -1841,7 +1910,7 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         """
         r = self._post("/api/filament-order",
                        {"order": list(seq) if seq is not None else None},
-                       timeout=10.0)
+                       timeout=_WRITE_TIMEOUT_S)
         if not r.get("ok"):
             raise CTError(f"set_filament_order: the backend rejected it: "
                           f"{r.get('error')}. The local order is unchanged.")
@@ -1922,20 +1991,20 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
 
 
 
-# ── every public method returns a Result ────────────────────────────────────
-# The syntactic sugar, applied once here rather than as a decorator repeated on
-# 130 methods. Only the RETURN VALUE is touched, and only when it is a plain
-# dict: context managers (energised/lease/session), floats, lists and strings
-# pass through untouched, so nothing about how the client is used changes.
-#
-# Done at class level because results are built in dozens of places -- every
-# local refusal, every early return, every parsed reply. Wrapping only the HTTP
-# funnels left exactly the wrong half readable: the refusals a caller is most
-# likely to be squinting at never go near them.
-#: Call depth per thread, so only the call the SCRIPT made is recorded, not
-#: the dozens it makes internally (one fire_single_pulse polls shv_status
-#: throughout the shot).
 _CALL_DEPTH = threading.local()
+"""── every public method returns a Result ────────────────────────────────────
+The syntactic sugar, applied once here rather than as a decorator repeated on
+130 methods. Only the RETURN VALUE is touched, and only when it is a plain
+dict: context managers (energised/lease/session), floats, lists and strings
+pass through untouched, so nothing about how the client is used changes.
+
+Done at class level because results are built in dozens of places -- every
+local refusal, every early return, every parsed reply. Wrapping only the HTTP
+funnels left exactly the wrong half readable: the refusals a caller is most
+likely to be squinting at never go near them.
+: Call depth per thread, so only the call the SCRIPT made is recorded, not
+: the dozens it makes internally (one fire_single_pulse polls shv_status
+: throughout the shot)."""
 
 
 def _as_result(fn):

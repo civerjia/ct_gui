@@ -13,10 +13,14 @@ import { getJ } from './net.js';
 import { CT } from './ct/constants.js';
 import { state as ctState } from './state.js';
 import { noteFailure } from './failures.js';
+import { CHANNELS_PER_CONTROLLER } from './shared_constants.js';
 
 /** Filaments on the ring (CT.N_FILAMENTS, ct/constants.js -- the GUI's one copy). unit: filaments. */
 export const N = CT.N_FILAMENTS;
+/** Numbering table re-read period. source: design choice. unit: ms */
 const REFRESH_MS = 10000;
+/** Sort key for a board with no controller: after P1 and P2. source: design choice. unit: controller number */
+const UNASSIGNED_CTRL_SORT_KEY = 9;
 
 // -> {fid: [...], user: [...]}: the same 96 rows, indexed by FID and by user number
 export function buildTable(order, filaments) {
@@ -34,7 +38,7 @@ export function buildTable(order, filaments) {
   return { fid, user };
 }
 
-const boardOrder = (a, b) => ((a.ctrl ?? 9) - (b.ctrl ?? 9)) || (a.ch - b.ch) || (a.pos - b.pos) || (a.fid - b.fid);
+const boardOrder = (a, b) => ((a.ctrl ?? UNASSIGNED_CTRL_SORT_KEY) - (b.ctrl ?? UNASSIGNED_CTRL_SORT_KEY)) || (a.ch - b.ch) || (a.pos - b.pos) || (a.fid - b.fid);
 export const rowsBy = (t, kind) => (kind === 'board' ? [...t.fid].sort(boardOrder) : t[kind]);
 
 // "0-3, 16" -> rows, in the order typed. kind: 'fid' | 'user'
@@ -110,10 +114,8 @@ function takeOrder(order) {
 // detail). Returns null when unassigned or overflowing the 64 slots.
 /** Board positions on one channel. source: hardware (8-way mux per channel). unit: positions. */
 const POSITIONS_PER_CHANNEL = 8;
-/** Mux channels of one controller. source: hardware (RP2350 CH1-CH8). unit: channels. */
-const CHANNELS_PER_CONTROLLER = 8;
 /** Power slots of one controller. source: firmware active list. unit: slots. */
-const SLOTS_PER_CONTROLLER = CHANNELS_PER_CONTROLLER * POSITIONS_PER_CHANNEL;
+export const SLOTS_PER_CONTROLLER = CHANNELS_PER_CONTROLLER * POSITIONS_PER_CHANNEL;
 export function filamentToBoard(i) {
   const get = ctState.filamentController;
   if (!get) return null;
@@ -135,12 +137,15 @@ export async function reloadNumbers() {
 }
 
 // ---- card -------------------------------------------------------------------
+/** Card view modes: key -> tab label. source: design choice. unit: none */
 const VIEWS = { user: 'User order', fid: 'FID order', board: 'By board' };
+/** Per numbering field: [label, placeholder, tooltip]. source: design choice. unit: none */
 const FIELDS = {
   board: ['Board', 'P1 CH2.6', 'Where the sub-board is plugged in. "P1 CH2" = the whole channel; "CH2.6" = that place on both controllers.'],
   fid: ['FID', '25 or 0-7, 16', 'Physical filament number: the dead list, the backend and the firmware use it.'],
   user: ['User', '25 or 0-7, 16', 'The number scripts use (after the filament order) = the position on the ring.'],
 };
+/** localStorage key of the chosen card view. source: design choice. unit: none */
 const VIEW_KEY = 'ctgui.numView';
 const el = (id) => document.getElementById(id);
 let view = 'user', source = null, picked = [];      // source = the field last typed in
