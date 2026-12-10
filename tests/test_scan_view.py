@@ -205,9 +205,18 @@ def make(rig: Rig):
                 if u not in getattr(rig, "no_idle_v", ())}}
         if path.startswith("/api/board-snapshot?controller="):
             c = int(path.rsplit("=", 1)[1])
-            return {"ok": True, "boards": [
+            # As the backend: stale monitor data = ok False, fresh False, and
+            # every row present False / present_valid False (not known).
+            if getattr(rig, "stale_reads", 0) > 0:
+                rig.stale_reads -= 1
+                return {"ok": False, "error": "the board monitor has no fresh data", "fresh": False,
+                        "age_ms": 2300, "boards": [
+                            {"fid": ORDER[u], "power_state": None, "present": False, "present_valid": False,
+                             "lost": None, "channel_dark": None}
+                            for u in range(96) if site(ORDER[u])["controller"] == c]}
+            return {"ok": True, "fresh": True, "age_ms": 120, "boards": [
                 {"fid": ORDER[u], "power_state": 1 if u in getattr(rig, "at_stop", ()) else 4,
-                 "present": True, "lost": False, "channel_dark": False}
+                 "present": True, "present_valid": True, "lost": False, "channel_dark": False}
                 for u in range(96) if site(ORDER[u])["controller"] == c]}
         return {}
     ct._get = get
@@ -798,6 +807,24 @@ check("a filament at STOP: no schedule row, a fake turn, the rest fired",
       and "STOP" in r["rows"][0]["skipped"] and [f for f, _ in calls] == [21, 20, 22]
       and r["rows"][1]["fired"] == 3 and r["rows"][2]["fired"] == 3 and 21 not in rig.raised,
       ([e for e in rig.log if e[0] == "download"], r.get("error"), r.get("stopped")))
+
+# --- stale board-monitor data is "not known", never "not present" (12-09 22:04) --
+# Right after a scan the monitor had nothing for ~2 s; its rows read present
+# False (present_valid False) and the next scan refused every filament as "its
+# board is not present". It waits for fresh data instead ...
+rig = Rig()
+rig.stale_reads = 3
+r = make(rig).scan_view([60, 61], **ARGS)
+check("stale monitor data for a moment: waited for fresh, then fired",
+      r["ok"] and r["fired"] == 2 and rig.stale_reads == 0, (r.get("error"), rig.stale_reads))
+# ... and when it stays stale, says so (not "not present").
+rig = Rig()
+rig.stale_reads = 10 ** 6
+r = make(rig).scan_view([60, 61], **ARGS)
+check("monitor stale throughout: refused as 'no fresh data', not 'not present'",
+      not r["ok"] and "no fresh data" in (r.get("error") or "")
+      and "not present" not in (r.get("error") or "") and not any(e[0] == "download" for e in rig.log),
+      r.get("error"))
 
 rig = Rig()
 rig.arm_fail = (2, 1, "arm failed, nothing left armed: Power 2: arm rejected - IsoOff")

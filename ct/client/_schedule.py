@@ -20,6 +20,10 @@ from typing import TYPE_CHECKING
 
 from ._pulse_match import match_rows
 
+# scan_view waits this long for fresh board-monitor data before it decides
+# which boards are there (the monitor holds off a link ~2 s after a schedule op).
+SNAPSHOT_FRESH_WAIT_S = 4.0
+
 if TYPE_CHECKING:   # editors only: at run time _client.py binds CTClient into this module
     from ._client import CTClient
 
@@ -1696,7 +1700,21 @@ class _ScheduleMixin:
         # no schedule row. It is NOT raised: whoever set STOP had a reason.
         excluded = {f: "marked dead: no HV" for f in dead}
         for c in ctrls:
-            snap = self._get(f"/api/board-snapshot?controller={c}") or {}
+            # Only FRESH monitor data says anything about a board. Stale rows
+            # come back with present False (= not known): 2026-12-09 22:04:22
+            # the monitor had nothing for ~2 s right after a scan, and every
+            # board of both controllers read "not present" -- the scan was
+            # refused whole. Wait for fresh data; never read stale as absent.
+            snap, t_end = {}, time.monotonic() + SNAPSHOT_FRESH_WAIT_S
+            while True:
+                snap = self._get(f"/api/board-snapshot?controller={c}") or {}
+                if snap.get("fresh") or time.monotonic() >= t_end:
+                    break
+                time.sleep(0.25)
+            if not snap.get("fresh"):
+                return refuse(f"P{c}: the board monitor has no fresh data "
+                              f"(last {snap.get('age_ms')} ms ago, {snap.get('error') or 'no answer'}) "
+                              f"-- which boards are there is not known")
             for b in snap.get("boards") or []:
                 if b.get("fid") is None:
                     continue
@@ -1707,7 +1725,7 @@ class _ScheduleMixin:
                     why = "its channel is dark (mux not answering)"
                 elif b.get("lost"):
                     why = "its board is lost (not answering)"
-                elif b.get("present") is False:
+                elif b.get("present") is False and b.get("present_valid"):
                     why = "its board is not present"
                 elif b.get("power_state") == 1:
                     why = "at STOP (isolated rail off)"
