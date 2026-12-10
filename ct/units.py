@@ -13,7 +13,7 @@ US_PER_MS = 1000
 """Microseconds per millisecond. source: SI. unit: us/ms."""
 US_PER_S = 1_000_000
 """Microseconds per second. source: SI. unit: us/s."""
-MA_PER_A = 1000
+MA_PER_A = 1000.0
 """Milliamps per amp. source: SI. unit: mA/A."""
 MV_PER_V = 1000.0
 """Millivolts per volt. source: SI. unit: mV/V."""
