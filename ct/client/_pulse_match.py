@@ -36,6 +36,7 @@ Two methods, tried in this order:
 Nothing is forced: when the result is not trustworthy (too few pairs) the
 caller falls back to order and says so. Pure functions, no I/O."""
 from __future__ import annotations
+from ct.fit import fit_line
 
 import bisect
 import statistics
@@ -81,10 +82,8 @@ and the median offset is used. source: design choice. unit: us."""
 def _fit_line(xs: list, ys: list) -> tuple[float, float, float]:
     """Least-squares line through (xs, ys): (mean x, mean y, slope). A line
     is y = mean_y + slope * (x - mean_x); slope 0 when every x is the same."""
-    mx, my = statistics.fmean(xs), statistics.fmean(ys)
-    sxx = sum((x - mx) ** 2 for x in xs)
-    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx if sxx > 0 else 0.0
-    return mx, my, slope
+    fit = fit_line(xs, ys)
+    return fit.mean_x, fit.mean_y, fit.slope
 
 
 def _spacing(event_t: list) -> float | None:

@@ -639,6 +639,28 @@ class TcpProtocolClient:
             "last_controller_rx_ts": self._last_controller_rx_ts,
         }
 
+    def _send_frame(self, sock, frame_type: int, payload: bytes, flags: int):
+        """Number, frame and send one ACK'd request; ((seq, type) key, the
+        queue its reply will arrive in). A send that fails drops the pending
+        entry and raises RuntimeError. The one implementation for send_request
+        and send_pipeline."""
+        with self._lock:
+            seq = self._seq & BYTE_MASK
+            self._seq = (self._seq + 1) & BYTE_MASK
+            full_flags = FLAG_ACK_REQUIRED | (flags & FLAG_TARGET_IS_SINGLE_BOARD)
+            frame = Frame(VERSION, frame_type, full_flags, seq, payload)
+            queue: Queue[Frame] = Queue(maxsize=1)
+            key = (seq, frame_type)
+            self._pending[key] = queue
+            try:
+                sock.sendall(frame.encode())
+            except OSError as exc:
+                self._pending.pop(key, None)
+                self._transport_error = str(exc)
+                raise RuntimeError(f"TCP send failed: {exc}") from exc
+            self._append_history("tx", frame)
+        return key, queue
+
     def send_request(
         self,
         frame_type: int,
@@ -655,21 +677,7 @@ class TcpProtocolClient:
         held = True
         try:
             t_sent = time.monotonic()
-            with self._lock:
-                seq = self._seq & BYTE_MASK
-                self._seq = (self._seq + 1) & BYTE_MASK
-                full_flags = FLAG_ACK_REQUIRED | (flags & FLAG_TARGET_IS_SINGLE_BOARD)
-                frame = Frame(VERSION, frame_type, full_flags, seq, payload)
-                queue: Queue[Frame] = Queue(maxsize=1)
-                key = (seq, frame_type)
-                self._pending[key] = queue
-                try:
-                    sock.sendall(frame.encode())
-                except OSError as exc:
-                    self._pending.pop(key, None)
-                    self._transport_error = str(exc)
-                    raise RuntimeError(f"TCP send failed: {exc}") from exc
-                self._append_history("tx", frame)
+            key, queue = self._send_frame(sock, frame_type, payload, flags)
             # Hold the link only while a reply is still LIKELY. A normal one
             # takes 20-200 ms; past LINK_HOLD_S this request keeps waiting for
             # its own reply (matched by seq), but stops holding everyone else
@@ -774,21 +782,7 @@ class TcpProtocolClient:
             while nxt < n or inflight:
                 while len(inflight) < max(1, window) and nxt < n:
                     ft, payload, flags = requests[nxt]
-                    with self._lock:
-                        seq = self._seq & BYTE_MASK
-                        self._seq = (self._seq + 1) & BYTE_MASK
-                        full_flags = FLAG_ACK_REQUIRED | (flags & FLAG_TARGET_IS_SINGLE_BOARD)
-                        frame = Frame(VERSION, ft, full_flags, seq, payload)
-                        q: Queue[Frame] = Queue(maxsize=1)
-                        key = (seq, ft)
-                        self._pending[key] = q
-                        try:
-                            sock.sendall(frame.encode())
-                        except OSError as exc:
-                            self._pending.pop(key, None)
-                            self._transport_error = str(exc)
-                            raise RuntimeError(f"TCP send failed: {exc}") from exc
-                        self._append_history("tx", frame)
+                    key, q = self._send_frame(sock, ft, payload, flags)
                     inflight.append((nxt, key, q))
                     nxt += 1
                 idx, key, q = inflight.pop(0)
@@ -2175,6 +2169,37 @@ def _bridge_post(host: str, path: str, timeout: float, fields: dict[str, str] | 
         return {"ok": False, "error": str(exc)}
     return _post_result(status, text)
 
+def _bridge_post_json(host: str, path: str, timeout: float) -> dict[str, Any]:
+    """POST (no fields) to a bridge endpoint that answers JSON: {"ok": True,
+    "status", **answer}, or {"ok": False, "status"?, "error", **answer}."""
+    try:
+        status, text = _http_post_form(_bridge_url(host, path), {}, timeout)
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
+    try:
+        body = json.loads(text)
+    except json.JSONDecodeError:
+        body = {}
+    if status != HTTP_OK:
+        return {"ok": False, "status": status, "error": text.strip() or f"HTTP {status}", **body}
+    return {"ok": True, "status": HTTP_OK, **body}
+
+
+def _sync_capture(host: str, path: str, fields: dict[str, str], timeout: float) -> dict[str, Any]:
+    """POST a synced capture: ok only when the HTTP status AND the device's own
+    "ok" say so; the device's "err" (or the text) in "message"."""
+    try:
+        status, text = _http_post_form(_bridge_url(host, path), fields, timeout)
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
+    try:
+        body = json.loads(text)
+    except json.JSONDecodeError:
+        body = {}
+    return {"ok": status == HTTP_OK and body.get("ok", False),
+            "status": status, **body, "message": body.get("err", text.strip())}
+
+
 
 def _stm32_get_json(host: str, path: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
     """The STM32 endpoint's JSON as it is, or {"ok": False, "status"?, "error"}
@@ -2399,19 +2424,7 @@ def sync_post_capture(host: str, fields: dict[str, str],
                       timeout: float = SYNC_CAPTURE_TIMEOUT_S) -> dict[str, Any]:
     """Run a synced capture. Longer default timeout — the device blocks for
     the shot duration (+ external-trigger wait) before replying."""
-    try:
-        status, text = _http_post_form(
-            f"http://{host}:{BRIDGE_HTTP_PORT}/sync/capture", fields, timeout)
-        body = {}
-        try:
-            body = json.loads(text)
-        except json.JSONDecodeError:
-            pass
-        return {"ok": status == HTTP_OK and body.get("ok", False),
-                "status": status, **body,
-                "message": body.get("err", text.strip())}
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _sync_capture(host, "/sync/capture", fields, timeout)
 
 
 def sync_post_stream_capture(host: str, fields: dict[str, str],
@@ -2424,19 +2437,7 @@ def sync_post_stream_capture(host: str, fields: dict[str, str],
     r = int(fields.get("rate_hz", 0) or 0)
     if n and r:
         timeout = max(timeout, (n / r) + 3.0)
-    try:
-        status, text = _http_post_form(
-            f"http://{host}:{BRIDGE_HTTP_PORT}/sync/stream_capture", fields, timeout)
-        body = {}
-        try:
-            body = json.loads(text)
-        except json.JSONDecodeError:
-            pass
-        return {"ok": status == HTTP_OK and body.get("ok", False),
-                "status": status, **body,
-                "message": body.get("err", text.strip())}
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _sync_capture(host, "/sync/stream_capture", fields, timeout)
 
 
 def adc_get_burst(host: str, count: int,
@@ -2886,20 +2887,8 @@ def adc_spi_shot_arm(host: str, n_samples: int, rate_hz: int,
     STM32 ADC streams, then returns the device JSON (ok, n_samples, rate_hz,
     run_id, capture_us, preamble). The same shot drives the STM32 pulse_detector,
     so /pulse_events fills during it."""
-    url = (f"http://{host}:{BRIDGE_HTTP_PORT}/adc/spi_shot_arm"
-           f"?n_samples={int(n_samples)}&rate_hz={int(rate_hz)}")
-    try:
-        status, text = _http_post_form(url, {}, timeout)
-        try:
-            body = json.loads(text)
-        except json.JSONDecodeError:
-            body = {}
-        if status != HTTP_OK:
-            return {"ok": False, "status": status,
-                    "error": text.strip() or f"HTTP {status}", **body}
-        return {"ok": True, "status": HTTP_OK, **body}
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_post_json(host, f"/adc/spi_shot_arm?n_samples={int(n_samples)}&rate_hz={int(rate_hz)}",
+                             timeout)
 
 
 def adc_spi_shot_data(host: str, timeout: float = ADC_DATA_TIMEOUT_S) -> dict[str, Any]:
@@ -3018,18 +3007,7 @@ def adc_ring_window(host: str, pre: int, post: int, src: str = "fire",
         qs += "&src=gp40"
     elif src == "fire":
         qs += "&fire=1"
-    url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/ring/window{qs}"
-    try:
-        status, text = _http_post_form(url, {}, timeout)
-        try:
-            body = json.loads(text)
-        except json.JSONDecodeError:
-            body = {}
-        if status != HTTP_OK:
-            return {"ok": False, "status": status, "error": text.strip() or f"HTTP {status}"}
-        return {"ok": True, "status": HTTP_OK, **body}
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return _bridge_post_json(host, f"/adc/ring/window{qs}", timeout)
 
 
 def adc_ring_window_data(host: str, timeout: float = ADC_RING_WINDOW_TIMEOUT_S) -> dict[str, Any]:

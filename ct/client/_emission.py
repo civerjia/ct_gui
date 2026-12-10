@@ -10,6 +10,7 @@ use comes from _base (star-imported, underscore names included -- see
 _base.__all__) or, for CTClient itself, is bound in by _client.py.
 """
 from ._base import *  # noqa: F401,F403
+from ct.fit import fit_line  # noqa: E402
 from ct import power_state  # noqa: E402
 from ct.failures import note_failure  # noqa: E402
 
@@ -1887,12 +1888,19 @@ class EmissionMixin:
             return (cls.tungsten_resistivity(t) /
                     cls.tungsten_resistivity(t_ref_k) / exp)
 
+        return cls._invert_monotonic(model, ratio)
+
+    @classmethod
+    def _invert_monotonic(cls, model, target: float) -> float | None:
+        """T in [_W_RHO_T_MIN, _W_RHO_T_MAX] with model(T) == target, for a model
+        that rises with T there; None when target is outside model's range
+        (never a clamped edge temperature). Bisection, _BISECT_ITERS steps."""
         lo, hi = cls._W_RHO_T_MIN, cls._W_RHO_T_MAX
-        if ratio < model(lo) or ratio > model(hi):
+        if target < model(lo) or target > model(hi):
             return None
-        for _ in range(_BISECT_ITERS):          # bisection; the model is monotonic here
+        for _ in range(_BISECT_ITERS):
             mid = 0.5 * (lo + hi)
-            if model(mid) < ratio:
+            if model(mid) < target:
                 lo = mid
             else:
                 hi = mid
@@ -1926,16 +1934,7 @@ class EmissionMixin:
             return a_eff_ma_per_k2 * t * t * math.exp(
                 -work_function_ev / (cls._BOLTZMANN_EV_PER_K * t))
 
-        lo, hi = cls._W_RHO_T_MIN, cls._W_RHO_T_MAX
-        if i < model(lo) or i > model(hi):
-            return None
-        for _ in range(_BISECT_ITERS):      # monotonic in T over this range
-            mid = 0.5 * (lo + hi)
-            if model(mid) < i:
-                lo = mid
-            else:
-                hi = mid
-        return 0.5 * (lo + hi)
+        return cls._invert_monotonic(model, i)
 
     @classmethod
     def filament_temperature(cls, *,
@@ -2268,16 +2267,10 @@ class EmissionMixin:
                              "net_ma": p.get("net_ma"),
                              "emission_ma": p[field],
                              "inv_T": x, "ln_i_over_t2": y})
-            n = len(xs)
-            mx, my = sum(xs) / n, sum(ys) / n
-            sxx = sum((x - mx) ** 2 for x in xs)
-            sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
-            syy = sum((y - my) ** 2 for y in ys)
-            if sxx <= 0 or syy <= 0:
+            fit = fit_line(xs, ys)
+            if fit.sxx <= 0 or fit.syy <= 0:
                 return None
-            slope = sxy / sxx
-            intercept = my - slope * mx
-            r2 = (sxy * sxy) / (sxx * syy)
+            slope, intercept, r2 = fit.slope, fit.intercept, fit.r2
             for row, x, y in zip(rows, xs, ys):
                 row["residual"] = round(y - (intercept + slope * x), _R_DIGITS)
             return r2, slope, intercept, rows

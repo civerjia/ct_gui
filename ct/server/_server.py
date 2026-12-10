@@ -4238,6 +4238,21 @@ def download_to_controller(link: "ControllerLink", controller: int, plan: dict,
 # Active. ChSetPowerState (0x35) is single-board, so this loops the controller's
 # populated boards. `state` is the PowerState (1..6); arg = mA for Idle/Active.
 # ---------------------------------------------------------------------------
+
+def split_by_controller(controller: int, filaments) -> tuple[list[int], list[int]]:
+    """(this controller's filaments, the requested ones that are not on it).
+    filaments None = every populated board it owns (and nothing "not on it").
+    A requested filament that never reaches the wire must be NAMED, never
+    dropped: hv_grid_set(f, on=False) on an unmapped filament once reported
+    success having sent nothing. The batch paths (prep_filaments,
+    hv_grid_set, set_ocp_threshold_batch) all split this way."""
+    if filaments is None:
+        return list(MAPPING.filaments(controller)), []
+    mine, other = [], []
+    for f in filaments:
+        (mine if filament_to_board(int(f))[0] == controller else other).append(int(f))
+    return mine, other
+
 def prep_filaments(link: "ControllerLink", controller: int, state: int,
                    filaments=None, currents=None, default_arg: int = 0,
                    channels=DEFAULT_CHANNELS, allow_dead: bool = False,
@@ -4259,20 +4274,12 @@ def prep_filaments(link: "ControllerLink", controller: int, state: int,
     one that touches everything.
     """
     currents = currents or {}
-    if filaments is None:
-        fils = MAPPING.filaments(controller)
-        not_this_controller: list[int] = []
-    else:
-        requested = [int(f) for f in filaments]
-        fils = [f for f in requested if filament_to_board(f)[0] == controller]
-        # Filaments this call was asked for but that MAPPING says belong to a
-        # DIFFERENT controller (or no controller at all) -- expected/normal
-        # when the caller is broadcasting one filaments= list across every
-        # connected controller (the top-level /api/filament-prep handler does
-        # exactly that), so this alone isn't an error. It only becomes one if
-        # NO controller ends up claiming a requested filament -- the top-level
-        # handler reconciles that across all `results`, see "excluded" there.
-        not_this_controller = [f for f in requested if f not in fils]
+    # not_this_controller: asked for but MAPPING puts them on a DIFFERENT
+    # controller (or none) -- normal when one filaments= list is broadcast to
+    # every connected controller (the top-level /api/filament-prep handler
+    # does exactly that). It is an error only if NO controller claims a
+    # requested filament; the top-level handler reconciles that ("excluded").
+    fils, not_this_controller = split_by_controller(controller, filaments)
     # Dead filaments out, AFTER the None expansion above so the broadcast case
     # is covered too. Only for states that energise: a dead filament must still
     # be STOPpable (see ENERGISING_STATES).
@@ -8540,17 +8547,7 @@ def hv_grid_set(link: "ControllerLink", controller: int, filaments,
     # ok:True having sent nothing -- so hv_grid_set(f, on=False) on an unmapped or
     # offline filament reported success while the grid switch stayed ON. On an HV
     # path a success-shaped no-op is the dangerous direction.
-    not_this_controller: list[int] = []
-    if filaments is None:
-        fils = MAPPING.filaments(controller)
-    else:
-        fils = []
-        for f in filaments:
-            f = int(f)
-            if filament_to_board(f)[0] == controller:
-                fils.append(f)
-            else:
-                not_this_controller.append(f)
+    fils, not_this_controller = split_by_controller(controller, filaments)
     # Dead filaments out before any bit is set -- but only when turning the grid
     # ON. Turning it OFF must always be allowed: refusing that would leave a
     # faulty filament's HV switch closed with no way to open it, which is the
@@ -8745,17 +8742,7 @@ def set_ocp_threshold_batch(link: "ControllerLink", controller: int, filaments,
     # more here than almost anywhere else: OCP is a PROTECTION setting, so a
     # silently-skipped board means a script believes it lowered a trip point on
     # a board it never addressed.
-    not_this_controller: list[int] = []
-    if filaments is None:
-        fils = MAPPING.filaments(controller)
-    else:
-        fils = []
-        for f in filaments:
-            f = int(f)
-            if filament_to_board(f)[0] == controller:
-                fils.append(f)
-            else:
-                not_this_controller.append(f)
+    fils, not_this_controller = split_by_controller(controller, filaments)
     applied, failed, unslotted, touched = [], [], [], []
     for f in fils:
         _, ch, pos, _ = filament_to_board(f)

@@ -11,6 +11,7 @@ use comes from _base (star-imported, underscore names included -- see
 _base.__all__) or, for CTClient itself, is bound in by _client.py.
 """
 from ._base import *  # noqa: F401,F403
+from ct.fit import fit_line  # noqa: E402
 from ct import defaults as ct_defaults  # noqa: E402
 
 # ── unit conversions ─────────────────────────────────────────────────────────
@@ -1154,14 +1155,8 @@ class DiagnosticsMixin:
             if len(p) >= 3:
                 xs = [q[0] for q in p]
                 ys = [q[1] for q in p]
-                k = len(p)
-                mx, my = sum(xs) / k, sum(ys) / k
-                sxx = sum((x - mx) ** 2 for x in xs)
-                sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
-                syy = sum((y - my) ** 2 for y in ys)
-                a = sxy / sxx if sxx else 0.0
-                b = my - a * mx
-                r2 = (sxy * sxy / (sxx * syy)) if sxx and syy else 0.0
+                fit = fit_line(xs, ys)
+                a, b, r2 = fit.slope, fit.intercept, fit.r2
                 row["r2"] = round(r2, 3)
                 i_top, i_exp = ys[-1], (xs[-1] - vf_nom) / r_nom
                 if a > 0:

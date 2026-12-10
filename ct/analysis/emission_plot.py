@@ -17,6 +17,7 @@ matplotlib is an OPTIONAL dependency of this repo (backend.py and
 ct_simple_control.py stay stdlib-only). Only this module needs it.
 """
 from __future__ import annotations
+from ct.fit import fit_line
 
 import argparse
 import json
@@ -287,11 +288,8 @@ def panel_richardson(ax, fits, highlight):
             continue
         xs = [p["inv_T"] * INV_T_SCALE for p in f["points"]]
         ys = [p["ln_i_over_t2"] for p in f["points"]]
-        n = len(xs)
-        mx, my = sum(xs) / n, sum(ys) / n
-        sxx = sum((v - mx) ** 2 for v in xs)
-        m = sum((a - mx) * (b - my) for a, b in zip(xs, ys)) / sxx
-        c = my - m * mx
+        line = fit_line(xs, ys)
+        m, c = line.slope, line.intercept
         lo = min(xs) - LINE_EXTEND_FRAC * (max(xs) - min(xs))
         hi = max(xs) + LINE_EXTEND_FRAC * (max(xs) - min(xs))
         lw = LW_HIGHLIGHT if abs(f["r_lead_ohm"] - highlight) < R_LEAD_MATCH_TOL_OHM else LW_REFERENCE
