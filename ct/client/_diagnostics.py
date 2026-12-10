@@ -536,9 +536,7 @@ class DiagnosticsMixin:
 
         if hv_off:
             problems.append(hv_off)
-        counts = {"pass": 0, "dead": 0, "short": 0, "inconclusive": 0}
-        for row in results.values():
-            counts[row["verdict"]] += 1
+        counts = count_verdicts(results.values(), ("pass", "dead", "short", "inconclusive"))
         for f, row in sorted(results.items()):
             if row["verdict"] != "pass":
                 problems.append(f"filament {f}: {row['verdict']} -- {row['note']}")
@@ -761,9 +759,7 @@ class DiagnosticsMixin:
                 hv_off = self._hv_off_problem()
         if hv_off:
             problems.append(hv_off)
-        counts = {"ok": 0, "short": 0, "unmeasured": 0}
-        for row in results.values():
-            counts[row["verdict"]] += 1
+        counts = count_verdicts(results.values(), ("ok", "short", "unmeasured"))
         for f, row in sorted(results.items()):
             if row["verdict"] != "ok":
                 problems.append(f"filament {f}: {row['verdict']} -- {row['note']}")
@@ -946,9 +942,7 @@ class DiagnosticsMixin:
                         progress("filament", f, row)
         finally:
             self._scan_teardown(problems, "emission short scan end")
-        counts = {"ok": 0, "short": 0, "unmeasured": 0}
-        for row in out["results"].values():
-            counts[row["verdict"]] = counts.get(row["verdict"], 0) + 1
+        counts = count_verdicts(out["results"].values(), ("ok", "short", "unmeasured"))
         out["counts"] = counts
         for f, row in sorted(out["results"].items()):
             if row["verdict"] == "short":
@@ -1030,9 +1024,7 @@ class DiagnosticsMixin:
                                 f"the per-filament readings are unreliable")
         finally:
             self._scan_teardown(problems, "focus leak scan end")
-        counts = {"ok": 0, "leak": 0, "unmeasured": 0}
-        for row in out["results"].values():
-            counts[row["verdict"]] = counts.get(row["verdict"], 0) + 1
+        counts = count_verdicts(out["results"].values(), ("ok", "leak", "unmeasured"))
         out["counts"] = counts
         for f, row in sorted(out["results"].items()):
             if row["verdict"] == "leak":
@@ -2292,9 +2284,7 @@ class DiagnosticsMixin:
                 row["reason"] = "TPS fault flag unreadable — verdict from R only"
             results[f] = row
 
-        counts: dict[str, int] = {}
-        for row in results.values():
-            counts[row["verdict"]] = counts.get(row["verdict"], 0) + 1
+        counts = count_verdicts(results.values())
         flagged = [f"F{row['index']}: {row['verdict'].upper()} ({row['reason']})"
                    for row in results.values()
                    if row["verdict"] not in ("ok", "absent")]
@@ -2595,9 +2585,7 @@ class DiagnosticsMixin:
                 say(f"F{f}: " + (f"R₀ = {row['R0_ohm']:.4f} Ω"
                                  if row["R0_ohm"] is not None else "no fit"))
 
-        counts: dict[str, int] = {}
-        for row in results.values():
-            counts[row["verdict"]] = counts.get(row["verdict"], 0) + 1
+        counts = count_verdicts(results.values())
         flagged = [f"F{row['index']}: {row['verdict'].upper()} ({row['reason']})"
                    for row in results.values() if row["verdict"] != "ok"]
         not_cold = [row["index"] for row in results.values()

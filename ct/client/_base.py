@@ -683,7 +683,18 @@ def backend_base(host: str, port: int) -> str:
         return f"http://{m.group(1)}:{int(m.group(2))}"
     return f"http://{h}:{int(port)}"
 
+
+def count_verdicts(rows, keys=()) -> dict[str, int]:
+    """{verdict: how many rows have it}, every one of `keys` present (0 when
+    none). The diagnostics scans each counted their rows' "verdict" this way;
+    one implementation since 2026-12-10."""
+    counts = {k: 0 for k in keys}
+    for row in rows:
+        counts[row["verdict"]] = counts.get(row["verdict"], 0) + 1
+    return counts
+
 __all__ = [
+    "count_verdicts",
     "backend_base",
     "ACTIVE", "CLIENT_LOG_DIR", "CTConnectionError", "CTError", "CTLeaseError",
     "CTTimeoutError", "Fid", "IDLE", "NewType", "Path", "PowerState", "PulseLog",
