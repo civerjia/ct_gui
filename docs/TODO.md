@@ -111,3 +111,17 @@ passes 3/3 on firmware `8ed468a`: 93/93 filaments at IDLE, 0 I2C timeouts,
   still hot) reach 9.6-9.7 s max against the 10 s bound: SLEEP -> IDLE uses the
   cold slew rate. Decide whether warm starts should use the warm rate, or the
   test should cool between runs.
+
+## Three tests fail at HEAD (seen 2026-12-10)
+
+Found while cleaning tests/ for codegate; they fail the same way on an
+unchanged checkout, so the cleanup did not cause them.
+
+- **tests/test_auto_update.py** and **tests/test_update_watch.py** run past
+  240 s and are killed (`subprocess.TimeoutExpired`). Not yet looked into:
+  find what they wait for with CT_NO_AUTO_UPDATE=1 / CT_NO_AUTO_CONNECT=1 set.
+- **tests/test_result_repr.py**: `fire-measured: line 2 is 114 chars and is
+  breakable` -- the fire_single_pulse Result printout puts the pulse list and
+  its "(heat = RP2350 reading nearest each trigger; ...)" note on one line,
+  over the 96-character limit the test enforces. Fix the printout (break the
+  note onto its own line), not the test.
