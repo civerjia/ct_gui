@@ -24,7 +24,7 @@ def check(name, cond, detail=""):
         FAILS.append(name)
 
 
-RUNS = json.loads((Path(__file__).parent / "data" / "pulse_match_2026-12-09.json").read_text())
+RUNS = json.loads((Path(__file__).parent / "data" / "pulse_match_2026-12-09.json").read_text(encoding="utf-8"))
 
 
 def run(key):
@@ -93,7 +93,7 @@ for key in ("14:39:05", "17:23:18"):
 
 # 6. Firmware f623325 (tOn = trigger ISR stamp), bench 2026-12-09 HV on: two rows
 #    BACK TO BACK (one burst -- the row method cannot split it): paired pulse by pulse.
-fx = json.loads((Path(__file__).parent / "data" / "pulse_match_f623325_bench.json").read_text())
+fx = json.loads((Path(__file__).parent / "data" / "pulse_match_f623325_bench.json").read_text(encoding="utf-8"))
 m = match_rows(fx["rows"], [e[1] for e in fx["events"]])
 check("f623325 bench, rows back to back: paired pulse by pulse", m["ok"] and m.get("method") == "precise"
       and m["pairs"] == {(ri, k): ri * 25 + k for ri in range(2) for k in range(25)}
@@ -107,17 +107,22 @@ check("old-firmware runs: not 'precise' (rows method)",
 #    21:46:46: one clock line over the 65 s scan is off by up to 1 ms (the rate
 #    wanders) -- the precise re-match must still take it. 21:48:31: the STM32's
 #    32-bit t_us wrapped at row 21 -- unwrapped, it pairs like any other.
-fx7 = json.loads((Path(__file__).parent / "data" / "pulse_match_ca45232_scan.json").read_text())
-for key, run7 in fx7["runs"].items():
-    m = match_rows(run7["rows"], [e[1] for e in run7["events"]])
-    want = {}
-    j = 0
-    for ri, r in enumerate(run7["rows"]):
-        for k in range(len(r)):
-            want[(ri, k)] = j
-            j += 1
-    check(f"ca45232 scan {key}: precise, every pulse its own event", m["ok"] and m.get("method") == "precise"
-          and m["pairs"] == want and m["residual_us"] < 50, (m.get("method"), m.get("why"), m.get("residual_us")))
+def check_ca45232_scans():
+    """Each real scan: precise, and every pulse paired with its own event (in id order)."""
+    fx7 = json.loads((Path(__file__).parent / "data" / "pulse_match_ca45232_scan.json").read_text(encoding="utf-8"))
+    for key, run7 in fx7["runs"].items():
+        m = match_rows(run7["rows"], [e[1] for e in run7["events"]])
+        want = {}
+        j = 0
+        for ri, r in enumerate(run7["rows"]):
+            for k in range(len(r)):
+                want[(ri, k)] = j
+                j += 1
+        check(f"ca45232 scan {key}: precise, every pulse its own event", m["ok"] and m.get("method") == "precise"
+              and m["pairs"] == want and m["residual_us"] < 50, (m.get("method"), m.get("why"), m.get("residual_us")))
+
+
+check_ca45232_scans()
 check("unwrap_u32: a wrap adds 2^32, a small step back stays",
       unwrap_u32([4294967000, 100, 200]) == [4294967000, 4294967396, 4294967496]
       and unwrap_u32([500, 400]) == [500, 400])
@@ -140,20 +145,26 @@ def synth_precise(seed, n_rows=12, per=30, period=25980, ppm=-1100, back_to_back
     return rows, ev
 
 
-rows, ev = synth_precise(11, back_to_back=True)
-lost = {(3, 0), (3, 29), (7, 12)}
-ev = [x for x in ev if x[1] not in lost]
-stray_t = [ev[100][0] + 12990, ev[0][0] - 82000, ev[-1][0] + 500000]      # mid-gap, before, after
-ev = sorted(ev + [(t, None) for t in stray_t])
-m = match_rows(rows, [round(x[0]) for x in ev])
-wrong = [key for key, j in m["pairs"].items() if ev[j][1] != key]
-check("precise, back to back, 3 lost + 3 strays: every pair right", m["ok"] and m.get("method") == "precise"
-      and not wrong, (m.get("method"), m.get("why"), wrong[:3]))
-check("...the lost pulses listed, the strays unmatched",
-      {(ri, k) for ri, ks in m["missing"].items() for k in ks} == lost
-      and sorted(ev[j][0] for j in m["unmatched_events"]) == sorted(stray_t), (m["missing"], m["unmatched_events"]))
-check("...the stray before the first pulse is placed there",
-      any(w.get("before_first_us", 0) > 50000 for w in m["where"].values()), m["where"])
+def check_precise_lost_and_strays():
+    """Back-to-back rows, three lost events and three strays: every pair right."""
+    rows, ev = synth_precise(11, back_to_back=True)
+    lost = {(3, 0), (3, 29), (7, 12)}
+    ev = [x for x in ev if x[1] not in lost]
+    stray_t = [ev[100][0] + 12990, ev[0][0] - 82000, ev[-1][0] + 500000]      # mid-gap, before, after
+    ev = sorted(ev + [(t, None) for t in stray_t])
+    m = match_rows(rows, [round(x[0]) for x in ev])
+    wrong = [key for key, j in m["pairs"].items() if ev[j][1] != key]
+    check("precise, back to back, 3 lost + 3 strays: every pair right", m["ok"] and m.get("method") == "precise"
+          and not wrong, (m.get("method"), m.get("why"), wrong[:3]))
+    check("...the lost pulses listed, the strays unmatched",
+          {(ri, k) for ri, ks in m["missing"].items() for k in ks} == lost
+          and sorted(ev[j][0] for j in m["unmatched_events"]) == sorted(stray_t),
+          (m["missing"], m["unmatched_events"]))
+    check("...the stray before the first pulse is placed there",
+          any(w.get("before_first_us", 0) > 50000 for w in m["where"].values()), m["where"])
+
+
+check_precise_lost_and_strays()
 rows, ev = synth_precise(12, n_rows=20, per=5, ppm=1400)          # short rows, 0.15-3 s apart
 m = match_rows(rows, [round(x[0]) for x in ev])
 check("precise, short rows far apart, +1400 ppm: all right", m["ok"] and m.get("method") == "precise"
@@ -183,13 +194,17 @@ check("synthetic 1000 pulses, +-10 ms jitter, -1200 ppm: all paired in order",
       m["ok"] and m["pairs"] == order_pairs(rows, len(et)), m.get("why"))
 
 # A pulse in the middle with no event.
-rows, et = synth(seed=2)
-gone = 7 * 50 + 23
-et2 = et[:gone] + et[gone + 1:]
-m = match_rows(rows, et2)
-check("a pulse in the middle with no event: that one missing, the rest right",
-      m["ok"] and m["missing"] == {7: [23]} and m["pairs"][(7, 24)] == gone and m["pairs"][(7, 22)] == 22 + 7 * 50,
-      (m.get("why"), m["missing"]))
+def check_pulse_without_event():
+    """Row 7's pulse 23 has no event: only it is missing, its neighbours pair right."""
+    rows, et = synth(seed=2)
+    gone = 7 * 50 + 23
+    m = match_rows(rows, et[:gone] + et[gone + 1:])
+    check("a pulse in the middle with no event: that one missing, the rest right",
+          m["ok"] and m["missing"] == {7: [23]} and m["pairs"][(7, 24)] == gone
+          and m["pairs"][(7, 22)] == 22 + 7 * 50, (m.get("why"), m["missing"]))
+
+
+check_pulse_without_event()
 
 # An extra event between two pulses of a row, and one between rows.
 rows, et = synth(seed=3)
@@ -218,6 +233,12 @@ check("events that do not fit any timing -> not ok", match_rows(rows, [round(x) 
 
 
 
+EVENT_LOSS_ROWS = 0.02
+"""Share of events dropped in the random rows-method runs."""
+EVENT_LOSS_PRECISE = 0.03
+"""Share of events dropped in the random trigger-time runs."""
+
+
 # Random runs: row sizes 3-60, rows 0.15-3 s apart, empty rows, trigger
 # period 8-50 ms, records' jitter up to 10 ms, clock error up to 1500 ppm,
 # 2 % of events lost, and (second set) up to 3 stray events each.
@@ -235,7 +256,7 @@ def random_case(seed, strays):
         for k in range(n):
             tt = t + k * period
             r.append(round(tt + rnd.uniform(-jit, jit)))
-            if rnd.random() > 0.02:
+            if rnd.random() >= EVENT_LOSS_ROWS:
                 ev.append((off + tt * (1 + ppm * 1e-6) + rnd.uniform(-30, 30), (len(rows), k)))
         rows.append(r)
         t += (n - 1) * period + rnd.uniform(max(150000, 4 * period), 3e6)
@@ -248,14 +269,16 @@ def random_case(seed, strays):
     return rows, ev
 
 
-for strays in (False, True):
-    crashed, not_ok, pairs, wrong = 0, 0, 0, 0
+def check_random_runs(strays):
+    """300 random runs: no crash (each one reported with its exception), most
+    paired by time, (almost) no wrong pair."""
+    crashed, not_ok, pairs, wrong = [], 0, 0, 0
     for seed in range(300):
         rows, ev = random_case(seed, strays)
         try:
             m = match_rows(rows, [round(x[0]) for x in ev])
-        except Exception:
-            crashed += 1
+        except Exception as exc:           # a crash is a finding: kept with its seed and reason
+            crashed.append((seed, repr(exc)))
             continue
         if not m["ok"]:
             not_ok += 1
@@ -264,12 +287,16 @@ for strays in (False, True):
         pairs += len(m["pairs"])
         wrong += sum(1 for key, j in m["pairs"].items() if ev[j][1] != key)
     label = "with strays" if strays else "no strays"
-    check(f"300 random runs ({label}): no crash", crashed == 0, crashed)
+    check(f"300 random runs ({label}): no crash", not crashed, crashed[:3])
     check(f"...most of them paired by time", not_ok <= 30, not_ok)
     # A stray that lands within a quarter period of the slot of a LOST event
     # cannot be told from it by time: a few in 100 000 with strays, none without.
     check(f"...wrong pairs: {wrong} of {pairs}", wrong == 0 if not strays else wrong <= pairs * 1e-4,
           (wrong, pairs))
+
+
+for strays in (False, True):
+    check_random_runs(strays)
 
 
 
@@ -289,7 +316,7 @@ def random_precise(seed):
         for k in range(n):
             tt = t + k * period
             r.append(round(tt + rnd.uniform(-30, 30)))
-            if rnd.random() > 0.03:
+            if rnd.random() >= EVENT_LOSS_PRECISE:
                 ev.append((2e9 + tt * (1 + ppm * 1e-6) + rnd.uniform(-30, 30), (len(rows), k)))
         rows.append(r)
         t += (n - 1) * period + (period * rnd.randint(1, 3) if rnd.random() < 0.4 else rnd.uniform(1.5e5, 3e6))

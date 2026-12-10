@@ -28,8 +28,6 @@ const HV_FULL_V = { emission: 350, focus: 495 };
 // ADS pin volts per HV volt. Focus: Vpin = -V_focus * 0.009008 (the ESP32's focus_v uses the same).
 const ADS_V_PER_HV_V = { emission: 5 / 350, focus: 0.009008 };
 const voltToCount = (chan, magV) => Math.round((Math.abs(magV) * ADS_V_PER_HV_V[chan] * 1000) / ADS_MV_PER_COUNT);
-const EMI_FULL_MA = 85.7;
-const emiLimitWiper = (mA) => Math.max(0, Math.min(127, Math.round(mA / EMI_FULL_MA * 127)));
 // THE single conversion from a raw STM32 ADC count to emission mA --
 // power.js's emissionMa is a plain alias of this (import it, don't
 // redefine it), and ct_simple_control.py's pulse_ma() is a Python port.
@@ -131,7 +129,9 @@ const hvIsOn = async (chan) => {
   const st = await tGetJ('/api/stm32/hv-status');
   return !!(st && st.ok && (chan === 'focus' ? st.focus_on : st.emission_on));
 };
-const setEmiLimit = (mA) => tPostJ('/api/stm32/ds3502-set', { ch: 'ei', wiper: emiLimitWiper(mA) });
+// The backend converts mA to the "ei" wiper with its one copy of the scale
+// (ct/hw_scale.py); the GUI keeps none of its own.
+const setEmiLimit = (mA) => tPostJ('/api/hv/set-i', { ma: mA });
 const readAds = () => tGetJ('/api/stm32/ads1115');
 // Read a DS3502 wiper (0-127) — used to capture/restore a pre-existing HV setpoint
 // exactly (the measured voltage is too coarse/unreliable to round-trip).
@@ -1190,7 +1190,7 @@ function showTest(n) {
 // Reusable primitives for the single-board Cal & Test panel (power.js). Stateless
 // (no shared abort) — the single-board caller runs its own short loops.
 export const calApi = {
-  tSleep, voltToCount, peakToMa, emiLimitWiper, fitR0, drawCurve, drawBars,
+  tSleep, voltToCount, peakToMa, fitR0, drawCurve, drawBars,
   setState, firePulse, pulseArm, pulseDisarm, hvEnable, setEmiLimit, readAds,
   pulseCursor, fireAndMeasure, loadFilMap,
   inaSingle: (ctrl, ch, pos) => tPostJ('/api/cmd', { controller: ctrl, command: 'CH_GET_INA219', channel: ch, mux_port: pos }),

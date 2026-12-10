@@ -721,7 +721,7 @@ __all__ = [
     "STATE_DIR", "STATIC_DIR", "TELEMETRY_MODE_CACHED", "TPS_STATUS_TIMEOUT_S",
     "TYPE_NAMES", "TcpProtocolClient", "ThreadingHTTPServer", "UART_STATUS_NAMES",
     "_BACKEND_VERSION", "_DEAD_LOCK", "_DIAG_CHIPS", "_DailySizeRotatingHandler",
-    "_EM_I_FULL_MA", "_GRID_CLOSED", "_HV_DS_CH", "_HV_FULL_V", "_OCP_MA_PER_CODE",
+    "EM_I_FULL_MA", "_GRID_CLOSED", "_HV_DS_CH", "_HV_FULL_V", "_OCP_MA_PER_CODE",
     "_OCP_SENSE_RESISTOR_OHMS", "_ORDER_LOCK", "_SAFETY", "_SAFETY_EVENTS",
     "_SAFETY_LOCK", "_SAFETY_TOUCH_FIL", "_SINGLE_0X3A_TRUSTED", "_TPS_IOUT_LIMIT_REG",
     "_coerce_bytes", "_coerce_int", "_is_read_command", "_le", "_pipeline_reliable",

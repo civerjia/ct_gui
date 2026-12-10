@@ -36,13 +36,20 @@ ARC_KV_MIN_DROP = 3.0    # ... and at least this many kV under it (a ramp near 0
                          # falls 10 % per step; the 10-29 arcs fell 20-63 kV)
 ARC_BACK_FRAC = 0.95     # back to this fraction of the kV before it = recovered
 BIG_ARC_KV_FRAC = 0.50   # still under this fraction after BIG_ARC_S = big arc
-BIG_ARC_S = 5.0          # kV not back to ARC_BACK_FRAC this long after the drop, and not
-                         # rising = a big arc (the user, 2026-12-09: "an arc the kV comes back
-                         # from is a small arc, ignore it; stop only when it is not back after
-                         # 5 s and not climbing either"). Was 2.0 s.
-BIG_ARC_MAX_S = 60.0     # still climbing but not back after this long = a big arc all the same
-RISE_WINDOW_S = 1.5      # "rising": the kV readings of the last RISE_WINDOW_S ...
-RISE_MIN_KV = 0.5        # ... climbed by at least this much, the newest one fresh (GAP_S)
+BIG_ARC_S = 5.0
+"""kV not back to ARC_BACK_FRAC this long after the drop, and not rising = a
+big arc. source: the user, 2026-12-09 ("an arc the kV comes back from is a
+small arc, ignore it; stop only when it is not back after 5 s and not
+climbing either"); was 2.0 s. unit: s."""
+BIG_ARC_MAX_S = 60.0
+"""Still climbing but not back after this long = a big arc all the same.
+source: design choice (a conditioning ramp back takes ~17 s, 2026-10-29). unit: s."""
+RISE_WINDOW_S = 1.5
+""""Rising": the kV readings of the last RISE_WINDOW_S ... source: design
+choice (several status reads at ~0.3 s). unit: s."""
+RISE_MIN_KV = 0.5
+"""... climbed by at least this much, the newest one fresh (GAP_S).
+source: design choice (above the readings' noise). unit: kV."""
 # Every ordinary arc on 2026-10-29 was back in 0.2-0.65 s; 2026-12-09 17:23:51
 # 60.2 -> 0.44 kV was back in 0.52 s. The 2026-10-29 12:24:24 big one: 61.5 ->
 # 0.3 kV, NO reading for 7.8 s (the monitor pauses while conditioning handles an

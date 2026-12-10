@@ -244,7 +244,7 @@ __all__ = [
     "SHV_TRIGGER_DELAY", "STATE_DIR", "STATIC_DIR", "TELEMETRY_MODE_CACHED",
     "TPS_STATUS_TIMEOUT_S", "TYPE_NAMES", "TcpProtocolClient", "ThreadingHTTPServer",
     "UART_STATUS_NAMES", "_DEAD_LOCK", "_DIAG_CHIPS", "_DailySizeRotatingHandler",
-    "_EM_I_FULL_MA", "_HV_DS_CH", "_HV_FULL_V", "_OCP_MA_PER_CODE",
+    "EM_I_FULL_MA", "_HV_DS_CH", "_HV_FULL_V", "_OCP_MA_PER_CODE",
     "_OCP_SENSE_RESISTOR_OHMS", "_ORDER_LOCK", "_SINGLE_0X3A_TRUSTED",
     "_TPS_IOUT_LIMIT_REG", "_setup_logging", "adc_get_burst", "adc_pulse_arm",
     "adc_pulse_diag", "adc_pulse_disarm", "adc_ready_arm", "adc_ready_disarm",

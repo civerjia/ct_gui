@@ -20,9 +20,18 @@ from typing import TYPE_CHECKING
 
 from ._pulse_match import match_rows
 
-# scan_view waits this long for fresh board-monitor data before it decides
-# which boards are there (the monitor holds off a link ~2 s after a schedule op).
 SNAPSHOT_FRESH_WAIT_S = 4.0
+"""scan_view waits this long for fresh board-monitor data before it decides
+which boards are there. source: the monitor holds off a link MONITOR_YIELD_S
+(2 s) after a schedule op and serves data up to MONITOR_STALE_S (2 s) old;
+2026-12-09 22:04 it had none for ~2 s. unit: s."""
+SNAPSHOT_POLL_S = 0.25
+"""Between board-snapshot reads while waiting for fresh data. source: design
+choice (16 reads in SNAPSHOT_FRESH_WAIT_S). unit: s."""
+US_PER_MS = 1000
+"""Microseconds per millisecond (event times are us, notes show ms). unit: us/ms."""
+NOTE_MAX_LISTED = 5
+"""A note lists at most this many unmatched events; the rest are counted. source: design choice. unit: events."""
 
 if TYPE_CHECKING:   # editors only: at run time _client.py binds CTClient into this module
     from ._client import CTClient
@@ -1710,7 +1719,7 @@ class _ScheduleMixin:
                 snap = self._get(f"/api/board-snapshot?controller={c}") or {}
                 if snap.get("fresh") or time.monotonic() >= t_end:
                     break
-                time.sleep(0.25)
+                time.sleep(SNAPSHOT_POLL_S)
             if not snap.get("fresh"):
                 return refuse(f"P{c}: the board monitor has no fresh data "
                               f"(last {snap.get('age_ms')} ms ago, {snap.get('error') or 'no answer'}) "
@@ -2553,14 +2562,14 @@ class _ScheduleMixin:
                     if near is None:
                         at = "no row near it"
                     elif "before_first_us" in w:
-                        at = (f"{w['before_first_us'] / 1000:.0f} ms before the first pulse of filament "
+                        at = (f"{w['before_first_us'] / US_PER_MS:.0f} ms before the first pulse of filament "
                               f"{near['filament']} ({near.get('board')})")
                     elif "after_last_us" in w:
-                        at = (f"{w['after_last_us'] / 1000:.0f} ms after the last pulse of filament "
+                        at = (f"{w['after_last_us'] / US_PER_MS:.0f} ms after the last pulse of filament "
                               f"{near['filament']} ({near.get('board')})")
                     else:
                         at = (f"between the pulses of filament {near['filament']} ({near.get('board')}), "
-                              f"{w['inside_from_first_us'] / 1000:.0f} ms after its first")
+                              f"{w['inside_from_first_us'] / US_PER_MS:.0f} ms after its first")
                     extra.append({"id": e.get("id"), "on_us": e.get("on_us"), "peak_ma": e.get("peak_ma"),
                                   "plateau_net_ma": e.get("plateau_net_ma"),
                                   "duration_saturated": e.get("duration_saturated"), "at": at})
@@ -2568,8 +2577,8 @@ class _ScheduleMixin:
                     out["unmatched_events"] = extra
                     notes.append(f"{len(extra)} measured event(s) with no pulse of this run behind them "
                                  f"(left out, not given to a pulse): "
-                                 + "; ".join(f"id {x['id']} {x['at']}" for x in extra[:5])
-                                 + (" ..." if len(extra) > 5 else ""))
+                                 + "; ".join(f"id {x['id']} {x['at']}" for x in extra[:NOTE_MAX_LISTED])
+                                 + (" ..." if len(extra) > NOTE_MAX_LISTED else ""))
                 n_miss = sum(len(v) for v in m["missing"].values())
                 if n_miss:
                     notes.append(f"{n_miss} pulse(s) have no measured event (rows' measure_missing)")

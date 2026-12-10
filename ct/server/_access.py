@@ -383,7 +383,7 @@ __all__ = [
     "TELEMETRY_MODE_CACHED", "TPS_STATUS_TIMEOUT_S", "TYPE_NAMES", "TcpProtocolClient",
     "ThreadingHTTPServer", "UART_STATUS_NAMES", "_ACCESS_LOCK", "_AUDIT_LAST",
     "_AUDIT_LOCK", "_CLIENTS", "_DEAD_LOCK", "_NOTES_LOCK", "_DEENERGISE_PATHS", "_DIAG_CHIPS",
-    "_DailySizeRotatingHandler", "_EM_I_FULL_MA", "_HV_DS_CH", "_HV_FULL_V", "_LEASE",
+    "_DailySizeRotatingHandler", "EM_I_FULL_MA", "_HV_DS_CH", "_HV_FULL_V", "_LEASE",
     "_OCP_MA_PER_CODE", "_OCP_SENSE_RESISTOR_OHMS", "_ORDER_LOCK",
     "_SINGLE_0X3A_TRUSTED", "_TPS_IOUT_LIMIT_REG", "_UNGATED_POSTS", "_audit_outcome",
     "_audit_skipped", "_audit_summary", "_coerce_bytes", "_coerce_int",

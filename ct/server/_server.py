@@ -2124,12 +2124,21 @@ def _parse_timed_active(body: dict, state: int, filaments,
 # "Holds" = the CC loop has settled, not "equals the target": the firmware CC
 # IDLE sits 1-2.5 % under it (1168-1191 mA at 1200, 2026-12-09), and a 1.5 %
 # window left 26 of 27 filaments waiting at CC IDLE.
-IDLE_V_SETTLE_S = 3.0            # settled this long ...
-IDLE_V_SETTLE_TOL_FRAC = 0.05    # ... within 5 % of the target ...
-IDLE_V_SETTLE_SPREAD_MA = 10     # ... the last three currents this close ...
-IDLE_V_SETTLE_SPREAD_MV = 20     # ... and the last three voltages this close
-IDLE_V_PENDING_MAX_S = 120.0     # not settled by then: it stays at its CC IDLE
-IDLE_V_PENDING: dict[int, dict] = {}   # fid -> {"target", "expires", "ok_since", "mvs"}
+IDLE_V_SETTLE_S = 3.0
+"""The CC IDLE has settled once it held this long ... source: design choice. unit: s."""
+IDLE_V_SETTLE_TOL_FRAC = 0.05
+"""... within this fraction of the target current ... source: firmware CC IDLE
+sits 1-2.5 % under the target (2026-12-09); a 1.5 % window left 26 of 27
+waiting. unit: fraction."""
+IDLE_V_SETTLE_SPREAD_MA = 10
+"""... the last three currents this close together ... source: design choice. unit: mA."""
+IDLE_V_SETTLE_SPREAD_MV = 20
+"""... and the last three voltages this close together. source: design choice. unit: mV."""
+IDLE_V_PENDING_MAX_S = 120.0
+"""Not settled by then: the filament stays at its CC IDLE. source: design choice. unit: s."""
+IDLE_V_PENDING: dict[int, dict] = {}
+"""fid -> {"target", "expires", "ok_since", "mvs"} of each filament waiting
+at CC IDLE for its voltage to be taken."""
 
 
 def idle_target_from(body: dict) -> tuple[int | None, str | None]:
@@ -2780,10 +2789,10 @@ def _lut_wiper_for_v(chan: str, mag_v: float) -> tuple[int, float, str]:
                 w = round(a["w"] + f * (b["w"] - a["w"]))
                 return w, sign * T, "lut"
     full = _HV_FULL_V.get(chan, 350.0)
-    w = max(0, min(127, round(abs(mag_v) / full * 127)))
+    w = max(0, min(DS3502_WIPER_MAX, round(abs(mag_v) / full * DS3502_WIPER_MAX)))
     # expect_v from the wiper actually written, not the request -- they differ
     # when the request was out of range.
-    return w, -(w / 127 * full), ("linear(no-lut,clamped)" if abs(mag_v) > full
+    return w, -(w / DS3502_WIPER_MAX * full), ("linear(no-lut,clamped)" if abs(mag_v) > full
                                   else "linear(no-lut)")
 
 
@@ -4539,7 +4548,10 @@ def _hv_guard_quiet(now: float) -> bool:
     return True
 
 
-HV_GUARD_ARM_UNREAD_S = 30.0    # an arm counts as a run this long at most without a status read
+HV_GUARD_ARM_UNREAD_S = 30.0
+"""An arm the board monitor has not yet seen a status for counts as a run for
+at most this long. source: 2026-12-09 13:46/13:48/14:37 trips came within
+seconds of an arm; a run's first status read is < 1 s. unit: s."""
 
 
 def _run_firing_check() -> dict:
@@ -4556,7 +4568,7 @@ def _run_firing_check() -> dict:
                                                  timeouts=HV_GUARD_RUN_CHECK_TIMEOUTS_S))
             v = st.get("state")
             fi = st.get("filamentIndex")
-            fil = int(fi) if isinstance(fi, int) and fi != 0xFF else None
+            fil = int(fi) if isinstance(fi, int) and fi != NO_FILAMENT else None
         except Exception as exc:
             v = f"unreadable: {exc}"
         with lock:
@@ -4573,7 +4585,9 @@ def _run_firing_check() -> dict:
             "filament": fils}
 
 
-HV_GUARD_RUN_CHECK_TIMEOUTS_S = (1.0, 1.5)   # the run check before a Spellman over-current trip
+HV_GUARD_RUN_CHECK_TIMEOUTS_S = (1.0, 1.5)
+"""Reply timeouts of the two tries of the fresh ShvGetStatus run check before
+a Spellman over-current trip. source: design choice (link RTT ~20-200 ms). unit: s."""
 
 
 def _hv_guard_read() -> dict | None:
@@ -4856,19 +4870,8 @@ def _hv_guard_after_stm32_trip_(now: float) -> dict:
         except Exception as exc:
             clr = {"ok": False, "error": str(exc)}
         rec["stm32_clear"] = clr
-        restored = {}
-        if clr.get("ok"):
-            for ch in ("emission", "focus"):
-                if not rails_before.get(ch):
-                    continue
-                pre = hv_preflight_switches(f"before {ch} ON (HV guard check)")
-                if not pre.get("ok"):
-                    restored[ch] = f"not restored: {pre.get('error')}"
-                    continue
-                try:
-                    restored[ch] = bool(stm32_hv_enable_set(host, ch, True).get("ok"))
-                except Exception as exc:
-                    restored[ch] = f"not restored: {exc}"
+        restored = (_hv_guard_restore_rails(host, rails_before, "HV guard check")
+                    if clr.get("ok") else {})
         rec["restored"] = restored
         if restored.get("emission") is True:
             v_back = _hv_guard_wait_rail(host, pre_v)
@@ -4918,7 +4921,7 @@ def _hv_guard_after_stm32_trip_(now: float) -> dict:
                 where = (f"P{b[0] + 1} CH{b[1] + 1}.{b[2] + 1}" if b[0] is not None else "?")
                 n_f = sum(1 for _t, g in _HVG_IN_RUN_TRIPS if g == f)
                 names.append(f"FID {f} ({where}, {n_f} such trip(s) in "
-                             f"{HV_GUARD_IN_RUN_WINDOW_S / 3600:.0f} h)")
+                             f"{HV_GUARD_IN_RUN_WINDOW_S / SECONDS_PER_HOUR:.0f} h)")
             rec["in_run_filaments"] = [f for _c, f in fired]
             rup = "" if rise_ma is None else f" ~{rise_ma:.1f} mA"
             rec["message"] = (f"HV guard: during the run, while it was firing {', '.join(names)}, the "
@@ -4976,11 +4979,40 @@ def _hv_guard_after_stm32_trip_(now: float) -> dict:
     return {"action": "tripped", **rec}
 
 
-_HVG_IN_RUN_TRIPS: list = []        # (t, filament) of STM32 trips that came while a run was on it
+_HVG_IN_RUN_TRIPS: list = []
+"""(monotonic t, filament) of each STM32 trip that came while a run was firing
+that filament, kept HV_GUARD_IN_RUN_WINDOW_S; the trip message counts them."""
 HV_GUARD_IN_RUN_WINDOW_S = 3600.0
+"""How far back a trip message counts a filament's earlier in-run trips.
+source: design choice (one hour). unit: s."""
+SECONDS_PER_HOUR = 3600.0
+"""unit: s/h (the trip message shows the window in hours)."""
 
 
-HV_GUARD_ARC_RIDE_WINDOW_S = 3.0   # an STM32 trip this soon after a small arc ENDED is that arc's
+HV_GUARD_ARC_RIDE_WINDOW_S = 3.0
+"""An STM32 trip this soon after a small Spellman arc ENDED is that arc's, and
+is ridden through. source: 2026-12-09 17:23 the trip came 0.3-1 s after the kV
+was back; x3 margin. unit: s."""
+
+
+def _hv_guard_restore_rails(host: str, rails_before: dict, why: str) -> dict:
+    """Put back each rail (emission, focus) that was on before an STM32 trip:
+    the switch preflight first (it refuses while a switch reads on), then the
+    STM32 enable. {channel: True | "not restored: <why>"} for each rail that
+    was on. Used by the full trip check and by the small-arc ride-through."""
+    restored = {}
+    for ch in ("emission", "focus"):
+        if not rails_before.get(ch):
+            continue
+        pre = hv_preflight_switches(f"before {ch} ON ({why})")
+        if not pre.get("ok"):
+            restored[ch] = f"not restored: {pre.get('error')}"
+            continue
+        try:
+            restored[ch] = bool(stm32_hv_enable_set(host, ch, True).get("ok"))
+        except Exception as exc:
+            restored[ch] = f"not restored: {exc}"
+    return restored
 
 
 def _hv_guard_arc_ride_through(now: float) -> dict | None:
@@ -5012,18 +5044,7 @@ def _hv_guard_arc_ride_through(now: float) -> dict | None:
     if not clr.get("ok"):
         return None
     _hvg_count_arc()
-    restored = {}
-    for ch in ("emission", "focus"):
-        if not rails_before.get(ch):
-            continue
-        pre = hv_preflight_switches(f"before {ch} ON (after a small Spellman arc)")
-        if not pre.get("ok"):
-            restored[ch] = f"not restored: {pre.get('error')}"
-            continue
-        try:
-            restored[ch] = bool(stm32_hv_enable_set(host, ch, True).get("ok"))
-        except Exception as exc:
-            restored[ch] = f"not restored: {exc}"
+    restored = _hv_guard_restore_rails(host, rails_before, "after a small Spellman arc")
     what = (f"{arc.get('kv_before')} -> {arc.get('min_kv')} kV, back in {arc.get('recovered_s')} s, "
             f"peak {arc.get('peak_ma')} mA")
     rec = {"source": "stm32", "arc": arc, "rails_before": rails_before, "stm32_clear": clr,
@@ -5048,11 +5069,15 @@ def _hv_guard_arc_ride_through(now: float) -> dict | None:
 
 
 _HVG_ARC_RIDES: list = []
+"""Monotonic times of the small-arc ride-throughs, newest last (the last
+HVG_ARC_RIDES_KEEP)."""
+HVG_ARC_RIDES_KEEP = 200
+"""Ride-through times kept. source: design choice (a day of arcs). unit: entries."""
 
 
 def _hvg_count_arc() -> None:
     _HVG_ARC_RIDES.append(time.monotonic())
-    del _HVG_ARC_RIDES[:-200]
+    del _HVG_ARC_RIDES[:-HVG_ARC_RIDES_KEEP]
 
 
 def _hv_guard_suspects(now: float) -> list[int]:
@@ -10238,21 +10263,21 @@ class CtHandler(BaseHTTPRequestHandler):
                     ma = abs(float(body.get("ma", 0)))
                 except (TypeError, ValueError):
                     return self._json({"ok": False, "error": "invalid ma"}, HTTPStatus.OK)
-                wiper = max(0, min(127, round(ma / _EM_I_FULL_MA * 127)))
+                wiper = max(0, min(DS3502_WIPER_MAX, round(ma / EM_I_FULL_MA * DS3502_WIPER_MAX)))
                 r = stm32_ds3502_set(host, "ei", wiper)
                 ok = r.get("ok", False)
                 if ok:
                     ei_limit_remember(host, wiper, self._client(body))
                 out2: dict = {"ok": ok, "wiper": wiper,
-                              "expect_ma": round(wiper / 127 * _EM_I_FULL_MA, 2)}
+                              "expect_ma": round(wiper / DS3502_WIPER_MAX * EM_I_FULL_MA, 2)}
                 # Out of range: clamped to full scale, written anyway, and
                 # reported -- never silently.
-                if ma > _EM_I_FULL_MA:
+                if ma > EM_I_FULL_MA:
                     out2.update(clamped=True, requested_ma=round(ma, 2),
-                                max_ma=_EM_I_FULL_MA,
+                                max_ma=EM_I_FULL_MA,
                                 warning=f"emission current {ma:g} mA exceeds the "
-                                        f"{_EM_I_FULL_MA} mA maximum; set to "
-                                        f"{_EM_I_FULL_MA} mA")
+                                        f"{EM_I_FULL_MA} mA maximum; set to "
+                                        f"{EM_I_FULL_MA} mA")
                 if not ok:
                     out2["error"] = r.get("error") or "DS3502 write failed"
                     if r.get("reason"):
@@ -11537,14 +11562,20 @@ def _auto_update_restart(latest: str) -> None:
 # (on disk) and written back after a restart, then read back. Only ei: this
 # never raises a voltage.
 EI_LIMIT_PATH = STATE_DIR / "ei_limit.json"
+"""Where the emission current limit the user last set is kept, to be put back
+after an STM32 restart (the STM32 boots with its own default)."""
 _EI_LOCK = threading.Lock()
-EI_RESTORE_TRY_S = 30.0       # the STM32 is still booting at the first poll
+"""Guards reads and writes of EI_LIMIT_PATH."""
+EI_RESTORE_TRY_S = 30.0
+"""After an STM32 restart, keep trying to put the limit back this long (it is
+still booting at the first poll). source: design choice. unit: s."""
 EI_RESTORE_POLL_S = 2.0
+"""Between those tries. source: design choice. unit: s."""
 
 
 def _ei_load() -> dict:
     try:
-        d = json.loads(EI_LIMIT_PATH.read_text())
+        d = json.loads(EI_LIMIT_PATH.read_text(encoding="utf-8"))
         return d if isinstance(d, dict) else {}
     except FileNotFoundError:
         return {}
@@ -11582,7 +11613,7 @@ def _ei_restore_after_reset(link) -> None:
             if got.get("ok") and got.get("wiper") == w:
                 log.warning("%s: emission current limit put back after the STM32 restart: "
                             "ei=%d (%.1f mA, last set by %s at %s), read back", link.name, w,
-                            w / 127 * _EM_I_FULL_MA, want.get("by") or "?", want.get("at") or "?")
+                            w / DS3502_WIPER_MAX * EM_I_FULL_MA, want.get("by") or "?", want.get("at") or "?")
                 return
             r = stm32_ds3502_set(host, "ei", w)
             last = r.get("error") if not r.get("ok") else f"read back {got.get('wiper')!r}"
@@ -11607,9 +11638,13 @@ ControllerLink.stm_reset_hooks.append(_ei_restore_after_reset)
 # /api/version like any client; when it has had no answer for HTTP_STALL_S it
 # writes every thread's stack to backend.log and restarts in place, exactly as
 # /api/restart would (the controllers are reconnected by the new process).
-HTTP_CHECK_S = 15.0       # between self-checks
+HTTP_CHECK_S = 15.0
+"""Between HTTP self-checks. source: design choice. unit: s."""
 HTTP_CHECK_TIMEOUT_S = 5.0
-HTTP_STALL_S = 60.0       # no answer this long -> restart
+"""One self-check's reply timeout. source: design choice (a healthy reply is < 0.1 s). unit: s."""
+HTTP_STALL_S = 60.0
+"""No answer from its own port this long: the backend restarts in place.
+source: 2026-12-09 07:52 the port was dead for two hours; 4 missed checks. unit: s."""
 
 
 def _thread_stacks() -> str:

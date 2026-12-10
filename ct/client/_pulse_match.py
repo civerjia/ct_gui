@@ -8,19 +8,21 @@ real event was never collected. 14:11:55 and 14:40:14 that day: an event
 82 ms / 624 ms BEFORE the first row's first pulse (a switch closed with ~no
 emission; the envelope timed out at 65.5 ms) became "pulse 0".
 
-What the two sides give (measured on the 2026-12-09 runs):
+What the two sides give:
   * the RP2350 records' tOnUs share ONE run timeline across both
-    controllers, but they are NOT the pulse times: in precision mode the PIO
-    fires each pulse on its trigger edge, and the record is written later,
-    when the main loop's tick (SimpleHvSchedule::pioTick_, micros() of that
-    tick) accounts for it -- several pulses per tick at times. So the
-    records' times scatter by up to ~10 ms (gaps of 14-36 ms for a 26 ms
-    trigger) while the pulses themselves do not. The two timelines also run
-    ~1200 ppm apart (-67 ms over a 57 s run; most likely the STM32's clock,
-    not measured);
-  * the STM32 events' t_us are the envelope starts: 25.98 ms apart within a
-    row, every one.
-A pulse-by-pulse time match cannot work with that jitter. Two levels can:
+    controllers. Since RP2350 f623325 (2026-12-09) a record's tOn is its
+    trigger's ISR stamp, the pulse's own time (bench: gaps 25.986-26.013 ms
+    for a 26 ms trigger). Before it, tOn was the main-loop tick that
+    accounted the pulse (SimpleHvSchedule::pioTick_): the PULSES were exact,
+    only the logged times scattered (gaps of 14-36 ms) -- the row method
+    below exists for those runs;
+  * the STM32 events' t_us are the envelope starts, a 32-bit microsecond
+    count (wraps every 71.6 min, see unwrap_u32);
+  * the two clocks run ~700-1200 ppm apart, and the rate difference wanders
+    by ~30 ppm within a scan.
+Two methods, tried in this order:
+  0. PRECISE (records carry trigger times): each pulse takes the event at
+     its time, tracking offset and rate (_match_precise).
   1. ROWS: a row's pulses span a window on the run timeline, rows are
      >100 ms apart. Walking the rows in time order with an offset that is
      re-measured on every row (median of the row's own pairs: the drift is
@@ -38,16 +40,51 @@ from __future__ import annotations
 import bisect
 import statistics
 
-ROW_MARGIN_MAX_US = 60000     # a row's window: its pulses +- this much ...
-ROW_MARGIN_GAP_FRAC = 0.4     # ... and never more than this fraction of the gap to the next row
-GRID_TOL = 0.25               # an event further than this many spacings off the grid is not a pulse
-MIN_MATCH_FRAC = 0.9          # pairs / min(pulses, events) below this: not trusted
-BURST_GAP = 2.5               # events further apart than this many spacings: separate bursts
-START_ROWS = 6                # first rows x ...
-START_BURSTS = 10             # ... first bursts that may set the starting offset
-START_CHECK = 6               # following rows that vote on it
-DRIFT_MAX = 0.002             # the two clocks part by at most this (measured ~0.0012)
-START_TOL_US = 30000          # a following row's burst must start this close to the prediction
+ROW_MARGIN_MAX_US = 60000
+"""A row's window on the event clock: its pulses +- this much (rows method).
+source: 2026-12-09 strays sat 40-82 ms before a row; rows are >100 ms apart. unit: us."""
+ROW_MARGIN_GAP_FRAC = 0.4
+"""... and never more than this fraction of the gap to the neighbouring row,
+so two windows never overlap. source: design choice (< 0.5). unit: fraction."""
+GRID_TOL = 0.25
+"""An event further than this many trigger spacings off the row's grid is not
+a pulse of the row. source: design choice (a quarter period). unit: spacings."""
+MIN_MATCH_FRAC = 0.9
+"""Pairs / min(pulses, events) below this: the pairing is not trusted and the
+caller pairs by order (and says so). source: design choice. unit: fraction."""
+BURST_GAP = 2.5
+"""Events further apart than this many spacings belong to separate bursts
+(rows). source: design choice (> 2 = one lost event inside a row). unit: spacings."""
+START_ROWS = 6
+"""First rows tried as the one that sets the starting offset. source: design choice. unit: rows."""
+START_BURSTS = 10
+"""First bursts tried against each of those rows. source: design choice. unit: bursts."""
+START_CHECK = 6
+"""Following rows that vote on a starting-offset candidate. source: design choice. unit: rows."""
+DRIFT_MAX = 0.002
+"""Most the RP2350 and STM32 clocks part, as a fraction of elapsed time.
+source: measured 700-1200 ppm on 2026-12-09, x ~2 margin. unit: fraction (2000 ppm)."""
+START_TOL_US = 30000
+"""A following row's burst must start this close to the starting offset's
+prediction to vote for it. source: design choice (> 1 spacing). unit: us."""
+CLEAN_ROW_MIN_PAIRS = 5
+"""A row that paired one to one counts towards the drift line only with at
+least this many pairs. source: design choice. unit: pairs."""
+EXTRAPOLATE_MIN_SPAN_US = 2_000_000
+"""Pass 1 extrapolates with a drift rate only once its clean rows span this
+much of the run. source: design choice (2 s at 1200 ppm = 2.4 ms). unit: us."""
+FIT_MIN_SPAN_US = 1_000_000
+"""Pass 2 fits a drift line only when the clean rows span this much; less
+and the median offset is used. source: design choice. unit: us."""
+
+
+def _fit_line(xs: list, ys: list) -> tuple[float, float, float]:
+    """Least-squares line through (xs, ys): (mean x, mean y, slope). A line
+    is y = mean_y + slope * (x - mean_x); slope 0 when every x is the same."""
+    mx, my = statistics.fmean(xs), statistics.fmean(ys)
+    sxx = sum((x - mx) ** 2 for x in xs)
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx if sxx > 0 else 0.0
+    return mx, my, slope
 
 
 def _spacing(event_t: list) -> float | None:
@@ -181,10 +218,31 @@ def _place_in_row(ev_idx: list, event_t: list, pulse_t: list, off: float,
     return pairs, sorted(extra)
 
 
-PRECISE_TOL_US = 2000         # per-pulse match window once the records carry the trigger time
-PRECISE_TOL_FRAC = 0.2        # ... and never more than this fraction of the spacing
-PRECISE_MAX_RESID_US = 300    # median |error| above this: the records are not trigger times
-PRECISE_CANDIDATES = 12       # first pulses x first events tried as the starting offset
+PRECISE_TOL_US = 2000
+"""Per-pulse match window once the records carry the trigger time.
+source: residuals 4-245 us on 2026-12-09 runs, x ~8 margin. unit: us."""
+PRECISE_TOL_FRAC = 0.2
+"""... and never more than this fraction of the trigger spacing.
+source: design choice (well inside half a period). unit: fraction."""
+PRECISE_MAX_RESID_US = 300
+"""Median |error| above this: the records are not trigger times (older
+firmware) and the precise method is not used. source: 2026-12-09, per-row
+fit residual 6-9 us; old firmware's loop stamps scattered ms. unit: us."""
+PRECISE_CANDIDATES = 12
+"""First pulses x first events tried as the starting offset. source: design
+choice (covers strays before the first pulse). unit: count."""
+PRECISE_WINDOW_MAX_FRAC = 0.45
+"""The widened window after a long gap never exceeds this fraction of the
+spacing, so it cannot reach the neighbouring pulse. source: design choice
+(< 0.5). unit: fraction."""
+RATE_MIN_SPAN_US = 200_000
+"""The clocks' rate is taken from the first pair to the current one only once
+they are this far apart. source: design choice (200 ms x 1000 ppm = 0.2 ms,
+above the pairs' noise). unit: us."""
+LINE_MIN_PAIRS = 3
+"""A row gets its own clock line in the re-match only with at least this
+many pairs; fewer use the line through all pairs. source: two points fit
+any line exactly. unit: pairs."""
 
 
 def _match_precise(flat: list, event_t: list, spacing: float) -> dict | None:
@@ -209,7 +267,7 @@ def _match_precise(flat: list, event_t: list, spacing: float) -> dict | None:
                 # After a long gap the rate may not be known well yet (a short
                 # first row): allow for the clocks parting by up to DRIFT_MAX
                 # since the last pair, never past half a spacing.
-                w = tol if last_p is None else min(0.45 * spacing,
+                w = tol if last_p is None else min(PRECISE_WINDOW_MAX_FRAC * spacing,
                                                    tol + DRIFT_MAX * max(0.0, p - last_p))
                 k = bisect.bisect_left(event_t, want)
                 cand = [j for j in (k - 1, k) if 0 <= j < len(event_t) and j > last_j
@@ -222,7 +280,7 @@ def _match_precise(flat: list, event_t: list, spacing: float) -> dict | None:
                 last_j, last_p = j, p
                 if anchor is None:
                     anchor = (p, event_t[j] - p)
-                elif p - anchor[0] > 2e5:              # rate from the first pair to this one
+                elif p - anchor[0] > RATE_MIN_SPAN_US:   # rate from the first pair to this one
                     rate = ((event_t[j] - p) - anchor[1]) / (p - anchor[0])
                 off = event_t[j] - p - (rate * (p - anchor[0]) if anchor else 0.0)
             key = (len(pairs), -statistics.median(resid) if resid else 0)
@@ -244,19 +302,15 @@ def _match_precise(flat: list, event_t: list, spacing: float) -> dict | None:
     # wanders (~30 ppm within a scan; one line over a 65 s scan was off by up
     # to 1 ms at its ends, 2026-12-09 21:46), inside a row it is a few tens
     # of us. A row with too few pairs uses the line through all of them.
-    if len(pairs) >= 3:
+    if len(pairs) >= LINE_MIN_PAIRS:
         def line(items):
-            xs = [flat[i][2] for i, _j in items]
-            ys = [event_t[j] - flat[i][2] for i, j in items]
-            mx, my = statistics.fmean(xs), statistics.fmean(ys)
-            sxx = sum((x - mx) ** 2 for x in xs)
-            rb = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx if sxx > 0 else 0.0
-            return mx, my, rb
+            return _fit_line([flat[i][2] for i, _j in items],
+                             [event_t[j] - flat[i][2] for i, j in items])
         glob = line(list(pairs.items()))
         by_row = {}
         for i, j in pairs.items():
             by_row.setdefault(flat[i][0], []).append((i, j))
-        lines = {ri: line(it) for ri, it in by_row.items() if len(it) >= 3}
+        lines = {ri: line(it) for ri, it in by_row.items() if len(it) >= LINE_MIN_PAIRS}
         re_pairs, re_resid, used = {}, [], set()
         for i in pts:
             mx, my, rb = lines.get(flat[i][0], glob)
@@ -278,6 +332,8 @@ def _match_precise(flat: list, event_t: list, spacing: float) -> dict | None:
 
 
 U32 = 1 << 32
+"""The STM32 event clock's range: t_us is an unsigned 32-bit microsecond
+count. source: STM32 pulse-event record (uint32 t_us). unit: us."""
 
 
 def unwrap_u32(event_t: list) -> list:
@@ -373,7 +429,7 @@ def match_rows(rows: list, event_t: list) -> dict:
             miss = [k for k in range(len(rows[ri])) if k not in got]
             if miss:
                 missing[ri] = miss
-            if not miss and not left and len(got) >= 5:
+            if not miss and not left and len(got) >= CLEAN_ROW_MIN_PAIRS:
                 clean.append(((lo + hi) / 2.0,
                               statistics.median(event_t[j] - rows[ri][k] for k, j in got.items())))
         return pairs, extra, missing, clean
@@ -381,7 +437,7 @@ def match_rows(rows: list, event_t: list) -> dict:
     def extrapolate(t, clean):
         """Pass 1: the last clean row's offset, moved by the drift rate the
         clean rows so far show."""
-        if len(clean) >= 2 and clean[-1][0] - clean[0][0] > 2e6:
+        if len(clean) >= 2 and clean[-1][0] - clean[0][0] > EXTRAPOLATE_MIN_SPAN_US:
             rate = (clean[-1][1] - clean[0][1]) / (clean[-1][0] - clean[0][0])
             return clean[-1][1] + rate * (t - clean[-1][0])
         return clean[-1][1] if clean else off0
@@ -394,11 +450,8 @@ def match_rows(rows: list, event_t: list) -> dict:
     # 1200 ppm is 18 ms off, more than half a pulse period.
     _p, _e, _m, clean1 = walk(extrapolate)
     a, b = off0, 0.0
-    if len(clean1) >= 2 and clean1[-1][0] - clean1[0][0] > 1e6:
-        xs, ys = [c[0] for c in clean1], [c[1] for c in clean1]
-        mx, my = statistics.fmean(xs), statistics.fmean(ys)
-        sxx = sum((x - mx) ** 2 for x in xs)
-        b = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx if sxx > 0 else 0.0
+    if len(clean1) >= 2 and clean1[-1][0] - clean1[0][0] > FIT_MIN_SPAN_US:
+        mx, my, b = _fit_line([c[0] for c in clean1], [c[1] for c in clean1])
         a = my - b * mx
     elif clean1:
         a = statistics.median(c[1] for c in clean1)

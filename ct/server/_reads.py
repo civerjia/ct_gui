@@ -423,7 +423,7 @@ __all__ = [
     "TELEMETRY_MODE_CACHED", "TPS_STATUS_TIMEOUT_S", "TYPE_NAMES", "TcpProtocolClient",
     "ThreadingHTTPServer", "UART_STATUS_NAMES", "_DEAD_LOCK", "_DIAG_CHIPS",
     "_DL_CURRENTS_CACHE", "_DL_LOCK", "_DL_PROGRESS", "_DailySizeRotatingHandler",
-    "_EM_I_FULL_MA", "_HV_DS_CH", "_HV_FULL_V", "_LIVE_PUSH", "_OCP_MA_PER_CODE",
+    "EM_I_FULL_MA", "_HV_DS_CH", "_HV_FULL_V", "_LIVE_PUSH", "_OCP_MA_PER_CODE",
     "_OCP_SENSE_RESISTOR_OHMS", "_ORDER_LOCK", "_SIM_LOCK", "_SIM_STATE",
     "_SINGLE_0X3A_TRUSTED", "_TPS_IOUT_LIMIT_REG", "_cached_entry", "_coerce_bytes",
     "_coerce_int", "_is_read_command", "_le", "_pipeline_reliable", "_popcount",

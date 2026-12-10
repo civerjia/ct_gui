@@ -14,6 +14,8 @@ _base.__all__) or, for CTClient itself, is bound in by _client.py.
 from ._base import *  # noqa: F401,F403
 from typing import TYPE_CHECKING
 
+from ct import hw_scale
+
 if TYPE_CHECKING:   # editors only: at run time _client.py binds CTClient into this module
     from ._client import CTClient
 
@@ -390,8 +392,8 @@ class _HvMixin:
         """
         return self._post("/api/hv/set-i", {"ma": abs(ma)})
 
-    #: mA at wiper 127 on the "ei" DS3502 (= the backend's _EM_I_FULL_MA).
-    EM_I_FULL_MA = 85.7
+    #: mA at wiper DS3502_WIPER_MAX on the "ei" DS3502 (ct.hw_scale, shared with the backend).
+    EM_I_FULL_MA = hw_scale.EM_I_FULL_MA
 
     def read_emission_i_limit(self) -> float | None:
         """The emission current limit in force (mA), read back from the "ei"
@@ -402,9 +404,9 @@ class _HvMixin:
         except Exception:
             return None
         w = r.get("wiper") if r.get("ok") else None
-        if not isinstance(w, (int, float)) or isinstance(w, bool) or not 0 <= w <= 127:
+        if not isinstance(w, (int, float)) or isinstance(w, bool) or not 0 <= w <= hw_scale.DS3502_WIPER_MAX:
             return None
-        return round(w / 127.0 * self.EM_I_FULL_MA, 1)
+        return round(w / hw_scale.DS3502_WIPER_MAX * self.EM_I_FULL_MA, 1)
 
     # ── HV readback (ADS1115) ─────────────────────────────────────────────────
 
