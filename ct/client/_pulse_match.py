@@ -181,6 +181,91 @@ def _place_in_row(ev_idx: list, event_t: list, pulse_t: list, off: float,
     return pairs, sorted(extra)
 
 
+PRECISE_TOL_US = 2000         # per-pulse match window once the records carry the trigger time
+PRECISE_TOL_FRAC = 0.2        # ... and never more than this fraction of the spacing
+PRECISE_MAX_RESID_US = 300    # median |error| above this: the records are not trigger times
+PRECISE_CANDIDATES = 12       # first pulses x first events tried as the starting offset
+
+
+def _match_precise(flat: list, event_t: list, spacing: float) -> dict | None:
+    """Since RP2350 f623325 (2026-12-09) every record's tOn is its trigger's
+    ISR stamp: within ~30 us of the STM32's envelope start once the clocks'
+    rate difference (~0.1 %) is taken out. Then each pulse simply takes the
+    event at its time -- whatever the row structure (rows back to back make
+    one burst the row method cannot split). Walks the pulses in time order,
+    tracking offset and rate from the pairs so far. None when the records do
+    not behave like trigger times (older firmware: loop-time stamps)."""
+    tol = min(PRECISE_TOL_US, PRECISE_TOL_FRAC * spacing)
+    pts = sorted(range(len(flat)), key=lambda i: flat[i][2])
+    best, tried = None, []
+    for pi in pts[:PRECISE_CANDIDATES]:
+        for ej in range(min(PRECISE_CANDIDATES, len(event_t))):
+            off, rate, anchor = event_t[ej] - flat[pi][2], 0.0, None
+            off_start = off
+            pairs, resid, last_j, last_p = {}, [], -1, None
+            for i in pts:
+                p = flat[i][2]
+                want = p + off + (rate * (p - anchor[0]) if anchor else 0.0)
+                # After a long gap the rate may not be known well yet (a short
+                # first row): allow for the clocks parting by up to DRIFT_MAX
+                # since the last pair, never past half a spacing.
+                w = tol if last_p is None else min(0.45 * spacing,
+                                                   tol + DRIFT_MAX * max(0.0, p - last_p))
+                k = bisect.bisect_left(event_t, want)
+                cand = [j for j in (k - 1, k) if 0 <= j < len(event_t) and j > last_j
+                        and abs(event_t[j] - want) <= w]
+                if not cand:
+                    continue
+                j = min(cand, key=lambda jj: abs(event_t[jj] - want))
+                pairs[i] = j
+                resid.append(abs(event_t[j] - want))
+                last_j, last_p = j, p
+                if anchor is None:
+                    anchor = (p, event_t[j] - p)
+                elif p - anchor[0] > 2e5:              # rate from the first pair to this one
+                    rate = ((event_t[j] - p) - anchor[1]) / (p - anchor[0])
+                off = event_t[j] - p - (rate * (p - anchor[0]) if anchor else 0.0)
+            key = (len(pairs), -statistics.median(resid) if resid else 0)
+            tried.append((len(pairs), off_start))
+            if best is None or key > best[0]:
+                best = (key, pairs, resid, off_start)
+    if best is None:
+        return None
+    _key, pairs, resid, off_best = best
+    # One uniform train with events lost at its ends lines up equally well
+    # shifted by a pulse: the clocks have no common zero, so nothing tells the
+    # two apart. Gaps between rows normally do; when they do not, this says
+    # "cannot tell" rather than picking one.
+    if any(n >= len(pairs) and abs(o - off_best) >= 0.5 * spacing for n, o in tried):
+        return {"ambiguous": True}
+    # Re-match once against the straight line through ALL the pairs: an early
+    # pair taken with a wide window (rate not known yet) is decided again with
+    # the final offset and rate.
+    if len(pairs) >= 3:
+        xs = [flat[i][2] for i in pairs]
+        ys = [event_t[j] - flat[i][2] for i, j in pairs.items()]
+        mx, my = statistics.fmean(xs), statistics.fmean(ys)
+        sxx = sum((x - mx) ** 2 for x in xs)
+        rb = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx if sxx > 0 else 0.0
+        re_pairs, re_resid, used = {}, [], set()
+        for i in pts:
+            want = flat[i][2] + my + rb * (flat[i][2] - mx)
+            k = bisect.bisect_left(event_t, want)
+            cand = [j for j in (k - 1, k) if 0 <= j < len(event_t) and j not in used
+                    and abs(event_t[j] - want) <= tol]
+            if cand:
+                j = min(cand, key=lambda jj: abs(event_t[jj] - want))
+                re_pairs[i] = j
+                re_resid.append(abs(event_t[j] - want))
+                used.add(j)
+        if len(re_pairs) >= len(pairs):
+            pairs, resid = re_pairs, re_resid
+    if len(pairs) < MIN_MATCH_FRAC * min(len(flat), len(event_t)) or not resid \
+            or statistics.median(resid) > PRECISE_MAX_RESID_US:
+        return None
+    return {"pairs": pairs, "residual_us": round(statistics.median(resid), 1), "tol_us": tol}
+
+
 def match_rows(rows: list, event_t: list) -> dict:
     """rows: per row, its pulses' tOnUs (run timeline), [] for a row with no
     pulses. event_t: the events' t_us in id order.
@@ -202,6 +287,40 @@ def match_rows(rows: list, event_t: list) -> dict:
         return out
     spacing = _spacing(event_t)
     wins = _windows(rows)
+    if spacing:
+        flat = [(ri, k, t) for ri, r in enumerate(rows) for k, t in enumerate(r)]
+        pm = _match_precise(flat, event_t, spacing)
+        if pm is not None and pm.get("ambiguous"):
+            pm = None          # the row method may still tell (it needs a row that pairs one to one)
+        if pm is not None:
+            pairs = {(flat[i][0], flat[i][1]): j for i, j in pm["pairs"].items()}
+            got = set(pairs)
+            missing = {}
+            for ri, k, _t in flat:
+                if (ri, k) not in got:
+                    missing.setdefault(ri, []).append(k)
+            used = set(pairs.values())
+            unmatched = [j for j in range(len(event_t)) if j not in used]
+            # Where each unmatched event fell: between the pulses around it.
+            by_e = sorted((event_t[j], ri, k) for (ri, k), j in pairs.items())
+            where = {}
+            for j in unmatched:
+                x = bisect.bisect_left(by_e, (event_t[j],))
+                if x < len(by_e):
+                    ri = by_e[x][1]
+                    k0 = min(k for (r2, k) in pairs if r2 == ri)
+                    first_e = pairs[(ri, k0)]
+                    if event_t[j] < event_t[first_e]:
+                        where[j] = {"row": ri, "before_first_us": round(event_t[first_e] - event_t[j])}
+                    else:
+                        where[j] = {"row": ri, "inside_from_first_us": round(event_t[j] - event_t[first_e])}
+                elif by_e:
+                    ri = by_e[-1][1]
+                    where[j] = {"row": ri, "after_last_us": round(event_t[j] - by_e[-1][0])}
+            out.update(ok=True, method="precise", pairs=pairs, missing=missing, unmatched_events=unmatched,
+                       where=where, spacing_us=round(spacing, 1), residual_us=pm["residual_us"])
+            out.pop("why", None)
+            return out
     off = _start_offset(event_t, rows, wins, spacing) if spacing else None
     if spacing is None or off is None or spacing <= 0:
         out["why"] = "no row whose events line up one to one (no starting offset)"
@@ -284,6 +403,6 @@ def match_rows(rows: list, event_t: list) -> dict:
                 best = (d, w)
         if best:
             where[j] = best[1]
-    out.update(ok=True, pairs=pairs, unmatched_events=unmatched, missing=missing, where=where)
+    out.update(ok=True, method="rows", pairs=pairs, unmatched_events=unmatched, missing=missing, where=where)
     out.pop("why", None)
     return out

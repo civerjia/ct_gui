@@ -91,6 +91,52 @@ for key in ("14:39:05", "17:23:18"):
           (m.get("why"), len(m["pairs"]), len(ev), m["missing"].keys()))
 
 
+# 6. Firmware f623325 (tOn = trigger ISR stamp), bench 2026-12-09 HV on: two rows
+#    BACK TO BACK (one burst -- the row method cannot split it): paired pulse by pulse.
+fx = json.loads((Path(__file__).parent / "data" / "pulse_match_f623325_bench.json").read_text())
+m = match_rows(fx["rows"], [e[1] for e in fx["events"]])
+check("f623325 bench, rows back to back: paired pulse by pulse", m["ok"] and m.get("method") == "precise"
+      and m["pairs"] == {(ri, k): ri * 25 + k for ri in range(2) for k in range(25)}
+      and m["residual_us"] < 100, (m.get("method"), m.get("why"), m.get("residual_us")))
+# The old records (loop-time stamps) are NOT taken as trigger times.
+check("old-firmware runs: not 'precise' (rows method)",
+      all(match_rows([r["t_on_us"] for r in RUNS[k]["rows"]], [e[1] for e in RUNS[k]["events"]]).get("method")
+          == "rows" for k in ("13:43:07", "14:11:55", "14:14:03")))
+
+
+def synth_precise(seed, n_rows=12, per=30, period=25980, ppm=-1100, back_to_back=False):
+    rnd = random.Random(seed)
+    rows, ev, t = [], [], 0.0
+    for ri in range(n_rows):
+        r = []
+        for k in range(per):
+            tt = t + k * period
+            r.append(round(tt + rnd.uniform(-20, 20)))
+            ev.append((3e9 + tt * (1 + ppm * 1e-6) + rnd.uniform(-20, 20), (ri, k)))
+        rows.append(r)
+        t += (per - 1) * period + (period if back_to_back else rnd.uniform(1.5e5, 3e6))
+    return rows, ev
+
+
+rows, ev = synth_precise(11, back_to_back=True)
+lost = {(3, 0), (3, 29), (7, 12)}
+ev = [x for x in ev if x[1] not in lost]
+stray_t = [ev[100][0] + 12990, ev[0][0] - 82000, ev[-1][0] + 500000]      # mid-gap, before, after
+ev = sorted(ev + [(t, None) for t in stray_t])
+m = match_rows(rows, [round(x[0]) for x in ev])
+wrong = [key for key, j in m["pairs"].items() if ev[j][1] != key]
+check("precise, back to back, 3 lost + 3 strays: every pair right", m["ok"] and m.get("method") == "precise"
+      and not wrong, (m.get("method"), m.get("why"), wrong[:3]))
+check("...the lost pulses listed, the strays unmatched",
+      {(ri, k) for ri, ks in m["missing"].items() for k in ks} == lost
+      and sorted(ev[j][0] for j in m["unmatched_events"]) == sorted(stray_t), (m["missing"], m["unmatched_events"]))
+check("...the stray before the first pulse is placed there",
+      any(w.get("before_first_us", 0) > 50000 for w in m["where"].values()), m["where"])
+rows, ev = synth_precise(12, n_rows=20, per=5, ppm=1400)          # short rows, 0.15-3 s apart
+m = match_rows(rows, [round(x[0]) for x in ev])
+check("precise, short rows far apart, +1400 ppm: all right", m["ok"] and m.get("method") == "precise"
+      and all(ev[j][1] == key for key, j in m["pairs"].items()) and len(m["pairs"]) == 100, m.get("why"))
+
 # ── synthetic ────────────────────────────────────────────────────────────────
 def synth(n_rows=20, per=50, period=25980, row_gap=1_600_000, jitter=10000, ppm=-1200,
           off=2_700_000_000, seed=1):
@@ -202,6 +248,50 @@ for strays in (False, True):
     # cannot be told from it by time: a few in 100 000 with strays, none without.
     check(f"...wrong pairs: {wrong} of {pairs}", wrong == 0 if not strays else wrong <= pairs * 1e-4,
           (wrong, pairs))
+
+
+
+# Trigger-time records (f623325): 200 random runs -- rows of 1-60 pulses, some
+# back to back, period 8-50 ms, +-1500 ppm, 3 % of events lost, up to 4 strays
+# anywhere within half a period of a real event. A pair is wrong only if a stray
+# fell closer to the slot than its real event (tens of us: not two envelopes).
+def random_precise(seed):
+    rnd = random.Random(seed)
+    period, ppm = rnd.choice([8000, 15000, 25980, 30000, 50000]), rnd.uniform(-1500, 1500)
+    rows, ev, t = [], [], 0.0
+    for _ in range(rnd.randint(1, 25)):
+        if rnd.random() < 0.1:
+            rows.append([])
+            continue
+        n, r = rnd.randint(1, 60), []
+        for k in range(n):
+            tt = t + k * period
+            r.append(round(tt + rnd.uniform(-30, 30)))
+            if rnd.random() > 0.03:
+                ev.append((2e9 + tt * (1 + ppm * 1e-6) + rnd.uniform(-30, 30), (len(rows), k)))
+        rows.append(r)
+        t += (n - 1) * period + (period * rnd.randint(1, 3) if rnd.random() < 0.4 else rnd.uniform(1.5e5, 3e6))
+    for _ in range(rnd.randint(0, 4)):
+        if ev:
+            ev.append((rnd.choice(ev)[0] + rnd.uniform(-0.5, 0.5) * period, None))
+    ev.sort(key=lambda x: x[0])
+    return rows, ev
+
+
+bad, pairs, n_ok = [], 0, 0
+for seed in range(200):
+    rows, ev = random_precise(seed)
+    m = match_rows(rows, [round(x[0]) for x in ev])
+    if not m["ok"]:
+        continue
+    n_ok += 1
+    real = {x[1]: x[0] for x in ev if x[1]}
+    for key, j in m["pairs"].items():
+        pairs += 1
+        if ev[j][1] != key and not (key in real and abs(ev[j][0] - real[key]) < 100):
+            bad.append((seed, key, ev[j][1]))
+check(f"trigger-time records, 200 random runs: {n_ok} paired, {pairs} pairs, no wrong pair "
+      f"except a stray within 100 us of the real event", n_ok >= 190 and not bad, bad[:5])
 
 print(f"\n{'ALL PASS' if not FAILS else f'{len(FAILS)} FAILED: {FAILS}'}")
 raise SystemExit(1 if FAILS else 0)
