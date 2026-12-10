@@ -238,17 +238,28 @@ def _match_precise(flat: list, event_t: list, spacing: float) -> dict | None:
     # "cannot tell" rather than picking one.
     if any(n >= len(pairs) and abs(o - off_best) >= 0.5 * spacing for n, o in tried):
         return {"ambiguous": True}
-    # Re-match once against the straight line through ALL the pairs: an early
-    # pair taken with a wide window (rate not known yet) is decided again with
-    # the final offset and rate.
+    # Re-match once against straight lines through the pairs: an early pair
+    # taken with a wide window (rate not known yet) is decided again with the
+    # final offset and rate. One line PER ROW: the two clocks' rate difference
+    # wanders (~30 ppm within a scan; one line over a 65 s scan was off by up
+    # to 1 ms at its ends, 2026-12-09 21:46), inside a row it is a few tens
+    # of us. A row with too few pairs uses the line through all of them.
     if len(pairs) >= 3:
-        xs = [flat[i][2] for i in pairs]
-        ys = [event_t[j] - flat[i][2] for i, j in pairs.items()]
-        mx, my = statistics.fmean(xs), statistics.fmean(ys)
-        sxx = sum((x - mx) ** 2 for x in xs)
-        rb = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx if sxx > 0 else 0.0
+        def line(items):
+            xs = [flat[i][2] for i, _j in items]
+            ys = [event_t[j] - flat[i][2] for i, j in items]
+            mx, my = statistics.fmean(xs), statistics.fmean(ys)
+            sxx = sum((x - mx) ** 2 for x in xs)
+            rb = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx if sxx > 0 else 0.0
+            return mx, my, rb
+        glob = line(list(pairs.items()))
+        by_row = {}
+        for i, j in pairs.items():
+            by_row.setdefault(flat[i][0], []).append((i, j))
+        lines = {ri: line(it) for ri, it in by_row.items() if len(it) >= 3}
         re_pairs, re_resid, used = {}, [], set()
         for i in pts:
+            mx, my, rb = lines.get(flat[i][0], glob)
             want = flat[i][2] + my + rb * (flat[i][2] - mx)
             k = bisect.bisect_left(event_t, want)
             cand = [j for j in (k - 1, k) if 0 <= j < len(event_t) and j not in used
@@ -264,6 +275,23 @@ def _match_precise(flat: list, event_t: list, spacing: float) -> dict | None:
             or statistics.median(resid) > PRECISE_MAX_RESID_US:
         return None
     return {"pairs": pairs, "residual_us": round(statistics.median(resid), 1), "tol_us": tol}
+
+
+U32 = 1 << 32
+
+
+def unwrap_u32(event_t: list) -> list:
+    """The STM32's event t_us is a 32-bit microsecond count: it wraps every
+    71.6 min (2026-12-09 21:48 a scan's events went 4.29e9 -> 0 at its 21st
+    row, and every pairing by time failed). In id order a step back of more
+    than half the range is a wrap; a smaller step back stays as it is (and is
+    refused below as out of order)."""
+    out, add = [], 0
+    for t in event_t:
+        if out and t + add < out[-1] - U32 // 2:
+            add += U32
+        out.append(t + add)
+    return out
 
 
 def match_rows(rows: list, event_t: list) -> dict:
@@ -282,6 +310,7 @@ def match_rows(rows: list, event_t: list) -> dict:
     if any(t is None for r in rows for t in r) or any(t is None for t in event_t):
         out["why"] = "a pulse or an event has no time"
         return out
+    event_t = unwrap_u32(event_t)
     if any(b < a for a, b in zip(event_t, event_t[1:])):
         out["why"] = "event times not in id order"
         return out

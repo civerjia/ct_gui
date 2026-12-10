@@ -2560,6 +2560,10 @@ class _ScheduleMixin:
                 if len(events) != want or ev["gap_at"] is not None:
                     notes.append(f"{len(events)} measured events for {want} pulses, paired in ORDER "
                                  f"({m.get('why')}): the tail may be misattributed")
+                elif events:
+                    # Same count is no proof: an extra event and a lost one
+                    # shift every pulse between them. Say it was not checked.
+                    notes.append(f"paired in ORDER, not checked by time ({m.get('why')})")
                 k = 0
                 for row in rows:
                     if ev["gap_at"] is not None and k + row["counted"] > ev["gap_at"]:

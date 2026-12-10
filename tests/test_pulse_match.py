@@ -13,7 +13,7 @@ import json
 import random
 from pathlib import Path
 
-from ct.client._pulse_match import match_rows
+from ct.client._pulse_match import match_rows, unwrap_u32
 
 FAILS = []
 
@@ -102,6 +102,28 @@ check("f623325 bench, rows back to back: paired pulse by pulse", m["ok"] and m.g
 check("old-firmware runs: not 'precise' (rows method)",
       all(match_rows([r["t_on_us"] for r in RUNS[k]["rows"]], [e[1] for e in RUNS[k]["events"]]).get("method")
           == "rows" for k in ("13:43:07", "14:11:55", "14:14:03")))
+
+# 7. RP2350 ca45232, 2026-12-09 21:46-21:48, the TUBE-page flow (35 filaments x 50).
+#    21:46:46: one clock line over the 65 s scan is off by up to 1 ms (the rate
+#    wanders) -- the precise re-match must still take it. 21:48:31: the STM32's
+#    32-bit t_us wrapped at row 21 -- unwrapped, it pairs like any other.
+fx7 = json.loads((Path(__file__).parent / "data" / "pulse_match_ca45232_scan.json").read_text())
+for key, run7 in fx7["runs"].items():
+    m = match_rows(run7["rows"], [e[1] for e in run7["events"]])
+    want = {}
+    j = 0
+    for ri, r in enumerate(run7["rows"]):
+        for k in range(len(r)):
+            want[(ri, k)] = j
+            j += 1
+    check(f"ca45232 scan {key}: precise, every pulse its own event", m["ok"] and m.get("method") == "precise"
+          and m["pairs"] == want and m["residual_us"] < 50, (m.get("method"), m.get("why"), m.get("residual_us")))
+check("unwrap_u32: a wrap adds 2^32, a small step back stays",
+      unwrap_u32([4294967000, 100, 200]) == [4294967000, 4294967396, 4294967496]
+      and unwrap_u32([500, 400]) == [500, 400])
+m = match_rows([[0, 30000]], [4294967200, 4294967296 + 29800 - 4294967296])
+check("an event pair across the wrap pairs by time", m["ok"] and len(m["pairs"]) == 2, (m.get("why"), m["pairs"]))
+
 
 
 def synth_precise(seed, n_rows=12, per=30, period=25980, ppm=-1100, back_to_back=False):
