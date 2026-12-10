@@ -42,15 +42,53 @@ RP2350_SOF0 = 0xA5
 RP2350_SOF1 = 0x5A
 """Second start-of-frame byte: 0x5A = RP2350 (ESP32 native 0x5C, STM32 0x5B -- each family its own). source: RP2350 uart_protocol.md. unit: byte."""
 VERSION = 0x01
+"""Protocol version byte (VER) of every frame we send. source: RP2350 uart_protocol.md section 6 (VER, "initially 0x01"). unit: version number."""
 RP2350_MAX_PAYLOAD = 512
 """Largest payload of one RP2350 frame (firmware kUartMaxPayloadLength). source: RP2350 uart_protocol.md. unit: bytes."""
 TPS_OCP_SENSE_RESISTOR_OHMS = 0.015
+"""Current-sense resistor of a TPS55289 board's output-current limit. source: RP2350 include/devices/tps55289_board_constants.h kOcpSenseResistorOhms. unit: ohm."""
 
 FLAG_ACK_REQUIRED = 1 << 0
+"""FLAGS bit 0: the request wants a response frame. source: RP2350 uart_protocol.md section 8.2. unit: bit mask."""
 FLAG_IS_RESPONSE = 1 << 1
+"""FLAGS bit 1: the frame is a controller response. source: RP2350 uart_protocol.md section 8.2. unit: bit mask."""
 FLAG_IS_ERROR = 1 << 2
+"""FLAGS bit 2: the response is an error response. source: RP2350 uart_protocol.md section 8.2. unit: bit mask."""
 FLAG_IS_EVENT = 1 << 3
+"""FLAGS bit 3: the frame is an unsolicited event packet. source: RP2350 uart_protocol.md section 8.2. unit: bit mask."""
 FLAG_TARGET_IS_SINGLE_BOARD = 1 << 4
+"""FLAGS bit 4: the request uses the compact single-board form. source: RP2350 uart_protocol.md section 8.2. unit: bit mask."""
+
+BYTE_MASK = 0xFF
+"""Mask of one byte: wire fields are truncated to it with `&`. source: RP2350 uart_protocol.md section 6 (every header field is whole bytes). unit: bit mask."""
+U16_MASK = 0xFFFF
+"""Mask of an unsigned 16-bit wire field. source: RP2350 uart_protocol.md section 6 (LEN, CRC are 16 bit). unit: bit mask."""
+U32_MASK = 0xFFFFFFFF
+"""Mask of an unsigned 32-bit wire field. source: RP2350 uart_protocol.md (u32 payload fields). unit: bit mask."""
+BYTE_BITS = 8
+"""Bits in one byte. source: definition of the byte. unit: bits."""
+BOARD_MASK_BYTES = 8
+"""Bytes of a per-channel board mask: one byte per channel, bit = mux port, 8 channels. source: RP2350 uart_protocol.md section 9.1. unit: bytes."""
+CRC16_POLY = 0x1021
+"""CRC-16/CCITT-FALSE polynomial. source: RP2350 uart_protocol.md section 7. unit: bit mask."""
+CRC16_INIT = 0xFFFF
+"""CRC-16/CCITT-FALSE initial value. source: RP2350 uart_protocol.md section 7. unit: bit mask."""
+CRC16_TOP_BIT = 0x8000
+"""Most significant bit of the 16-bit CRC register (shifted out each step). source: CRC-16 definition, RP2350 uart_protocol.md section 7. unit: bit mask."""
+FRAME_SOF_LEN = 2
+"""Start-of-frame bytes (SOF0, SOF1) in front of the header. source: RP2350 uart_protocol.md section 6. unit: bytes."""
+FRAME_CRC_LEN = 2
+"""CRC field at the end of a frame. source: RP2350 uart_protocol.md section 6. unit: bytes."""
+FRAME_HEADER = struct.Struct("<BBBBH")
+"""Frame header after the SOF bytes: VER, TYPE, FLAGS, SEQ (u8 each), LEN (u16 little endian). source: RP2350 uart_protocol.md section 6. unit: bytes (6)."""
+FRAME_PREFIX_LEN = FRAME_SOF_LEN + FRAME_HEADER.size
+"""SOF bytes plus header: the payload starts this far into a frame. source: RP2350 uart_protocol.md section 6. unit: bytes."""
+BRIDGE_PORT = 3333
+"""TCP port of the ESP32 bridge that relays the RP2350 UART frames. source: ESP32 include/config.h kTcpPort. unit: TCP port."""
+MS_PER_S = 1000.0
+"""Milliseconds per second. source: SI. unit: ms/s."""
+US_PER_S = 1_000_000
+"""Microseconds per second. source: SI. unit: us/s."""
 
 
 TYPE_NAMES = {
@@ -129,6 +167,7 @@ TYPE_NAMES = {
     0x5D: "HV_SCHED_CLEAR_EVENT_LOG",
     0x5E: "HV_SCHED_CLEAR_ERRORS",
 }
+"""Frame TYPE code to command/event name. source: RP2350 uart_protocol.md section 11 (packet types) and sections 12-17A. unit: name by type code."""
 
 
 STATUS_NAMES = {
@@ -151,6 +190,7 @@ STATUS_NAMES = {
     0x10: "INTERNAL_ERROR",
     0x11: "STATE_CONFLICT",
 }
+"""Response status byte to name. source: RP2350 uart_protocol.md section 10 (status codes). unit: name by status code."""
 
 
 SCHEDULE_STATE_NAMES = {
@@ -160,6 +200,7 @@ SCHEDULE_STATE_NAMES = {
     3: "Complete",
     4: "Fault",
 }
+"""HV schedule state code to name. source: RP2350 uart_protocol.md section 17.8 (HV_SCHED_GET_STATUS). unit: name by state code."""
 
 
 SCHEDULE_REJECT_REASONS = {
@@ -170,6 +211,7 @@ SCHEDULE_REJECT_REASONS = {
     4: "InvalidEntry",
     5: "PulseBelowMin",
 }
+"""HV_SCHED_ARM reject reason code to name. source: RP2350 uart_protocol.md section 17.9 (HV_SCHED_ARM). unit: name by reason code."""
 
 
 SCHEDULE_VERIFY_MODES = {
@@ -178,18 +220,19 @@ SCHEDULE_VERIFY_MODES = {
     2: "PRE_POST_LEVEL",
     3: "NONE",
 }
+"""HV schedule entry verify mode to name. source: RP2350 uart_protocol.md section 17.2 (HV_SCHED_GET_ENTRY). unit: name by mode code."""
 
 
 def decode_u16(payload: bytes, offset: int) -> int:
-    return payload[offset] | (payload[offset + 1] << 8)
+    return payload[offset] | (payload[offset + 1] << BYTE_BITS)
 
 
 def decode_u32(payload: bytes, offset: int) -> int:
     return (
         payload[offset]
-        | (payload[offset + 1] << 8)
-        | (payload[offset + 2] << 16)
-        | (payload[offset + 3] << 24)
+        | (payload[offset + 1] << BYTE_BITS)
+        | (payload[offset + 2] << (2 * BYTE_BITS))
+        | (payload[offset + 3] << (3 * BYTE_BITS))
     )
 
 
@@ -206,30 +249,30 @@ def u32(value: int) -> bytes:
 
 
 def parse_mask(mask_value: Any) -> bytes:
-    if isinstance(mask_value, (bytes, bytearray)) and len(mask_value) == 8:
+    if isinstance(mask_value, (bytes, bytearray)) and len(mask_value) == BOARD_MASK_BYTES:
         return bytes(mask_value)
-    if isinstance(mask_value, list) and len(mask_value) == 8:
-        return bytes(int(v) & 0xFF for v in mask_value)
+    if isinstance(mask_value, list) and len(mask_value) == BOARD_MASK_BYTES:
+        return bytes(int(v) & BYTE_MASK for v in mask_value)
     if isinstance(mask_value, str):
         parts = [part.strip() for part in mask_value.replace(",", " ").split() if part.strip()]
-        if len(parts) != 8:
+        if len(parts) != BOARD_MASK_BYTES:
             raise ValueError("board mask string must contain 8 bytes")
-        return bytes(int(part, 0) & 0xFF for part in parts)
+        return bytes(int(part, 0) & BYTE_MASK for part in parts)
     raise ValueError("board mask must be an 8-byte list or string")
 
 
 def all_boards_mask() -> list[int]:
-    return [0xFF] * 8
+    return [BYTE_MASK] * BOARD_MASK_BYTES
 
 
 def single_board_mask(channel: int, mux_port: int) -> list[int]:
-    mask = [0] * 8
+    mask = [0] * BOARD_MASK_BYTES
     mask[channel] = 1 << mux_port
     return mask
 
 
 def popcount8(value: int) -> int:
-    value &= 0xFF
+    value &= BYTE_MASK
     count = 0
     while value:
         count += value & 1
@@ -242,14 +285,14 @@ def count_mask_bits(mask: list[int]) -> int:
 
 
 def crc16_ccitt_false(data: bytes) -> int:
-    crc = 0xFFFF
+    crc = CRC16_INIT
     for byte in data:
-        crc ^= byte << 8
-        for _ in range(8):
-            if crc & 0x8000:
-                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+        crc ^= byte << BYTE_BITS
+        for _ in range(BYTE_BITS):
+            if crc & CRC16_TOP_BIT:
+                crc = ((crc << 1) ^ CRC16_POLY) & U16_MASK
             else:
-                crc = (crc << 1) & 0xFFFF
+                crc = (crc << 1) & U16_MASK
     return crc
 
 
@@ -262,18 +305,12 @@ class Frame:
     payload: bytes
 
     def encode(self) -> bytes:
-        header = bytes(
-            [
-                self.version,
-                self.type,
-                self.flags,
-                self.seq,
-                len(self.payload) & 0xFF,
-                (len(self.payload) >> 8) & 0xFF,
-            ]
+        header = FRAME_HEADER.pack(
+            self.version, self.type, self.flags, self.seq, len(self.payload) & U16_MASK
         )
         crc = crc16_ccitt_false(header + self.payload)
-        return bytes([RP2350_SOF0, RP2350_SOF1]) + header + self.payload + crc.to_bytes(2, "little")
+        return (bytes([RP2350_SOF0, RP2350_SOF1]) + header + self.payload
+                + crc.to_bytes(FRAME_CRC_LEN, "little"))
 
 
 class FrameParser:
@@ -284,7 +321,7 @@ class FrameParser:
         self.buffer.extend(data)
         frames: list[Frame] = []
         while True:
-            if len(self.buffer) < 8:
+            if len(self.buffer) < FRAME_PREFIX_LEN:
                 return frames
             sof = self.buffer.find(bytes([RP2350_SOF0, RP2350_SOF1]))
             if sof < 0:
@@ -292,30 +329,28 @@ class FrameParser:
                 return frames
             if sof > 0:
                 del self.buffer[:sof]
-            if len(self.buffer) < 8:
+            if len(self.buffer) < FRAME_PREFIX_LEN:
                 return frames
-            version = self.buffer[2]
-            ftype = self.buffer[3]
-            flags = self.buffer[4]
-            seq = self.buffer[5]
-            length = self.buffer[6] | (self.buffer[7] << 8)
+            version, ftype, flags, seq, length = FRAME_HEADER.unpack_from(
+                self.buffer, FRAME_SOF_LEN)
             if length > RP2350_MAX_PAYLOAD:
-                del self.buffer[:2]
+                del self.buffer[:FRAME_SOF_LEN]
                 continue
-            total = 2 + 6 + length + 2
+            total = FRAME_PREFIX_LEN + length + FRAME_CRC_LEN
             if len(self.buffer) < total:
                 return frames
-            payload = bytes(self.buffer[8 : 8 + length])
-            expected = int.from_bytes(self.buffer[8 + length : total], "little")
-            actual = crc16_ccitt_false(bytes(self.buffer[2 : 8 + length]))
+            payload = bytes(self.buffer[FRAME_PREFIX_LEN : FRAME_PREFIX_LEN + length])
+            expected = int.from_bytes(self.buffer[FRAME_PREFIX_LEN + length : total], "little")
+            actual = crc16_ccitt_false(bytes(self.buffer[FRAME_SOF_LEN : FRAME_PREFIX_LEN + length]))
             if actual == expected:
                 frames.append(Frame(version, ftype, flags, seq, payload))
                 del self.buffer[:total]
             else:
-                del self.buffer[:2]
+                del self.buffer[:FRAME_SOF_LEN]
 
 
 LOW_PRIORITY_ATTR = "ct_low_priority"
+"""Thread attribute that marks a background thread whose requests yield to every other request. source: design choice (see mark_low_priority). unit: attribute name."""
 
 
 def mark_low_priority() -> None:
@@ -360,14 +395,136 @@ class _PriorityLock:
         return False
 
 
-#: Timeouts in a row on one link before the RP2350 parser resync is sent, and
-#: how many zero bytes it is: the parser's largest payload (512) + 2 CRC + slack.
 RESYNC_AFTER_TIMEOUTS = 2
+"""Timeouts in a row on one link before the RP2350 parser resync is sent. source: design choice (2026-10-07 incident, see consecutive_timeouts). unit: timeouts."""
 RESYNC_FILL = 520
-#: How long one request may hold its link while waiting for its reply. A
-#: normal reply takes 20-200 ms; after this the request waits on WITHOUT the
-#: link, so one lost reply no longer stalls every other request behind it.
+"""Zero bytes sent to resync the RP2350 parser: its largest payload (512) + 2 CRC + slack. source: RP2350 uart_protocol.md section 6 (LEN up to 512) and section 19 (parser rules). unit: bytes."""
 LINK_HOLD_S = 0.25
+"""How long one request may hold its link while waiting for its reply. A normal reply takes 20-200 ms; after this the request waits on WITHOUT the link, so one lost reply no longer stalls every other request behind it. source: design choice (measured 20-200 ms replies, 2026-10-07 queue waits). unit: s."""
+TIMINGS_KEPT = 400
+"""Per-request timing rows a link client keeps for timing_summary(). source: design choice. unit: rows."""
+FRAME_LOG_KEPT = 200
+"""Decoded tx/rx frames and events a link client keeps for the GUI log. source: design choice. unit: frames."""
+CONNECT_TIMEOUT_S = 4.0
+"""TCP connect timeout to a bridge. source: design choice. unit: s."""
+READ_POLL_TIMEOUT_S = 0.05
+"""Socket read timeout of the reader loop (mirrors the serial client's 50 ms read timeout). source: design choice. unit: s."""
+THREAD_JOIN_TIMEOUT_S = 0.2
+"""How long disconnect() waits for the reader thread. source: design choice. unit: s."""
+REQUEST_TIMEOUT_S = 1.0
+"""Default time to wait for one request's response. source: design choice (uart_protocol.md section 18 recommends 100-2000 ms per command class). unit: s."""
+TIMING_WINDOW_S = 60.0
+"""Default window of timing_summary(). source: design choice. unit: s."""
+PERCENTILE_P95 = 0.95
+"""Quantile of the 95th percentile in timing_summary(). source: definition of the 95th percentile. unit: fraction."""
+SLOWEST_TYPES_SHOWN = 5
+"""Frame types listed as slowest in timing_summary(). source: design choice. unit: types."""
+PIPELINE_WINDOW = 8
+"""Default number of frames in flight in send_pipeline(). source: design choice (measured, ct-gui-send-pipeline-slow-link). unit: frames."""
+PIPELINE_TIMEOUT_S = 2.5
+"""Default per-frame timeout in send_pipeline(). source: design choice. unit: s."""
+SOCKET_RECV_BYTES = 4096
+"""Bytes read from a bridge socket per recv(). source: design choice. unit: bytes."""
+
+
+CHANNEL_COUNT = 8
+"""Channels of an RP2350 controller (channel 0..7), also bits per board-mask byte (mux port 0..7). source: RP2350 uart_protocol.md section 9.1. unit: channels."""
+
+
+def _plane_end(planes: int) -> int:
+    """Payload offset just past `planes` board-mask planes that follow the status byte."""
+    return 1 + planes * BOARD_MASK_BYTES
+
+
+def _mask_planes(payload: bytes, labels: list[str]) -> dict[str, list[int]]:
+    """Split the board-mask planes that follow the status byte into {label: [8 bytes]}."""
+    return {
+        label: list(payload[_plane_end(i) : _plane_end(i + 1)])
+        for i, label in enumerate(labels)
+    }
+
+
+_PRESENT_SINGLE = struct.Struct("<xBB7?")
+"""CH_GET_PRESENT single-board reply: status, channel, mux port, 7 presence flags. source: RP2350 uart_protocol.md section 14.6. unit: bytes (10)."""
+_PRESENT_FLAG_LABELS = ("mux_present", "tps_present", "ina_present", "enable_io_present",
+                        "fault_io_present", "iso_io_present", "hv_io_present")
+"""Names of the 7 presence flags of CH_GET_PRESENT in wire order. source: RP2350 uart_protocol.md section 14.6. unit: names."""
+_PRESENT_MASK_LABELS = ["targeted_mask", "mux_present_mask", "tps_present_mask", "ina_present_mask",
+                        "enable_io_present_mask", "fault_io_present_mask", "iso_io_present_mask",
+                        "hv_io_present_mask"]
+"""Names of the 8 board-mask planes of the multi-board CH_GET_PRESENT reply. source: RP2350 uart_protocol.md section 14.6. unit: names."""
+_TCA_SELF_TEST_LABELS = ["targeted_mask", "enable_toggle_mask", "iso_toggle_mask",
+                         "fault_live_mask", "hv_live_mask"]
+"""Names of the board-mask planes of CH_TCA9554_SELF_TEST (outputs_tested byte follows). source: RP2350 src/uart/uart_protocol_service.cpp handleChTca9554SelfTest_. unit: names."""
+_TCA_CHIP = struct.Struct("<BBBBB")
+"""One TCA9554 record of CH_READ_TCA9554: config, input, output, polarity, okMask. source: RP2350 src/uart/uart_protocol_service.cpp handleChReadTca9554_. unit: bytes (5)."""
+_TCA_CHIP_NAMES = ("enable", "fault", "iso", "hv")
+"""TCA9554 chips of one channel in CH_READ_TCA9554 wire order. source: RP2350 src/uart/uart_protocol_service.cpp handleChReadTca9554_ (kChips). unit: names."""
+_TCA_CHANNEL_BYTES = len(_TCA_CHIP_NAMES) * _TCA_CHIP.size
+"""Bytes of one channel in CH_READ_TCA9554: 4 chips x 5 bytes. source: RP2350 src/uart/uart_protocol_service.cpp handleChReadTca9554_. unit: bytes."""
+_DIAG_CHIP_LABELS = ("mux", "tps", "ina", "enable_io", "fault_io", "iso_io", "hv_io")
+"""Chips probed by CH_GET_DIAGNOSIS in wire order. source: RP2350 src/uart/uart_protocol_service.cpp handleChGetDiagnosis_. unit: names."""
+_DIAG_PLANES = ("addr", "reg", "op")
+"""Probe stages of CH_GET_DIAGNOSIS: address ACK, register read, operational. source: RP2350 src/uart/uart_protocol_service.cpp handleChGetDiagnosis_. unit: names."""
+_DIAG_MASK_SUFFIXES = ("_addr_mask", "_reg_mask", "_op_mask")
+"""Name suffixes of the multi-board CH_GET_DIAGNOSIS planes, one per probe stage. source: RP2350 src/uart/uart_protocol_service.cpp handleChGetDiagnosis_. unit: names."""
+_DIAG_SINGLE = struct.Struct(f"<xBB{len(_DIAG_PLANES) * len(_DIAG_CHIP_LABELS)}?")
+"""CH_GET_DIAGNOSIS single-board reply: status, channel, mux port, 3 stages x 7 chip flags. source: RP2350 src/uart/uart_protocol_service.cpp handleChGetDiagnosis_. unit: bytes (24)."""
+_BITMAP_LABELS = ["targeted_mask", "iso_enable_mask", "tps_enable_mask", "tps_fault_mask",
+                  "hv_overcurrent_mask"]
+"""Names of the board-mask planes of CH_GET_BOARD_BITMAPS. source: RP2350 uart_protocol.md section 14.7. unit: names."""
+_INA_SINGLE = struct.Struct("<xBB?HH")
+"""CH_GET_INA219 single-board reply: status, channel, mux port, present, bus mV (u16), current mA (u16). source: RP2350 uart_protocol.md section 14.5. unit: bytes (8)."""
+_INA_ENTRY = struct.Struct("<BB?HH")
+"""One entry of the paged CH_GET_INA219 reply: channel, mux port, present, bus mV, current mA. source: RP2350 uart_protocol.md section 14.5. unit: bytes (7)."""
+_CACHED_SINGLE_HEAD = struct.Struct("<xBBBh")
+"""CH_GET_CACHED_CURRENTS single-board reply up to the measured current: status, channel, mux, mode, measured mA (s16); the target mA (u16) follows when present. source: RP2350 uart_protocol.md section 17A.1. unit: bytes (6)."""
+_CACHED_ENTRY = struct.Struct("<BBBhH")
+"""One entry of the paged CH_GET_CACHED_CURRENTS reply: channel, mux, mode, measured mA (s16), target mA (u16). source: RP2350 uart_protocol.md section 17A.1. unit: bytes (7)."""
+_TPS_SINGLE = struct.Struct("<xBB????")
+"""CH_GET_TPS_STATUS single-board reply: status, channel, mux, present, enabled, fault active, HV overcurrent active. source: RP2350 uart_protocol.md section 14.4. unit: bytes (7)."""
+_TPS_ENTRY = struct.Struct("<BB????BBH")
+"""One entry of CH_GET_TPS_STATUS_PAGE: channel, mux, present, enabled, fault, hv overcurrent, raw status, operating mode, requested mV (u16). source: RP2350 uart_protocol.md section 14.4a. unit: bytes (10)."""
+_TPS_REG = struct.Struct("<xBBBBH")
+"""CH_READ/WRITE_TPS_REGISTER reply: status, channel, mux, register, width in bytes, value (u16). source: RP2350 uart_protocol.md sections 14.4c, 14.4d. unit: bytes (7)."""
+_INA_REG = struct.Struct("<xBBBH")
+"""CH_READ/WRITE_INA219_REGISTER reply: status, channel, mux, register, value (u16). source: RP2350 uart_protocol.md sections 14.5a, 14.5b. unit: bytes (6)."""
+_PGA_SINGLE = struct.Struct("<xBB?B")
+"""CH_SET_INA219_PGA single-board reply: status, channel, mux, applied, pga code. source: RP2350 uart_protocol.md section 14.5c. unit: bytes (5)."""
+_PGA_MASK_LABELS = ["targeted_mask", "applied_mask", "failed_mask"]
+"""Names of the board-mask planes of the multi-board CH_SET_INA219_PGA reply (pga code byte follows). source: RP2350 uart_protocol.md section 14.5c. unit: names."""
+_HV_BYTES_LABELS = ["desired", "feedback"]
+"""Names of the two 8-byte planes of HV_GET_ALL_BYTES (desired, feedback). source: RP2350 uart_protocol.md section 13.4. unit: names."""
+_HV_PULSE_LABELS = ["applied_mask", "on_error_mask", "off_error_mask"]
+"""Names of the board-mask planes of the HV_PULSE reply (measured width u32 follows). source: RP2350 uart_protocol.md section 13.7. unit: names."""
+_SCHED_CAPS = struct.Struct("<xBBBH6HIB")
+"""HV_SCHED_GET_CAPS reply: status, max entries, entry size, event record size, event log depth, 3 min verified pulse us, 3 latch latency us (u16 each), max run duration us (u32), feature bits. source: RP2350 uart_protocol.md section 17.1. unit: bytes (23)."""
+_SCHED_ENTRY = struct.Struct("<xBBIIIHHB3B?")
+"""HV_SCHED_GET_ENTRY reply: status, channel, bit, start delay us, on us, off us (u32), repeat, tolerance us (u16), verify mode, 3 reserved bytes, enabled. source: RP2350 uart_protocol.md section 17.2. unit: bytes (24)."""
+_SCHED_STATUS = struct.Struct("<xBI8s8s8sHI")
+"""HV_SCHED_GET_STATUS reply: status, state, t since start us (u32), active / on-error / off-error masks (8 bytes each), event log fill (u16), next sequence (u32). source: RP2350 uart_protocol.md section 17.8. unit: bytes (36)."""
+_SCHED_START = struct.Struct("<xI8s8s")
+"""HV_SCHED_START reply: status, start time us since boot (u32), active mask, rejected mask (8 bytes each). source: RP2350 uart_protocol.md section 17.10. unit: bytes (21)."""
+_SCHED_STOP_LABELS = ["active_mask_after", "on_error_mask", "off_error_mask"]
+"""Names of the board-mask planes of the HV_SCHED_STOP reply. source: RP2350 uart_protocol.md section 17.11. unit: names."""
+_EVENT_LOG_HEAD = struct.Struct("<xIH")
+"""HV_SCHED_GET_EVENT_LOG reply head: status, next sequence (u32), returned entries (u16). source: RP2350 uart_protocol.md section 17.13. unit: bytes (7)."""
+_EVENT_LOG_ENTRY = struct.Struct("<IIIBBBBBBxx")
+"""One HV schedule event record: seq, t_pre us, t_post us (u32), channel, bit, edge dir, pre bit, post bit, flags, 2 pad bytes. source: RP2350 uart_protocol.md section 17.13. unit: bytes (20)."""
+_SCHED_CLEAR_LABELS = ["cleared_mask", "on_error_mask_after", "off_error_mask_after"]
+"""Names of the board-mask planes of the HV_SCHED_CLEAR_ERRORS reply. source: RP2350 uart_protocol.md section 17.15. unit: names."""
+_EVT_SCHED_STATE = struct.Struct("<BBIB")
+"""EVENT_SCHEDULE_STATE payload: old state, new state, t since boot ms (u32), trigger. source: RP2350 uart_protocol.md section 16.5. unit: bytes (7)."""
+_EVT_SCHED_COMPLETE = struct.Struct("<I8s8s")
+"""EVENT_SCHEDULE_COMPLETE payload: t since start us (u32), completed mask, error mask (8 bytes each). source: RP2350 uart_protocol.md section 16.6. unit: bytes (20)."""
+_EVT_SCHED_ERROR = struct.Struct("<BBBII")
+"""EVENT_SCHEDULE_ERROR payload: channel, bit, kind, t since start us (u32), seq (u32). source: RP2350 uart_protocol.md section 16.7. unit: bytes (11)."""
+_EVT_TELEMETRY_HEAD = struct.Struct("<B8sBBB8sB")
+"""EVENT_TELEMETRY head: mode, board mask (8), cycle id, total entries, page start, HV feedback (8), returned entries. source: RP2350 uart_protocol.md section 16.4. unit: bytes (21)."""
+_EVT_TELEMETRY_ENTRY = struct.Struct("<BBHH")
+"""One EVENT_TELEMETRY entry: channel, mux, bus mV (u16), current mA (u16). source: RP2350 uart_protocol.md section 16.4. unit: bytes (6)."""
+_EVT_HEARTBEAT = struct.Struct("<IBBB")
+"""EVENT_HEARTBEAT payload: device uptime ms (u32), app state, fault bits, schedule state. source: RP2350 uart_protocol.md section 16.7a. unit: bytes (7)."""
 
 
 class TcpProtocolClient:
@@ -389,7 +546,7 @@ class TcpProtocolClient:
         # board monitor, the PING, a schedule op) and how long the controller
         # took to ANSWER once it was sent. A slow fire is one or the other, and
         # they need opposite fixes. (monotonic t, type, wait_ms, rtt_ms, ok)
-        self.timings: deque = deque(maxlen=400)
+        self.timings: deque = deque(maxlen=TIMINGS_KEPT)
         # Parser resync. The RP2350's frame parser has no inter-byte timeout:
         # a frame that lost bytes in transit leaves it reading the NEXT frames
         # as payload (up to 512 bytes) before the CRC fails, and on a quiet
@@ -405,8 +562,8 @@ class TcpProtocolClient:
         self._reader_thread: threading.Thread | None = None
         self._running = False
         self._parser = FrameParser()
-        self._history: deque[dict[str, Any]] = deque(maxlen=200)
-        self._events: deque[dict[str, Any]] = deque(maxlen=200)
+        self._history: deque[dict[str, Any]] = deque(maxlen=FRAME_LOG_KEPT)
+        self._events: deque[dict[str, Any]] = deque(maxlen=FRAME_LOG_KEPT)
         self._latest: dict[str, Any] = {
             "info": None,
             "status": None,
@@ -423,7 +580,7 @@ class TcpProtocolClient:
         self._controller_responsive: bool = False
         self._last_controller_rx_ts: float | None = None
 
-    def connect(self, host: str, port: int = 3333, connect_timeout: float = 4.0) -> None:
+    def connect(self, host: str, port: int = BRIDGE_PORT, connect_timeout: float = CONNECT_TIMEOUT_S) -> None:
         self.disconnect()
         self._parser = FrameParser()
         self._transport_error = None
@@ -433,7 +590,7 @@ class TcpProtocolClient:
         # Short read timeout gives the reader loop a regular chance to notice
         # disconnect/shutdown requests without blocking indefinitely. Mirrors
         # the serial client's 50 ms read timeout.
-        sock.settimeout(0.05)
+        sock.settimeout(READ_POLL_TIMEOUT_S)
         # Small writes should leave promptly — framing is complete per send.
         with suppress(OSError):
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -457,7 +614,7 @@ class TcpProtocolClient:
         thread = self._reader_thread
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             with suppress(RuntimeError):      # join() raises only that
-                thread.join(timeout=0.2)
+                thread.join(timeout=THREAD_JOIN_TIMEOUT_S)
         self._reader_thread = None
         self._host = None
         self._port = None
@@ -489,7 +646,7 @@ class TcpProtocolClient:
         frame_type: int,
         payload: bytes = b"",
         flags: int = 0,
-        timeout: float = 1.0,
+        timeout: float = REQUEST_TIMEOUT_S,
     ) -> dict[str, Any]:
         sock = self._socket
         if not self.connected or sock is None:
@@ -501,8 +658,8 @@ class TcpProtocolClient:
         try:
             t_sent = time.monotonic()
             with self._lock:
-                seq = self._seq & 0xFF
-                self._seq = (self._seq + 1) & 0xFF
+                seq = self._seq & BYTE_MASK
+                self._seq = (self._seq + 1) & BYTE_MASK
                 full_flags = FLAG_ACK_REQUIRED | (flags & FLAG_TARGET_IS_SINGLE_BOARD)
                 frame = Frame(VERSION, frame_type, full_flags, seq, payload)
                 queue: Queue[Frame] = Queue(maxsize=1)
@@ -532,16 +689,16 @@ class TcpProtocolClient:
                     response = queue.get(timeout=max(0.0, timeout - (time.monotonic() - t_sent)))
                 except Empty as exc:
                     self._pending.pop(key, None)
-                    self.timings.append((t_sent, frame_type, (t_sent - t_queue) * 1000.0,
-                                         (time.monotonic() - t_sent) * 1000.0, False))
+                    self.timings.append((t_sent, frame_type, (t_sent - t_queue) * MS_PER_S,
+                                         (time.monotonic() - t_sent) * MS_PER_S, False))
                     self.consecutive_timeouts += 1
                     if self.consecutive_timeouts >= RESYNC_AFTER_TIMEOUTS:
                         self._resync_flush()
                     raise TimeoutError(
                         f"Timed out waiting for response to {TYPE_NAMES.get(frame_type, hex(frame_type))}"
                     ) from exc
-            self.timings.append((t_sent, frame_type, (t_sent - t_queue) * 1000.0,
-                                 (time.monotonic() - t_sent) * 1000.0, True))
+            self.timings.append((t_sent, frame_type, (t_sent - t_queue) * MS_PER_S,
+                                 (time.monotonic() - t_sent) * MS_PER_S, True))
             self.consecutive_timeouts = 0
             decoded = self._decode_frame(response)
             self._update_latest(decoded)
@@ -569,7 +726,7 @@ class TcpProtocolClient:
         except OSError:
             pass
 
-    def timing_summary(self, window_s: float = 60.0) -> dict:
+    def timing_summary(self, window_s: float = TIMING_WINDOW_S) -> dict:
         """Request timing over the last `window_s`: queue wait and answer time,
         median / 95th percentile / max, plus timeouts, and the slowest frame
         types by answer time. None fields when nothing was sent."""
@@ -588,18 +745,18 @@ class TcpProtocolClient:
         for r in rows:
             by_type.setdefault(r[1], []).append(r[3])
         slow = sorted(((TYPE_NAMES.get(t, hex(t)), round(max(v), 1), len(v))
-                       for t, v in by_type.items()), key=lambda x: -x[1])[:5]
+                       for t, v in by_type.items()), key=lambda x: -x[1])[:SLOWEST_TYPES_SHOWN]
         return {"window_s": window_s, "requests": len(rows),
                 "timeouts": sum(1 for r in rows if not r[4]),
                 "resync_flushes": self.resync_flushes,
-                "wait_ms": {"p50": pct(waits, 0.5), "p95": pct(waits, 0.95),
+                "wait_ms": {"p50": pct(waits, 0.5), "p95": pct(waits, PERCENTILE_P95),
                             "max": round(max(waits), 1) if waits else None},
                 "answer_ms": {"avg": round(sum(ok_rtts) / len(ok_rtts), 1) if ok_rtts else None,
-                              "p50": pct(rtts, 0.5), "p95": pct(rtts, 0.95),
+                              "p50": pct(rtts, 0.5), "p95": pct(rtts, PERCENTILE_P95),
                               "max": round(max(rtts), 1) if rtts else None},
                 "slowest_types": [{"type": n, "max_ms": m, "count": c} for n, m, c in slow]}
 
-    def send_pipeline(self, requests, window: int = 8, timeout: float = 2.5,
+    def send_pipeline(self, requests, window: int = PIPELINE_WINDOW, timeout: float = PIPELINE_TIMEOUT_S,
                       on_progress=None):
         """Send many ACK'd frames with up to `window` in flight at once, so the
         per-frame round-trip latencies overlap instead of serializing. `requests`
@@ -620,8 +777,8 @@ class TcpProtocolClient:
                 while len(inflight) < max(1, window) and nxt < n:
                     ft, payload, flags = requests[nxt]
                     with self._lock:
-                        seq = self._seq & 0xFF
-                        self._seq = (self._seq + 1) & 0xFF
+                        seq = self._seq & BYTE_MASK
+                        self._seq = (self._seq + 1) & BYTE_MASK
                         full_flags = FLAG_ACK_REQUIRED | (flags & FLAG_TARGET_IS_SINGLE_BOARD)
                         frame = Frame(VERSION, ft, full_flags, seq, payload)
                         q: Queue[Frame] = Queue(maxsize=1)
@@ -654,7 +811,7 @@ class TcpProtocolClient:
             if sock is None:
                 return
             try:
-                data = sock.recv(4096)
+                data = sock.recv(SOCKET_RECV_BYTES)
             except socket.timeout:
                 continue
             except (OSError, ConnectionError) as exc:
@@ -722,144 +879,79 @@ class TcpProtocolClient:
         type_name = decoded["type"]
 
         if type_name in {"CH_GET_PRESENT", "CH_RESET_MUX"} and ok:
-            if single and len(payload) >= 10:
+            if single and len(payload) >= _PRESENT_SINGLE.size:
+                ch, mux, *present = _PRESENT_SINGLE.unpack_from(payload)
                 decoded["decoded"] = {
-                    "channel": payload[1],
-                    "mux_port": payload[2],
-                    "mux_present": bool(payload[3]),
-                    "tps_present": bool(payload[4]),
-                    "ina_present": bool(payload[5]),
-                    "enable_io_present": bool(payload[6]),
-                    "fault_io_present": bool(payload[7]),
-                    "iso_io_present": bool(payload[8]),
-                    "hv_io_present": bool(payload[9]),
+                    "channel": ch,
+                    "mux_port": mux,
+                    **dict(zip(_PRESENT_FLAG_LABELS, present)),
                 }
-            elif len(payload) >= 1 + 8 * 8:
-                labels = [
-                    "targeted_mask",
-                    "mux_present_mask",
-                    "tps_present_mask",
-                    "ina_present_mask",
-                    "enable_io_present_mask",
-                    "fault_io_present_mask",
-                    "iso_io_present_mask",
-                    "hv_io_present_mask",
-                ]
-                decoded["decoded"] = {
-                    label: list(payload[1 + i * 8 : 1 + (i + 1) * 8])
-                    for i, label in enumerate(labels)
-                }
+            elif len(payload) >= _plane_end(len(_PRESENT_MASK_LABELS)):
+                decoded["decoded"] = _mask_planes(payload, _PRESENT_MASK_LABELS)
         elif type_name in {"CH_GET_I2C_ENABLE_MASK", "CH_SET_I2C_ENABLE_MASK"} and ok and len(payload) >= 2:
             decoded["decoded"] = {"mask": payload[1]}
-        elif type_name == "CH_TCA9554_SELF_TEST" and ok and len(payload) >= 42:
+        elif type_name == "CH_TCA9554_SELF_TEST" and ok and len(payload) >= _plane_end(len(_TCA_SELF_TEST_LABELS)) + 1:
             # status(1) + targeted(8) + enable_toggle(8) + iso_toggle(8)
             #   + fault_live(8) + hv_live(8) + outputs_tested(1).
             # Each plane: byte=channel, bit=muxPort. outputs_tested: bit=channel.
-            labels = [
-                "targeted_mask",
-                "enable_toggle_mask",
-                "iso_toggle_mask",
-                "fault_live_mask",
-                "hv_live_mask",
-            ]
-            out = {
-                label: list(payload[1 + i * 8 : 1 + (i + 1) * 8])
-                for i, label in enumerate(labels)
-            }
-            out["outputs_tested_mask"] = payload[41]
+            out = _mask_planes(payload, _TCA_SELF_TEST_LABELS)
+            out["outputs_tested_mask"] = payload[_plane_end(len(_TCA_SELF_TEST_LABELS))]
             decoded["decoded"] = out
-        elif type_name == "CH_READ_TCA9554" and ok and len(payload) >= 1 + 8 + 160:
-            # status(1) + targeted(8) + per channel[8]: 4 chips × 5 bytes
+        elif type_name == "CH_READ_TCA9554" and ok and len(payload) >= _plane_end(1) + CHANNEL_COUNT * _TCA_CHANNEL_BYTES:
+            # status(1) + targeted(8) + per channel[8]: 4 chips x 5 bytes
             #   {config, input, output, polarity, okMask}. Chip order fixed:
             #   enable, fault, iso, hv. okMask bits: 1=config 2=input 4=output 8=pol.
-            chip_names = ["enable", "fault", "iso", "hv"]
             channels = []
-            for ch in range(8):
-                base = 9 + ch * 20
+            for ch in range(CHANNEL_COUNT):
+                base = _plane_end(1) + ch * _TCA_CHANNEL_BYTES
                 chips = {}
-                for i, name in enumerate(chip_names):
-                    off = base + i * 5
+                for i, name in enumerate(_TCA_CHIP_NAMES):
+                    config, inp, output, polarity, chip_ok = _TCA_CHIP.unpack_from(
+                        payload, base + i * _TCA_CHIP.size)
                     chips[name] = {
-                        "config": payload[off + 0],
-                        "input": payload[off + 1],
-                        "output": payload[off + 2],
-                        "polarity": payload[off + 3],
-                        "ok": payload[off + 4],
+                        "config": config,
+                        "input": inp,
+                        "output": output,
+                        "polarity": polarity,
+                        "ok": chip_ok,
                     }
                 channels.append({"channel": ch, "chips": chips})
             decoded["decoded"] = {
-                "targeted_mask": list(payload[1:9]),
+                "targeted_mask": _mask_planes(payload, ["targeted_mask"])["targeted_mask"],
                 "channels": channels,
             }
         elif type_name == "CH_GET_DIAGNOSIS" and ok:
             # Single-board: status + ch + muxPort + 7 addr + 7 reg + 7 op = 24 bytes.
-            # Multi-board:  status + targeted(8) + 7×8 addr + 7×8 reg + 7×8 op = 177 bytes.
-            if single and len(payload) >= 24:
+            # Multi-board:  status + targeted(8) + 7x8 addr + 7x8 reg + 7x8 op = 177 bytes.
+            if single and len(payload) >= _DIAG_SINGLE.size:
+                ch, mux, *flags = _DIAG_SINGLE.unpack_from(payload)
+                n_chips = len(_DIAG_CHIP_LABELS)
                 decoded["decoded"] = {
-                    "channel": payload[1],
-                    "mux_port": payload[2],
-                    "addr": {
-                        "mux": bool(payload[3]),
-                        "tps": bool(payload[4]),
-                        "ina": bool(payload[5]),
-                        "enable_io": bool(payload[6]),
-                        "fault_io": bool(payload[7]),
-                        "iso_io": bool(payload[8]),
-                        "hv_io": bool(payload[9]),
-                    },
-                    "reg": {
-                        "mux": bool(payload[10]),
-                        "tps": bool(payload[11]),
-                        "ina": bool(payload[12]),
-                        "enable_io": bool(payload[13]),
-                        "fault_io": bool(payload[14]),
-                        "iso_io": bool(payload[15]),
-                        "hv_io": bool(payload[16]),
-                    },
-                    "op": {
-                        "mux": bool(payload[17]),
-                        "tps": bool(payload[18]),
-                        "ina": bool(payload[19]),
-                        "enable_io": bool(payload[20]),
-                        "fault_io": bool(payload[21]),
-                        "iso_io": bool(payload[22]),
-                        "hv_io": bool(payload[23]),
+                    "channel": ch,
+                    "mux_port": mux,
+                    **{
+                        plane: dict(zip(_DIAG_CHIP_LABELS, flags[i * n_chips : (i + 1) * n_chips]))
+                        for i, plane in enumerate(_DIAG_PLANES)
                     },
                 }
-            elif len(payload) >= 1 + 22 * 8:
-                chip_labels = [
-                    "mux", "tps", "ina",
-                    "enable_io", "fault_io", "iso_io", "hv_io",
+            elif len(payload) >= _plane_end(1 + len(_DIAG_PLANES) * len(_DIAG_CHIP_LABELS)):
+                labels = ["targeted_mask"] + [
+                    f"{chip}{suffix}"
+                    for suffix in _DIAG_MASK_SUFFIXES
+                    for chip in _DIAG_CHIP_LABELS
                 ]
-                out: dict[str, Any] = {
-                    "targeted_mask": list(payload[1:9]),
-                }
-                offset = 9
-                for suffix in ("_addr_mask", "_reg_mask", "_op_mask"):
-                    for chip in chip_labels:
-                        out[f"{chip}{suffix}"] = list(payload[offset : offset + 8])
-                        offset += 8
-                decoded["decoded"] = out
-        elif type_name == "CH_GET_BOARD_BITMAPS" and ok and len(payload) >= 1 + 5 * 8:
-            labels = [
-                "targeted_mask",
-                "iso_enable_mask",
-                "tps_enable_mask",
-                "tps_fault_mask",
-                "hv_overcurrent_mask",
-            ]
-            decoded["decoded"] = {
-                label: list(payload[1 + i * 8 : 1 + (i + 1) * 8])
-                for i, label in enumerate(labels)
-            }
+                decoded["decoded"] = _mask_planes(payload, labels)
+        elif type_name == "CH_GET_BOARD_BITMAPS" and ok and len(payload) >= _plane_end(len(_BITMAP_LABELS)):
+            decoded["decoded"] = _mask_planes(payload, _BITMAP_LABELS)
         elif type_name == "CH_GET_INA219" and ok:
-            if single and len(payload) >= 8:
+            if single and len(payload) >= _INA_SINGLE.size:
+                ch, mux, present, bus_mv, current_ma = _INA_SINGLE.unpack_from(payload)
                 decoded["decoded"] = {
-                    "channel": payload[1],
-                    "mux_port": payload[2],
-                    "present": bool(payload[3]),
-                    "bus_mV": decode_u16(payload, 4),
-                    "current_mA": decode_u16(payload, 6),
+                    "channel": ch,
+                    "mux_port": mux,
+                    "present": present,
+                    "bus_mV": bus_mv,
+                    "current_mA": current_ma,
                 }
             elif len(payload) >= 4:
                 total = payload[1]
@@ -868,18 +960,19 @@ class TcpProtocolClient:
                 entries = []
                 offset = 4
                 for _ in range(count):
-                    if offset + 7 > len(payload):
+                    if offset + _INA_ENTRY.size > len(payload):
                         break
+                    ch, mux, present, bus_mv, current_ma = _INA_ENTRY.unpack_from(payload, offset)
                     entries.append(
                         {
-                            "channel": payload[offset],
-                            "mux_port": payload[offset + 1],
-                            "present": bool(payload[offset + 2]),
-                            "bus_mV": decode_u16(payload, offset + 3),
-                            "current_mA": decode_u16(payload, offset + 5),
+                            "channel": ch,
+                            "mux_port": mux,
+                            "present": present,
+                            "bus_mV": bus_mv,
+                            "current_mA": current_ma,
                         }
                     )
-                    offset += 7
+                    offset += _INA_ENTRY.size
                 decoded["decoded"] = {
                     "total_matching_entries": total,
                     "page_start": page_start,
@@ -888,16 +981,18 @@ class TcpProtocolClient:
                 }
         elif type_name == "CH_GET_CACHED_CURRENTS" and ok:
             # CC-loop cached currents (no I2C). entry = ch,mux,mode(u8),
-            # measured_mA(int16), target_mA(u16) = 6 bytes.
-            def _s16(v):
-                return v - 0x10000 if v >= 0x8000 else v
-            if single and len(payload) >= 7:
+            # measured_mA(int16), target_mA(u16) = 7 bytes.
+            if single and len(payload) >= _CACHED_SINGLE_HEAD.size + 1:
+                ch, mux, mode, measured = _CACHED_SINGLE_HEAD.unpack_from(payload)
                 decoded["decoded"] = {
-                    "channel": payload[1],
-                    "mux_port": payload[2],
-                    "mode": payload[3],
-                    "measured_mA": _s16(decode_u16(payload, 4)),
-                    "target_mA": decode_u16(payload, 6) if len(payload) >= 8 else 0,
+                    "channel": ch,
+                    "mux_port": mux,
+                    "mode": mode,
+                    "measured_mA": measured,
+                    "target_mA": (
+                        decode_u16(payload, _CACHED_SINGLE_HEAD.size)
+                        if len(payload) >= _CACHED_SINGLE_HEAD.size + 2 else 0
+                    ),
                 }
             elif len(payload) >= 4:
                 total = payload[1]
@@ -907,30 +1002,32 @@ class TcpProtocolClient:
                 offset = 4
                 # entry = ch(1)+mux(1)+mode(1)+measured(2)+target(2) = 7 bytes
                 for _ in range(count):
-                    if offset + 7 > len(payload):
+                    if offset + _CACHED_ENTRY.size > len(payload):
                         break
+                    ch, mux, mode, measured, target = _CACHED_ENTRY.unpack_from(payload, offset)
                     entries.append({
-                        "channel": payload[offset],
-                        "mux_port": payload[offset + 1],
-                        "mode": payload[offset + 2],
-                        "measured_mA": _s16(decode_u16(payload, offset + 3)),
-                        "target_mA": decode_u16(payload, offset + 5),
+                        "channel": ch,
+                        "mux_port": mux,
+                        "mode": mode,
+                        "measured_mA": measured,
+                        "target_mA": target,
                     })
-                    offset += 7
+                    offset += _CACHED_ENTRY.size
                 decoded["decoded"] = {
                     "total_matching_entries": total,
                     "page_start": page_start,
                     "returned_entries": count,
                     "entries": entries,
                 }
-        elif type_name == "CH_GET_TPS_STATUS" and ok and single and len(payload) >= 7:
+        elif type_name == "CH_GET_TPS_STATUS" and ok and single and len(payload) >= _TPS_SINGLE.size:
+            ch, mux, present, enabled, fault_active, hv_oc = _TPS_SINGLE.unpack_from(payload)
             decoded["decoded"] = {
-                "channel": payload[1],
-                "mux_port": payload[2],
-                "present": bool(payload[3]),
-                "enabled": bool(payload[4]),
-                "fault_active": bool(payload[5]),
-                "hv_overcurrent_active": bool(payload[6]),
+                "channel": ch,
+                "mux_port": mux,
+                "present": present,
+                "enabled": enabled,
+                "fault_active": fault_active,
+                "hv_overcurrent_active": hv_oc,
             }
         elif type_name == "CH_GET_TPS_STATUS_PAGE" and ok and len(payload) >= 4:
             total = payload[1]
@@ -939,123 +1036,128 @@ class TcpProtocolClient:
             entries = []
             offset = 4
             for _ in range(count):
-                if offset + 10 > len(payload):
+                if offset + _TPS_ENTRY.size > len(payload):
                     break
+                (ch, mux, present, enabled, fault_active, hv_oc,
+                 raw_status, operating_mode, requested_mv) = _TPS_ENTRY.unpack_from(payload, offset)
                 entries.append(
                     {
-                        "channel": payload[offset],
-                        "mux_port": payload[offset + 1],
-                        "present": bool(payload[offset + 2]),
-                        "enabled": bool(payload[offset + 3]),
-                        "fault_active": bool(payload[offset + 4]),
-                        "hv_overcurrent_active": bool(payload[offset + 5]),
-                        "raw_status": payload[offset + 6],
-                        "operating_mode": payload[offset + 7],
-                        "requested_mV": decode_u16(payload, offset + 8),
+                        "channel": ch,
+                        "mux_port": mux,
+                        "present": present,
+                        "enabled": enabled,
+                        "fault_active": fault_active,
+                        "hv_overcurrent_active": hv_oc,
+                        "raw_status": raw_status,
+                        "operating_mode": operating_mode,
+                        "requested_mV": requested_mv,
                     }
                 )
-                offset += 10
+                offset += _TPS_ENTRY.size
             decoded["decoded"] = {
                 "total_matching_entries": total,
                 "page_start": page_start,
                 "returned_entries": count,
                 "entries": entries,
             }
-        elif type_name in {"CH_READ_TPS_REGISTER", "CH_WRITE_TPS_REGISTER"} and ok and len(payload) >= 7:
+        elif type_name in {"CH_READ_TPS_REGISTER", "CH_WRITE_TPS_REGISTER"} and ok and len(payload) >= _TPS_REG.size:
+            ch, mux, reg, width, value = _TPS_REG.unpack_from(payload)
             decoded["decoded"] = {
-                "channel": payload[1],
-                "mux_port": payload[2],
-                "reg": payload[3],
-                "width_bytes": payload[4],
-                "value": decode_u16(payload, 5),
+                "channel": ch,
+                "mux_port": mux,
+                "reg": reg,
+                "width_bytes": width,
+                "value": value,
             }
-        elif type_name in {"CH_READ_INA219_REGISTER", "CH_WRITE_INA219_REGISTER"} and ok and len(payload) >= 6:
+        elif type_name in {"CH_READ_INA219_REGISTER", "CH_WRITE_INA219_REGISTER"} and ok and len(payload) >= _INA_REG.size:
+            ch, mux, reg, value = _INA_REG.unpack_from(payload)
             decoded["decoded"] = {
-                "channel": payload[1],
-                "mux_port": payload[2],
-                "reg": payload[3],
-                "value": decode_u16(payload, 4),
+                "channel": ch,
+                "mux_port": mux,
+                "reg": reg,
+                "value": value,
             }
         elif type_name == "CH_SET_INA219_PGA" and ok:
-            if single and len(payload) >= 5:
+            if single and len(payload) >= _PGA_SINGLE.size:
+                ch, mux, applied, pga_code = _PGA_SINGLE.unpack_from(payload)
                 decoded["decoded"] = {
-                    "channel": payload[1],
-                    "mux_port": payload[2],
-                    "applied": bool(payload[3]),
-                    "pga_code": payload[4],
+                    "channel": ch,
+                    "mux_port": mux,
+                    "applied": applied,
+                    "pga_code": pga_code,
                 }
-            elif len(payload) >= 26:
+            elif len(payload) >= _plane_end(len(_PGA_MASK_LABELS)) + 1:
                 decoded["decoded"] = {
-                    "targeted_mask": list(payload[1:9]),
-                    "applied_mask": list(payload[9:17]),
-                    "failed_mask": list(payload[17:25]),
-                    "pga_code": payload[25],
+                    **_mask_planes(payload, _PGA_MASK_LABELS),
+                    "pga_code": payload[_plane_end(len(_PGA_MASK_LABELS))],
                 }
-        elif type_name == "HV_GET_ALL_BYTES" and ok and len(payload) >= 17:
+        elif type_name == "HV_GET_ALL_BYTES" and ok and len(payload) >= _plane_end(len(_HV_BYTES_LABELS)):
+            decoded["decoded"] = _mask_planes(payload, _HV_BYTES_LABELS)
+        elif type_name == "HV_PULSE" and ok and len(payload) >= _plane_end(len(_HV_PULSE_LABELS)) + 4:
             decoded["decoded"] = {
-                "desired": list(payload[1:9]),
-                "feedback": list(payload[9:17]),
+                **_mask_planes(payload, _HV_PULSE_LABELS),
+                "measured_width_us": decode_u32(payload, _plane_end(len(_HV_PULSE_LABELS))),
             }
-        elif type_name == "HV_PULSE" and ok and len(payload) >= 29:
+        elif type_name == "HV_SCHED_GET_CAPS" and ok and len(payload) >= _SCHED_CAPS.size:
+            (max_entries, entry_size, record_size, log_depth,
+             min_post_only, min_pre_post, min_pre_post_level,
+             latch_post_only, latch_pre_post, latch_pre_post_level,
+             max_run_us, feature_bits) = _SCHED_CAPS.unpack_from(payload)
             decoded["decoded"] = {
-                "applied_mask": list(payload[1:9]),
-                "on_error_mask": list(payload[9:17]),
-                "off_error_mask": list(payload[17:25]),
-                "measured_width_us": decode_u32(payload, 25),
+                "max_entries": max_entries,
+                "entry_size_bytes": entry_size,
+                "event_record_size_bytes": record_size,
+                "event_log_depth": log_depth,
+                "min_verified_pulse_us_post_only": min_post_only,
+                "min_verified_pulse_us_pre_post": min_pre_post,
+                "min_verified_pulse_us_pre_post_level": min_pre_post_level,
+                "latch_latency_post_only_us": latch_post_only,
+                "latch_latency_pre_post_us": latch_pre_post,
+                "latch_latency_pre_post_level_us": latch_pre_post_level,
+                "max_run_duration_us": max_run_us,
+                "feature_bits": feature_bits,
             }
-        elif type_name == "HV_SCHED_GET_CAPS" and ok and len(payload) >= 23:
+        elif type_name == "HV_SCHED_GET_ENTRY" and ok and len(payload) >= _SCHED_ENTRY.size:
+            (ch, bit, start_delay, on_dur, off_dur, repeat, tolerance,
+             verify_mode, *reserved, enabled) = _SCHED_ENTRY.unpack_from(payload)
             decoded["decoded"] = {
-                "max_entries": payload[1],
-                "entry_size_bytes": payload[2],
-                "event_record_size_bytes": payload[3],
-                "event_log_depth": decode_u16(payload, 4),
-                "min_verified_pulse_us_post_only": decode_u16(payload, 6),
-                "min_verified_pulse_us_pre_post": decode_u16(payload, 8),
-                "min_verified_pulse_us_pre_post_level": decode_u16(payload, 10),
-                "latch_latency_post_only_us": decode_u16(payload, 12),
-                "latch_latency_pre_post_us": decode_u16(payload, 14),
-                "latch_latency_pre_post_level_us": decode_u16(payload, 16),
-                "max_run_duration_us": decode_u32(payload, 18),
-                "feature_bits": payload[22],
-            }
-        elif type_name == "HV_SCHED_GET_ENTRY" and ok and len(payload) >= 24:
-            decoded["decoded"] = {
-                "channel": payload[1],
-                "bit": payload[2],
-                "start_delay_us": decode_u32(payload, 3),
-                "on_duration_us": decode_u32(payload, 7),
-                "off_duration_us": decode_u32(payload, 11),
-                "repeat_count": decode_u16(payload, 15),
-                "duration_tolerance_us": decode_u16(payload, 17),
-                "verify_mode": payload[19],
-                "verify_mode_name": SCHEDULE_VERIFY_MODES.get(payload[19], "unknown"),
-                "reserved": list(payload[20:23]),
-                "enabled": bool(payload[23]),
+                "channel": ch,
+                "bit": bit,
+                "start_delay_us": start_delay,
+                "on_duration_us": on_dur,
+                "off_duration_us": off_dur,
+                "repeat_count": repeat,
+                "duration_tolerance_us": tolerance,
+                "verify_mode": verify_mode,
+                "verify_mode_name": SCHEDULE_VERIFY_MODES.get(verify_mode, "unknown"),
+                "reserved": reserved,
+                "enabled": enabled,
             }
         elif type_name == "HV_SCHED_SET_ENTRY" and ok and len(payload) >= 3:
             decoded["decoded"] = {
                 "channel": payload[1],
                 "bit": payload[2],
             }
-        elif type_name == "HV_SCHED_GET_ENABLE_MATRIX" and ok and len(payload) >= 9:
-            decoded["decoded"] = {"enable": list(payload[1:9])}
+        elif type_name == "HV_SCHED_GET_ENABLE_MATRIX" and ok and len(payload) >= _plane_end(1):
+            decoded["decoded"] = _mask_planes(payload, ["enable"])
         elif type_name == "HV_SCHED_SET_ENABLE_BIT" and ok and len(payload) >= 4:
             decoded["decoded"] = {
                 "channel": payload[1],
                 "bit": payload[2],
                 "enabled": bool(payload[3]),
             }
-        elif type_name == "HV_SCHED_GET_STATUS" and ok and len(payload) >= 36:
-            state_code = payload[1]
+        elif type_name == "HV_SCHED_GET_STATUS" and ok and len(payload) >= _SCHED_STATUS.size:
+            (state_code, t_since_start, active, on_err, off_err,
+             log_fill, seq_next) = _SCHED_STATUS.unpack_from(payload)
             decoded["decoded"] = {
                 "state": state_code,
                 "state_name": SCHEDULE_STATE_NAMES.get(state_code, "unknown"),
-                "t_since_start_us": decode_u32(payload, 2),
-                "active_mask": list(payload[6:14]),
-                "on_error_mask": list(payload[14:22]),
-                "off_error_mask": list(payload[22:30]),
-                "event_log_fill": decode_u16(payload, 30),
-                "event_log_seq_next": decode_u32(payload, 32),
+                "t_since_start_us": t_since_start,
+                "active_mask": list(active),
+                "on_error_mask": list(on_err),
+                "off_error_mask": list(off_err),
+                "event_log_fill": log_fill,
+                "event_log_seq_next": seq_next,
             }
         elif type_name == "HV_SCHED_ARM" and len(payload) >= 4:
             decoded["decoded"] = {
@@ -1064,107 +1166,107 @@ class TcpProtocolClient:
                 "reject_reason": payload[3],
                 "reject_reason_name": SCHEDULE_REJECT_REASONS.get(payload[3], "unknown"),
             }
-        elif type_name == "HV_SCHED_START" and ok and len(payload) >= 21:
+        elif type_name == "HV_SCHED_START" and ok and len(payload) >= _SCHED_START.size:
+            t_start, active, rejected = _SCHED_START.unpack_from(payload)
             decoded["decoded"] = {
-                "t_start_us_since_boot": decode_u32(payload, 1),
-                "active_mask": list(payload[5:13]),
-                "rejected_mask": list(payload[13:21]),
+                "t_start_us_since_boot": t_start,
+                "active_mask": list(active),
+                "rejected_mask": list(rejected),
             }
-        elif type_name == "HV_SCHED_STOP" and ok and len(payload) >= 25:
-            decoded["decoded"] = {
-                "active_mask_after": list(payload[1:9]),
-                "on_error_mask": list(payload[9:17]),
-                "off_error_mask": list(payload[17:25]),
-            }
-        elif type_name == "HV_SCHED_GET_EVENT_LOG" and ok and len(payload) >= 7:
-            seq_next = decode_u32(payload, 1)
-            returned = decode_u16(payload, 5)
+        elif type_name == "HV_SCHED_STOP" and ok and len(payload) >= _plane_end(len(_SCHED_STOP_LABELS)):
+            decoded["decoded"] = _mask_planes(payload, _SCHED_STOP_LABELS)
+        elif type_name == "HV_SCHED_GET_EVENT_LOG" and ok and len(payload) >= _EVENT_LOG_HEAD.size:
+            seq_next, returned = _EVENT_LOG_HEAD.unpack_from(payload)
             entries = []
-            offset = 7
+            offset = _EVENT_LOG_HEAD.size
             for _ in range(returned):
-                if offset + 20 > len(payload):
+                if offset + _EVENT_LOG_ENTRY.size > len(payload):
                     break
+                (seq, t_pre, t_post, ch, bit, edge_dir,
+                 pre_bit, post_bit, flags) = _EVENT_LOG_ENTRY.unpack_from(payload, offset)
                 entries.append(
                     {
-                        "seq": decode_u32(payload, offset),
-                        "t_pre_us": decode_u32(payload, offset + 4),
-                        "t_post_us": decode_u32(payload, offset + 8),
-                        "channel": payload[offset + 12],
-                        "bit": payload[offset + 13],
-                        "edge_dir": payload[offset + 14],
-                        "pre_bit": payload[offset + 15],
-                        "post_bit": payload[offset + 16],
-                        "flags": payload[offset + 17],
+                        "seq": seq,
+                        "t_pre_us": t_pre,
+                        "t_post_us": t_post,
+                        "channel": ch,
+                        "bit": bit,
+                        "edge_dir": edge_dir,
+                        "pre_bit": pre_bit,
+                        "post_bit": post_bit,
+                        "flags": flags,
                     }
                 )
-                offset += 20
+                offset += _EVENT_LOG_ENTRY.size
             decoded["decoded"] = {
                 "seq_next": seq_next,
                 "returned_entries": returned,
                 "entries": entries,
             }
-        elif type_name == "HV_SCHED_CLEAR_ERRORS" and ok and len(payload) >= 25:
+        elif type_name == "HV_SCHED_CLEAR_ERRORS" and ok and len(payload) >= _plane_end(len(_SCHED_CLEAR_LABELS)):
+            decoded["decoded"] = _mask_planes(payload, _SCHED_CLEAR_LABELS)
+        elif type_name == "EVENT_SCHEDULE_STATE" and len(payload) >= _EVT_SCHED_STATE.size:
+            old_state, new_state, t_boot_ms, trigger = _EVT_SCHED_STATE.unpack_from(payload)
             decoded["decoded"] = {
-                "cleared_mask": list(payload[1:9]),
-                "on_error_mask_after": list(payload[9:17]),
-                "off_error_mask_after": list(payload[17:25]),
+                "old_state": old_state,
+                "new_state": new_state,
+                "old_state_name": SCHEDULE_STATE_NAMES.get(old_state, "unknown"),
+                "new_state_name": SCHEDULE_STATE_NAMES.get(new_state, "unknown"),
+                "t_since_boot_ms": t_boot_ms,
+                "trigger": trigger,
             }
-        elif type_name == "EVENT_SCHEDULE_STATE" and len(payload) >= 7:
+        elif type_name == "EVENT_SCHEDULE_COMPLETE" and len(payload) >= _EVT_SCHED_COMPLETE.size:
+            t_since_start, completed, error = _EVT_SCHED_COMPLETE.unpack_from(payload)
             decoded["decoded"] = {
-                "old_state": payload[0],
-                "new_state": payload[1],
-                "old_state_name": SCHEDULE_STATE_NAMES.get(payload[0], "unknown"),
-                "new_state_name": SCHEDULE_STATE_NAMES.get(payload[1], "unknown"),
-                "t_since_boot_ms": decode_u32(payload, 2),
-                "trigger": payload[6],
+                "t_since_start_us": t_since_start,
+                "completed_mask": list(completed),
+                "error_mask": list(error),
             }
-        elif type_name == "EVENT_SCHEDULE_COMPLETE" and len(payload) >= 20:
+        elif type_name == "EVENT_SCHEDULE_ERROR" and len(payload) >= _EVT_SCHED_ERROR.size:
+            ch, bit, kind, t_since_start, seq = _EVT_SCHED_ERROR.unpack_from(payload)
             decoded["decoded"] = {
-                "t_since_start_us": decode_u32(payload, 0),
-                "completed_mask": list(payload[4:12]),
-                "error_mask": list(payload[12:20]),
+                "channel": ch,
+                "bit": bit,
+                "kind": kind,
+                "t_since_start_us": t_since_start,
+                "seq": seq,
             }
-        elif type_name == "EVENT_SCHEDULE_ERROR" and len(payload) >= 11:
-            decoded["decoded"] = {
-                "channel": payload[0],
-                "bit": payload[1],
-                "kind": payload[2],
-                "t_since_start_us": decode_u32(payload, 3),
-                "seq": decode_u32(payload, 7),
-            }
-        elif type_name == "EVENT_TELEMETRY" and len(payload) >= 21:
+        elif type_name == "EVENT_TELEMETRY" and len(payload) >= _EVT_TELEMETRY_HEAD.size:
             # Layout: mode(1) board_mask(8) cycle_id(1) total(1) page_start(1)
-            #         hv_feedback(8) returned(1) [ch(1) mux(1) bus_mV(2) curr_mA(2)]×N
-            returned = payload[20]
+            #         hv_feedback(8) returned(1) [ch(1) mux(1) bus_mV(2) curr_mA(2)]xN
+            (mode, board_mask, cycle_id, total, page_start,
+             hv_feedback, returned) = _EVT_TELEMETRY_HEAD.unpack_from(payload)
             entries = []
-            off = 21
+            off = _EVT_TELEMETRY_HEAD.size
             for _ in range(returned):
-                if off + 6 > len(payload):
+                if off + _EVT_TELEMETRY_ENTRY.size > len(payload):
                     break
+                ch, mux, bus_mv, current_ma = _EVT_TELEMETRY_ENTRY.unpack_from(payload, off)
                 entries.append({
-                    "channel": payload[off],
-                    "mux_port": payload[off + 1],
-                    "bus_mV": decode_u16(payload, off + 2),
-                    "current_mA": decode_u16(payload, off + 4),
+                    "channel": ch,
+                    "mux_port": mux,
+                    "bus_mV": bus_mv,
+                    "current_mA": current_ma,
                 })
-                off += 6
+                off += _EVT_TELEMETRY_ENTRY.size
             decoded["decoded"] = {
-                "telemetry_mode": payload[0],
-                "board_mask": list(payload[1:9]),
-                "cycle_id": payload[9],
-                "total_matching_entries": payload[10],
-                "page_start": payload[11],
-                "hv_feedback": list(payload[12:20]),
+                "telemetry_mode": mode,
+                "board_mask": list(board_mask),
+                "cycle_id": cycle_id,
+                "total_matching_entries": total,
+                "page_start": page_start,
+                "hv_feedback": list(hv_feedback),
                 "returned_entries": returned,
                 "entries": entries,
             }
-        elif type_name == "EVENT_HEARTBEAT" and len(payload) >= 7:
+        elif type_name == "EVENT_HEARTBEAT" and len(payload) >= _EVT_HEARTBEAT.size:
+            uptime_ms, app_state, fault_bits, schedule_state = _EVT_HEARTBEAT.unpack_from(payload)
             decoded["decoded"] = {
-                "device_uptime_ms": decode_u32(payload, 0),
-                "app_state": payload[4],
-                "fault_bits": payload[5],
-                "schedule_state": payload[6],
-                "schedule_state_name": SCHEDULE_STATE_NAMES.get(payload[6], "unknown"),
+                "device_uptime_ms": uptime_ms,
+                "app_state": app_state,
+                "fault_bits": fault_bits,
+                "schedule_state": schedule_state,
+                "schedule_state_name": SCHEDULE_STATE_NAMES.get(schedule_state, "unknown"),
             }
         return decoded
 
@@ -1182,6 +1284,78 @@ class TcpProtocolClient:
             self._latest["schedule_caps"] = decoded
 
 
+SHV_STATUS_FIELDS = (
+    ("state", "B"), ("stopReason", "B"), ("entryIndex", "H"), ("filamentIndex", "B"),
+    ("pulsesThisFilament", "B"), ("entryCount", "H"), ("totalPulsesTarget", "I"),
+    ("totalPulsesDone", "I"), ("elapsedMs", "I"), ("faultFilament", "B"),
+    ("capabilityFlags", "B"), ("triggerEdges", "I"), ("uncounted", "I"), ("underfed", "I"),
+    ("mismatches", "I"), ("rbSaturated", "I"), ("unsafeSlots", "Q"), ("off_mismatches", "I"),
+    ("rbDropped", "I"), ("rbStale", "I"), ("rbIrqs", "I"), ("gated", "B"),
+    ("releasedRows", "H"), ("droppedEdges", "I"), ("suppressedNotHot", "I"),
+    ("skippedRows", "H"), ("cuts", "I"), ("cutsLate", "I"),
+)
+"""SHV_GET_STATUS reply fields after the status byte, in wire order, as (name, struct code); little endian. Fields from triggerEdges on are appended by newer firmware. source: RP2350 uart_protocol.md section 17A.0 (SHV_GET_STATUS 0x79); cuts and cutsLate follow it in the v3 firmware (the doc ends at skipped_rows). unit: (name, struct code)."""
+
+
+def _shv_spans() -> dict[str, tuple[int, int]]:
+    """{field: (start, end)} byte offsets of SHV_STATUS_FIELDS in the reply payload."""
+    spans: dict[str, tuple[int, int]] = {}
+    off = STATUS_BYTES
+    for name, code in SHV_STATUS_FIELDS:
+        size = struct.calcsize("<" + code)
+        spans[name] = (off, off + size)
+        off += size
+    return spans
+
+
+STATUS_BYTES = 1
+"""Leading status byte of every RP2350 response payload. source: RP2350 uart_protocol.md section 10. unit: bytes."""
+SHV_SPANS = _shv_spans()
+"""Byte span (start, end) of each SHV_GET_STATUS field in the reply payload. source: RP2350 uart_protocol.md section 17A.0 (offsets @23, @27, ... @78 as listed there). unit: byte offsets."""
+SHV_CAP_PRECISION = 0x01
+"""capability_flags bit 0: PIO precision firing is live (else the bit-bang ISR path). source: RP2350 uart_protocol.md section 17A.0 (capability_flags table). unit: bit mask."""
+SHV_CAP_ENVELOPE = 0x02
+"""capability_flags bit 1: the kReadyOut pulse-envelope alarm was claimed. source: RP2350 uart_protocol.md section 17A.0 (capability_flags table). unit: bit mask."""
+SHV_CAP_DELAY_APPLIES = 0x04
+"""capability_flags bit 2: a trigger delay can be honoured on the live path. source: RP2350 uart_protocol.md section 17A.0 (capability_flags table). unit: bit mask."""
+SHV_CAP_DELAY_NONZERO = 0x08
+"""capability_flags bit 3: a non-zero trigger delay is configured. source: RP2350 uart_protocol.md section 17A.0 (capability_flags table). unit: bit mask."""
+HEX_BASE = 16
+"""Base of hex text in /api/raw payloads. source: definition of hexadecimal. unit: number base."""
+CH_GET_POWER_STATE = 0x36
+"""Frame type: read one board's power state. source: RP2350 include/uart/uart_protocol_types.h ChGetPowerState. unit: frame type code."""
+CH_STARTUP_OCP = 0x37
+"""Frame type: get/set the startup OCP floor. source: RP2350 include/uart/uart_protocol_types.h ChStartupOcp. unit: frame type code."""
+CH_SLEW_RATE = 0x3C
+"""Frame type: get/set the three voltage-ramp slew rates. source: RP2350 uart_protocol.md section 17A.1c (CH_SLEW_RATE 0x3C). unit: frame type code."""
+
+
+def shv_status_field(p: bytes, name: str):
+    """Value of one SHV_GET_STATUS field, or None when an older firmware's shorter
+    reply does not hold it (absent, not zero)."""
+    start, end = SHV_SPANS[name]
+    return int.from_bytes(p[start:end], "little") if len(p) >= end else None
+
+
+def shv_status_flag(p: bytes, bit: int | None, name: str = "capabilityFlags"):
+    """A capability bit (bit given) or a whole-byte boolean (bit None) of an
+    SHV_GET_STATUS field; None when the reply is too short to hold it."""
+    value = shv_status_field(p, name)
+    if value is None:
+        return None
+    return bool(value) if bit is None else bool(value & bit)
+
+
+TYPE_IDS = {name: code for code, name in TYPE_NAMES.items()}
+"""Command/event name to frame TYPE code (inverse of TYPE_NAMES). source: RP2350 uart_protocol.md section 11 (packet types). unit: type code by name."""
+PAGE_MAX_ENTRIES_DEFAULT = 8
+"""Default max_entries of a paged board query (CH_GET_INA219, CH_GET_TPS_STATUS_PAGE) when the caller gives none. source: design choice (uart_protocol.md section 14.5 only requires max_entries > 0). unit: entries."""
+EVENT_LOG_MAX_ENTRIES_DEFAULT = 16
+"""Default max_entries of HV_SCHED_GET_EVENT_LOG when the caller gives none. source: design choice (uart_protocol.md section 17.13: firmware may return fewer to fit the frame). unit: entries."""
+DURATION_TOLERANCE_US_DEFAULT = 20
+"""Default duration_tolerance_us of HV_SCHED_SET_ENTRY when the caller gives none. source: design choice (uart_protocol.md section 17.3 leaves it to the host). unit: us."""
+
+
 def build_command_payload(command: str, body: dict[str, Any]) -> tuple[int, int, bytes]:
     command = command.upper()
     single = body.get("target") == "single"
@@ -1191,31 +1365,31 @@ def build_command_payload(command: str, body: dict[str, Any]) -> tuple[int, int,
         return int(body.get("threshold_mA", body.get("milliamps", 0)))
 
     if command == "PING":
-        return 0x01, 0, int(body.get("tag", 0)).to_bytes(4, "little")
+        return TYPE_IDS["PING"], 0, int(body.get("tag", 0)).to_bytes(4, "little")
     if command == "GET_INFO":
-        return 0x02, 0, b""
+        return TYPE_IDS["GET_INFO"], 0, b""
     if command == "GET_STATUS":
-        return 0x03, 0, b""
+        return TYPE_IDS["GET_STATUS"], 0, b""
     if command == "CLEAR_FAULTS":
-        return 0x04, 0, bytes([int(body.get("mask", 0)) & 0xFF])
+        return TYPE_IDS["CLEAR_FAULTS"], 0, bytes([int(body.get("mask", 0)) & BYTE_MASK])
     if command == "ENTER_SAFE_STATE":
-        return 0x05, 0, bytes([int(body.get("reason", 0)) & 0xFF])
+        return TYPE_IDS["ENTER_SAFE_STATE"], 0, bytes([int(body.get("reason", 0)) & BYTE_MASK])
     if command == "GET_EVENT_CONFIG":
-        return 0x07, 0, b""
+        return TYPE_IDS["GET_EVENT_CONFIG"], 0, b""
     if command == "SET_EVENT_CONFIG":
-        payload = bytes([int(body.get("event_enable_bits", 0)) & 0xFF])
+        payload = bytes([int(body.get("event_enable_bits", 0)) & BYTE_MASK])
         payload += u16(int(body.get("telemetry_period_ms", 0)))
-        payload += bytes([int(body.get("telemetry_mode", 0)) & 0xFF])
-        payload += parse_mask(body.get("board_mask", [0] * 8))
-        return 0x06, 0, payload
+        payload += bytes([int(body.get("telemetry_mode", 0)) & BYTE_MASK])
+        payload += parse_mask(body.get("board_mask", [0] * BOARD_MASK_BYTES))
+        return TYPE_IDS["SET_EVENT_CONFIG"], 0, payload
     if command == "RUN_SCAN":
-        return 0x30, 0, b""
+        return TYPE_IDS["RUN_SCAN"], 0, b""
     if command == "RUN_SELF_TEST":
-        return 0x31, 0, b""
+        return TYPE_IDS["RUN_SELF_TEST"], 0, b""
     if command == "RUN_HV_SELF_TEST":
-        return 0x32, 0, b""
+        return TYPE_IDS["RUN_HV_SELF_TEST"], 0, b""
     if command == "RUN_I2C_SELF_TEST":
-        return 0x33, 0, b""
+        return TYPE_IDS["RUN_I2C_SELF_TEST"], 0, b""
 
     if command == "HV_SET_BIT":
         # writeMode (on the wire, final byte): 0=NoVerify, 1=Verify, 2=Force.
@@ -1224,204 +1398,202 @@ def build_command_payload(command: str, body: dict[str, Any]) -> tuple[int, int,
         mode = 2 if body.get("force", False) else (1 if body.get("verify", True) else 0)
         payload = bytes(
             [
-                int(body["channel"]) & 0xFF,
-                int(body["bit"]) & 0xFF,
+                int(body["channel"]) & BYTE_MASK,
+                int(body["bit"]) & BYTE_MASK,
                 1 if body.get("value", False) else 0,
                 mode,
             ]
         )
-        return 0x10, 0, payload
+        return TYPE_IDS["HV_SET_BIT"], 0, payload
     if command == "HV_SET_CHANNEL_BYTE":
         mode = 2 if body.get("force", False) else (1 if body.get("verify", True) else 0)
         payload = bytes(
             [
-                int(body["channel"]) & 0xFF,
-                int(body["value"]) & 0xFF,
+                int(body["channel"]) & BYTE_MASK,
+                int(body["value"]) & BYTE_MASK,
                 mode,
             ]
         )
-        return 0x11, 0, payload
+        return TYPE_IDS["HV_SET_CHANNEL_BYTE"], 0, payload
     if command == "HV_GET_CHANNEL_BYTE":
-        return 0x12, 0, bytes([int(body["channel"]) & 0xFF])
+        return TYPE_IDS["HV_GET_CHANNEL_BYTE"], 0, bytes([int(body["channel"]) & BYTE_MASK])
     if command == "HV_GET_ALL_BYTES":
-        return 0x13, 0, b""
+        return TYPE_IDS["HV_GET_ALL_BYTES"], 0, b""
     if command == "HV_REFRESH_FEEDBACK":
-        channel = body.get("channel", 0xFF)
-        return 0x14, 0, bytes([int(channel) & 0xFF])
+        channel = body.get("channel", BYTE_MASK)
+        return TYPE_IDS["HV_REFRESH_FEEDBACK"], 0, bytes([int(channel) & BYTE_MASK])
     if command == "HV_SET_MULTI_CHANNEL":
-        values = body.get("values", [0] * 8)
-        if len(values) != 8:
+        values = body.get("values", [0] * BOARD_MASK_BYTES)
+        if len(values) != BOARD_MASK_BYTES:
             raise ValueError("values must contain 8 channel bytes")
-        payload = bytes([int(body.get("channel_mask", 0)) & 0xFF])
-        payload += bytes(int(v) & 0xFF for v in values)
+        payload = bytes([int(body.get("channel_mask", 0)) & BYTE_MASK])
+        payload += bytes(int(v) & BYTE_MASK for v in values)
         mode = 2 if body.get("force", False) else (1 if body.get("verify", True) else 0)
         payload += bytes([mode])
-        return 0x15, 0, payload
+        return TYPE_IDS["HV_SET_MULTI_CHANNEL"], 0, payload
 
     if command == "HV_PULSE":
-        verify_mode = int(body.get("verify_mode", 0)) & 0xFF
+        verify_mode = int(body.get("verify_mode", 0)) & BYTE_MASK
         width_us = int(body.get("width_us", 0))
         if single:
-            channel = int(body["channel"]) & 0xFF
-            bit = int(body.get("bit", body.get("mux_port", 0))) & 0xFF
+            channel = int(body["channel"]) & BYTE_MASK
+            bit = int(body.get("bit", body.get("mux_port", 0))) & BYTE_MASK
             payload = bytes([channel, bit]) + u32(width_us) + bytes([verify_mode])
-            return 0x16, FLAG_TARGET_IS_SINGLE_BOARD, payload
-        hv_mask = parse_mask(body.get("hv_mask", body.get("board_mask", [0] * 8)))
+            return TYPE_IDS["HV_PULSE"], FLAG_TARGET_IS_SINGLE_BOARD, payload
+        hv_mask = parse_mask(body.get("hv_mask", body.get("board_mask", [0] * BOARD_MASK_BYTES)))
         payload = hv_mask + u32(width_us) + bytes([verify_mode])
-        return 0x16, 0, payload
+        return TYPE_IDS["HV_PULSE"], 0, payload
 
     if single:
-        channel = int(body["channel"]) & 0xFF
-        mux = int(body["mux_port"]) & 0xFF
+        channel = int(body["channel"]) & BYTE_MASK
+        mux = int(body["mux_port"]) & BYTE_MASK
         if command in {"CH_SET_ISO_ENABLE", "CH_SET_TPS_ENABLE"}:
             payload = bytes([channel, mux, 1 if body.get("enable", False) else 0])
-            return (0x20 if command == "CH_SET_ISO_ENABLE" else 0x21), flags, payload
+            return (TYPE_IDS["CH_SET_ISO_ENABLE"] if command == "CH_SET_ISO_ENABLE" else TYPE_IDS["CH_SET_TPS_ENABLE"]), flags, payload
         if command == "CH_SET_TPS_VOLTAGE":
             payload = (
                 bytes([channel, mux])
                 + u16(int(body["millivolts"]))
                 + bytes([1 if body.get("enable_after_set", True) else 0])
             )
-            return 0x22, flags, payload
+            return TYPE_IDS["CH_SET_TPS_VOLTAGE"], flags, payload
         if command == "CH_SET_TPS_OCP_THRESHOLD":
             payload = bytes([channel, mux]) + u16(ocp_threshold_ma())
-            return 0x28, flags, payload
+            return TYPE_IDS["CH_SET_TPS_OCP_THRESHOLD"], flags, payload
         if command == "CH_READ_TPS_REGISTER":
             payload = bytes(
                 [
                     channel,
                     mux,
-                    int(body["reg"]) & 0xFF,
-                    int(body.get("width_bytes", 1)) & 0xFF,
+                    int(body["reg"]) & BYTE_MASK,
+                    int(body.get("width_bytes", 1)) & BYTE_MASK,
                 ]
             )
-            return 0x29, 0, payload
+            return TYPE_IDS["CH_READ_TPS_REGISTER"], 0, payload
         if command == "CH_WRITE_TPS_REGISTER":
             payload = bytes(
                 [
                     channel,
                     mux,
-                    int(body["reg"]) & 0xFF,
-                    int(body.get("width_bytes", 1)) & 0xFF,
+                    int(body["reg"]) & BYTE_MASK,
+                    int(body.get("width_bytes", 1)) & BYTE_MASK,
                 ]
             ) + u16(int(body["value"]))
-            return 0x2A, 0, payload
+            return TYPE_IDS["CH_WRITE_TPS_REGISTER"], 0, payload
         if command == "CH_READ_INA219_REGISTER":
-            payload = bytes([channel, mux, int(body["reg"]) & 0xFF])
-            return 0x2B, 0, payload
+            payload = bytes([channel, mux, int(body["reg"]) & BYTE_MASK])
+            return TYPE_IDS["CH_READ_INA219_REGISTER"], 0, payload
         if command == "CH_WRITE_INA219_REGISTER":
-            payload = bytes([channel, mux, int(body["reg"]) & 0xFF]) + u16(int(body["value"]))
-            return 0x2C, 0, payload
+            payload = bytes([channel, mux, int(body["reg"]) & BYTE_MASK]) + u16(int(body["value"]))
+            return TYPE_IDS["CH_WRITE_INA219_REGISTER"], 0, payload
         if command == "CH_SET_INA219_PGA":
-            payload = bytes([channel, mux, int(body["pga_code"]) & 0xFF])
-            return 0x2D, flags, payload
+            payload = bytes([channel, mux, int(body["pga_code"]) & BYTE_MASK])
+            return TYPE_IDS["CH_SET_INA219_PGA"], flags, payload
         if command in {"CH_GET_TPS_STATUS", "CH_GET_INA219", "CH_GET_PRESENT", "CH_GET_DIAGNOSIS"}:
-            cmd_type = {"CH_GET_TPS_STATUS": 0x23, "CH_GET_INA219": 0x24,
-                        "CH_GET_PRESENT": 0x25, "CH_GET_DIAGNOSIS": 0x2E}[command]
-            return cmd_type, flags, bytes([channel, mux])
+            return TYPE_IDS[command], flags, bytes([channel, mux])
 
-    mask = parse_mask(body.get("board_mask", [0] * 8))
+    mask = parse_mask(body.get("board_mask", [0] * BOARD_MASK_BYTES))
     if command in {"CH_SET_ISO_ENABLE", "CH_SET_TPS_ENABLE"}:
         payload = mask + bytes([1 if body.get("enable", False) else 0])
-        return (0x20 if command == "CH_SET_ISO_ENABLE" else 0x21), 0, payload
+        return (TYPE_IDS["CH_SET_ISO_ENABLE"] if command == "CH_SET_ISO_ENABLE" else TYPE_IDS["CH_SET_TPS_ENABLE"]), 0, payload
     if command == "CH_SET_TPS_VOLTAGE":
         payload = (
             mask
             + u16(int(body["millivolts"]))
             + bytes([1 if body.get("enable_after_set", True) else 0])
         )
-        return 0x22, 0, payload
+        return TYPE_IDS["CH_SET_TPS_VOLTAGE"], 0, payload
     if command == "CH_SET_TPS_OCP_THRESHOLD":
         payload = mask + u16(ocp_threshold_ma())
-        return 0x28, 0, payload
+        return TYPE_IDS["CH_SET_TPS_OCP_THRESHOLD"], 0, payload
     if command == "CH_SET_INA219_PGA":
-        payload = mask + bytes([int(body["pga_code"]) & 0xFF])
-        return 0x2D, 0, payload
+        payload = mask + bytes([int(body["pga_code"]) & BYTE_MASK])
+        return TYPE_IDS["CH_SET_INA219_PGA"], 0, payload
     if command == "CH_GET_TPS_STATUS":
-        return 0x23, 0, mask
+        return TYPE_IDS["CH_GET_TPS_STATUS"], 0, mask
     if command == "CH_GET_TPS_STATUS_PAGE":
         return (
-            0x27,
+            TYPE_IDS["CH_GET_TPS_STATUS_PAGE"],
             0,
             mask
-            + bytes([int(body.get("page_start", 0)) & 0xFF, int(body.get("max_entries", 8)) & 0xFF]),
+            + bytes([int(body.get("page_start", 0)) & BYTE_MASK, int(body.get("max_entries", PAGE_MAX_ENTRIES_DEFAULT)) & BYTE_MASK]),
         )
     if command == "CH_GET_INA219":
         return (
-            0x24,
+            TYPE_IDS["CH_GET_INA219"],
             0,
             mask
-            + bytes([int(body.get("page_start", 0)) & 0xFF, int(body.get("max_entries", 8)) & 0xFF]),
+            + bytes([int(body.get("page_start", 0)) & BYTE_MASK, int(body.get("max_entries", PAGE_MAX_ENTRIES_DEFAULT)) & BYTE_MASK]),
         )
     if command == "CH_GET_PRESENT":
-        return 0x25, 0, mask
+        return TYPE_IDS["CH_GET_PRESENT"], 0, mask
     if command == "CH_GET_DIAGNOSIS":
-        return 0x2E, 0, mask
+        return TYPE_IDS["CH_GET_DIAGNOSIS"], 0, mask
     if command == "CH_GET_BOARD_BITMAPS":
-        return 0x26, 0, mask
+        return TYPE_IDS["CH_GET_BOARD_BITMAPS"], 0, mask
     if command == "CH_GET_I2C_ENABLE_MASK":
-        return 0x2F, 0, b""
+        return TYPE_IDS["CH_GET_I2C_ENABLE_MASK"], 0, b""
     if command == "CH_SET_I2C_ENABLE_MASK":
         # Single-byte mask. Bit N = 1 means channel N enabled.
-        return 0x34, 0, bytes([int(body.get("mask", 0xFF)) & 0xFF])
+        return TYPE_IDS["CH_SET_I2C_ENABLE_MASK"], 0, bytes([int(body.get("mask", BYTE_MASK)) & BYTE_MASK])
 
     if command == "HV_SCHED_GET_CAPS":
-        return 0x50, 0, b""
+        return TYPE_IDS["HV_SCHED_GET_CAPS"], 0, b""
     if command == "HV_SCHED_GET_ENTRY":
-        return 0x51, 0, bytes([int(body["channel"]) & 0xFF, int(body["bit"]) & 0xFF])
+        return TYPE_IDS["HV_SCHED_GET_ENTRY"], 0, bytes([int(body["channel"]) & BYTE_MASK, int(body["bit"]) & BYTE_MASK])
     if command == "HV_SCHED_SET_ENTRY":
         reserved = body.get("reserved", [0, 0, 0])
         if len(reserved) != 3:
             raise ValueError("reserved must contain 3 bytes")
-        payload = bytes([int(body["channel"]) & 0xFF, int(body["bit"]) & 0xFF])
+        payload = bytes([int(body["channel"]) & BYTE_MASK, int(body["bit"]) & BYTE_MASK])
         payload += u32(int(body.get("start_delay_us", 0)))
         payload += u32(int(body.get("on_duration_us", 0)))
         payload += u32(int(body.get("off_duration_us", 0)))
         payload += u16(int(body.get("repeat_count", 0)))
-        payload += u16(int(body.get("duration_tolerance_us", 20)))
-        payload += bytes([int(body.get("verify_mode", 0)) & 0xFF])
-        payload += bytes(int(r) & 0xFF for r in reserved)
-        return 0x52, 0, payload
+        payload += u16(int(body.get("duration_tolerance_us", DURATION_TOLERANCE_US_DEFAULT)))
+        payload += bytes([int(body.get("verify_mode", 0)) & BYTE_MASK])
+        payload += bytes(int(r) & BYTE_MASK for r in reserved)
+        return TYPE_IDS["HV_SCHED_SET_ENTRY"], 0, payload
     if command == "HV_SCHED_GET_ENABLE_MATRIX":
-        return 0x53, 0, b""
+        return TYPE_IDS["HV_SCHED_GET_ENABLE_MATRIX"], 0, b""
     if command == "HV_SCHED_SET_ENABLE_MATRIX":
-        enable = parse_mask(body.get("enable", body.get("board_mask", [0] * 8)))
-        return 0x54, 0, enable
+        enable = parse_mask(body.get("enable", body.get("board_mask", [0] * BOARD_MASK_BYTES)))
+        return TYPE_IDS["HV_SCHED_SET_ENABLE_MATRIX"], 0, enable
     if command == "HV_SCHED_SET_ENABLE_BIT":
-        return 0x55, 0, bytes(
+        return TYPE_IDS["HV_SCHED_SET_ENABLE_BIT"], 0, bytes(
             [
-                int(body["channel"]) & 0xFF,
-                int(body["bit"]) & 0xFF,
+                int(body["channel"]) & BYTE_MASK,
+                int(body["bit"]) & BYTE_MASK,
                 1 if body.get("enabled", False) else 0,
             ]
         )
     if command == "HV_SCHED_CLEAR":
-        return 0x56, 0, b""
+        return TYPE_IDS["HV_SCHED_CLEAR"], 0, b""
     if command == "HV_SCHED_GET_STATUS":
-        return 0x57, 0, b""
+        return TYPE_IDS["HV_SCHED_GET_STATUS"], 0, b""
     if command == "HV_SCHED_ARM":
         # ARM payload byte = trigger mode (NOT "force"):
         #   0 = software-startable  (fires on HV_SCHED_START)
         #   1 = wait for hardware trigger on SyncIn (fires on a SyncOut edge)
-        mode = int(body.get("arm_mode", body.get("force", 0))) & 0xFF
-        return 0x58, 0, bytes([mode])
+        mode = int(body.get("arm_mode", body.get("force", 0))) & BYTE_MASK
+        return TYPE_IDS["HV_SCHED_ARM"], 0, bytes([mode])
     if command == "HV_SCHED_START":
-        subset = parse_mask(body.get("subset_mask", [0xFF] * 8))
-        return 0x59, 0, subset
+        subset = parse_mask(body.get("subset_mask", [BYTE_MASK] * BOARD_MASK_BYTES))
+        return TYPE_IDS["HV_SCHED_START"], 0, subset
     if command == "HV_SCHED_STOP":
-        subset = parse_mask(body.get("subset_mask", [0xFF] * 8))
-        return 0x5A, 0, subset
+        subset = parse_mask(body.get("subset_mask", [BYTE_MASK] * BOARD_MASK_BYTES))
+        return TYPE_IDS["HV_SCHED_STOP"], 0, subset
     if command == "HV_SCHED_DISARM":
-        return 0x5B, 0, b""
+        return TYPE_IDS["HV_SCHED_DISARM"], 0, b""
     if command == "HV_SCHED_GET_EVENT_LOG":
         payload = u32(int(body.get("since_seq", 0)))
-        payload += u16(int(body.get("max_entries", 16)))
-        return 0x5C, 0, payload
+        payload += u16(int(body.get("max_entries", EVENT_LOG_MAX_ENTRIES_DEFAULT)))
+        return TYPE_IDS["HV_SCHED_GET_EVENT_LOG"], 0, payload
     if command == "HV_SCHED_CLEAR_EVENT_LOG":
-        return 0x5D, 0, b""
+        return TYPE_IDS["HV_SCHED_CLEAR_EVENT_LOG"], 0, b""
     if command == "HV_SCHED_CLEAR_ERRORS":
-        path_mask = parse_mask(body.get("path_mask", [0xFF] * 8))
-        return 0x5E, 0, path_mask
+        path_mask = parse_mask(body.get("path_mask", [BYTE_MASK] * BOARD_MASK_BYTES))
+        return TYPE_IDS["HV_SCHED_CLEAR_ERRORS"], 0, path_mask
 
     raise ValueError(f"Unsupported UART command: {command}")
 
@@ -1449,16 +1621,74 @@ def build_command_payload(command: str, body: dict[str, Any]) -> tuple[int, int,
 # this address". Subnet sweep: (a) 192.168.4.0/24 always, since that's the AP
 # fallback, and (b) the /24 of whatever interface routes to the internet.
 
-BRIDGE_PORT = 3333
 BRIDGE_HTTP_PORT = 80
+"""TCP port of the ESP32 bridge's HTTP portal (config_portal). source: ESP32 include/config.h kHttpPort. unit: TCP port."""
 BRIDGE_HTTP_TIMEOUT = 0.6
+"""HTTP timeout when scraping a bridge's portal page during a LAN scan. source: design choice (LAN round trips are sub-second). unit: s."""
+HTTP_OK = 200
+"""HTTP status: success. source: RFC 9110 section 15.3.1. unit: HTTP status code."""
+HTTP_BAD_REQUEST = 400
+"""HTTP status: the device rejected the request. source: RFC 9110 section 15.5.1. unit: HTTP status code."""
+HTTP_NOT_FOUND = 404
+"""HTTP status: the bridge firmware has no such endpoint. source: RFC 9110 section 15.5.5. unit: HTTP status code."""
+PORTAL_READ_BYTES = 8192
+"""Bytes of the portal page read when scraping it (the status table sits at the top). source: design choice. unit: bytes."""
+LOCAL_IP_PROBE_HOST = "8.8.8.8"
+"""Public address a UDP socket is "connected" to so the OS picks the primary local IP (nothing is sent). source: design choice (any routable address). unit: IPv4 address."""
+LOCAL_IP_PROBE_PORT = 80
+"""Port of that UDP connect (never contacted). source: design choice. unit: UDP port."""
+LOCAL_IP_PROBE_TIMEOUT_S = 0.3
+"""Socket timeout of the primary-IP probe. source: design choice. unit: s."""
+SUBNET_HOST_LIMIT = 255
+"""Exclusive end of the host numbers swept in a /24 (hosts 1..254). source: IPv4 /24 addressing (255 is the broadcast address). unit: host number."""
+IPV4_SORT_INVALID = 256
+"""Sort key of a malformed address: after every valid octet (max 255). source: IPv4 octet range. unit: octet value."""
+SCAN_PING_SEQ = 0x73
+"""SEQ of the scan's one-off PING probe. source: design choice. unit: sequence number."""
+SCAN_PING_TAG = 0xCAFEF00D
+"""4-byte tag echoed by the PING probe. source: design choice (RP2350 uart_protocol.md section 12.1: PING payload is echoed). unit: u32."""
+PROBE_RECV_BYTES = 512
+"""Bytes read per recv() while waiting for the PING reply. source: design choice (>= one PING reply frame). unit: bytes."""
+SCAN_CONNECT_TIMEOUT_S = 0.25
+"""TCP connect timeout of one host probe in a LAN scan. source: design choice (LAN round trips are sub-second). unit: s."""
+SCAN_MAX_WORKERS = 128
+"""Parallel probes of a LAN scan. source: design choice. unit: threads."""
+MV_PER_V = 1000.0
+"""Millivolts per volt. source: SI. unit: mV/V."""
+BYTES_PER_KIB = 1024
+"""Bytes per KiB. source: IEC 80000-13. unit: bytes/KiB."""
+ADC_WINDOW_SAMPLES_DEFAULT = 1000
+"""Default samples of stm32_adc_window() (1000 = 1 ms at 1 MSPS). source: design choice. unit: samples."""
+ADC_WINDOW_TIMEOUT_S = 1.5
+"""HTTP timeout of stm32_adc_window(). source: design choice. unit: s."""
+SYNC_CAPTURE_TIMEOUT_S = 60.0
+"""Default HTTP timeout of a synced capture: the device blocks for the shot (+ external-trigger wait) before replying. source: design choice. unit: s."""
+ADC_STREAM_MARGIN_S = 1.5
+"""Slack added to n_samples / rate_hz when sizing the HTTP timeout of an ADC stream start. source: design choice. unit: s."""
+ADC_CAPTURE_ARM_HTTP_TIMEOUT_S = 70.0
+"""Default HTTP timeout of adc_capture_arm: above the device's 60 s GPIO-trigger wait cap. source: ESP32 /adc/capture/arm (60 s trigger wait cap), design choice. unit: s."""
+ADC_DATA_TIMEOUT_S = 10.0
+"""HTTP timeout when fetching captured ADC data from the device. source: design choice. unit: s."""
+ADC_SPI_SHOT_TIMEOUT_S = 20.0
+"""HTTP timeout of a bounded SPI shot, which blocks about n/fs s. source: design choice. unit: s."""
+ADC_RATE_HZ_DEFAULT = 1000000
+"""Default STM32 ADC sample rate for arming the pulse detector (1 MSPS). source: STM32G431 ADC streaming rate used by the GUI; design choice. unit: Hz."""
+ADC_READY_SAMPLES_DEFAULT = 2000
+"""Default window length of adc_ready_arm. source: design choice. unit: samples."""
+ADC_RING_WINDOW_WAIT_MS = 1000
+"""Default wait of adc_ring_window for an external trigger edge. source: design choice. unit: ms."""
+ADC_RING_WINDOW_TIMEOUT_S = 6.0
+"""Default HTTP timeout of the ring window calls. source: design choice. unit: s."""
 
 _AP_SSID_RE = re.compile(r"CTPower-[0-9A-Fa-f]{6}")
+"""Matches the bridge's access-point SSID (CTPower- plus 6 hex digits). source: ESP32 src/config_portal.cpp (AP name). unit: regular expression."""
 _ROW_RE = re.compile(
     r"<tr>\s*<th>([^<]+)</th>\s*<td>(.*?)</td>\s*</tr>",
     re.IGNORECASE | re.DOTALL,
 )
+"""Matches one label/value row of the portal's status table. source: ESP32 src/config_portal.cpp (status page HTML). unit: regular expression."""
 _TAG_RE = re.compile(r"<[^>]+>")
+"""Matches an HTML tag, to strip it from a portal value. source: HTML syntax. unit: regular expression."""
 
 
 def _strip_html(value: str) -> str:
@@ -1477,7 +1707,7 @@ def fetch_bridge_info(host: str, timeout: float = BRIDGE_HTTP_TIMEOUT) -> dict[s
     url = f"http://{host}:{BRIDGE_HTTP_PORT}/"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 — trusted LAN, plain HTTP
-            body = resp.read(8192).decode("utf-8", errors="replace")
+            body = resp.read(PORTAL_READ_BYTES).decode("utf-8", errors="replace")
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
         return None
 
@@ -1525,8 +1755,8 @@ def _primary_local_ip() -> str | None:
     """
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        sock.settimeout(0.3)
-        sock.connect(("8.8.8.8", 80))
+        sock.settimeout(LOCAL_IP_PROBE_TIMEOUT_S)
+        sock.connect((LOCAL_IP_PROBE_HOST, LOCAL_IP_PROBE_PORT))
         ip = sock.getsockname()[0]
         return ip if isinstance(ip, str) and ip.count(".") == 3 else None
     except OSError:
@@ -1538,7 +1768,7 @@ def _primary_local_ip() -> str | None:
 def _candidate_hosts() -> list[str]:
     candidates: set[str] = set()
     # ESP32 AP gateway is always .1 in its own subnet.
-    for i in range(1, 255):
+    for i in range(1, SUBNET_HOST_LIMIT):
         candidates.add(f"192.168.4.{i}")
 
     primary = _primary_local_ip()
@@ -1546,7 +1776,7 @@ def _candidate_hosts() -> list[str]:
         parts = primary.split(".")
         if len(parts) == 4:
             base = ".".join(parts[:3])
-            for i in range(1, 255):
+            for i in range(1, SUBNET_HOST_LIMIT):
                 candidates.add(f"{base}.{i}")
             # Exclude our own IP so we don't waste a probe.
             candidates.discard(primary)
@@ -1555,7 +1785,7 @@ def _candidate_hosts() -> list[str]:
         try:
             return tuple(int(part) for part in ip.split("."))
         except ValueError:
-            return (256,)
+            return (IPV4_SORT_INVALID,)
 
     return sorted(candidates, key=sort_key)
 
@@ -1578,8 +1808,9 @@ def _probe_controller(host: str, port: int, timeout: float) -> dict[str, Any]:
     not leave probes contending for the bridge's single client slot beyond
     this short window.
     """
-    seq = 0x73
-    frame = Frame(VERSION, 0x01, FLAG_ACK_REQUIRED, seq, (0xCAFEF00D).to_bytes(4, "little")).encode()
+    seq = SCAN_PING_SEQ
+    frame = Frame(VERSION, TYPE_IDS["PING"], FLAG_ACK_REQUIRED, seq,
+                  SCAN_PING_TAG.to_bytes(4, "little")).encode()
     parser = FrameParser()
     start = time.monotonic()
     try:
@@ -1589,16 +1820,16 @@ def _probe_controller(host: str, port: int, timeout: float) -> dict[str, Any]:
             deadline = start + timeout
             while time.monotonic() < deadline:
                 try:
-                    data = sock.recv(512)
+                    data = sock.recv(PROBE_RECV_BYTES)
                 except socket.timeout:
                     break
                 if not data:
                     break
                 for reply in parser.feed(data):
-                    if reply.type == 0x01 and reply.seq == seq:
+                    if reply.type == TYPE_IDS["PING"] and reply.seq == seq:
                         return {
                             "responsive": True,
-                            "rtt_ms": int((time.monotonic() - start) * 1000),
+                            "rtt_ms": int((time.monotonic() - start) * MS_PER_S),
                         }
     except (OSError, socket.timeout):
         return {"responsive": False, "rtt_ms": None}
@@ -1608,7 +1839,7 @@ def _probe_controller(host: str, port: int, timeout: float) -> dict[str, Any]:
 def inspect_host(
     host: str,
     port: int = BRIDGE_PORT,
-    connect_timeout: float = 0.25,
+    connect_timeout: float = SCAN_CONNECT_TIMEOUT_S,
     controller_timeout: float = 0.5,
     http_timeout: float = BRIDGE_HTTP_TIMEOUT,
     probe_controller: bool = True,
@@ -1664,10 +1895,10 @@ def inspect_host(
 
 def scan_for_bridge(
     port: int = BRIDGE_PORT,
-    connect_timeout: float = 0.25,
+    connect_timeout: float = SCAN_CONNECT_TIMEOUT_S,
     controller_timeout: float = 0.5,
     http_timeout: float = BRIDGE_HTTP_TIMEOUT,
-    max_workers: int = 128,
+    max_workers: int = SCAN_MAX_WORKERS,
     probe_controller: bool = True,
 ) -> list[dict[str, Any]]:
     """
@@ -1692,7 +1923,7 @@ def scan_for_bridge(
         try:
             return tuple(int(part) for part in ip.split("."))
         except ValueError:
-            return (256,)
+            return (IPV4_SORT_INVALID,)
 
     opened.sort(key=ip_sort)
     if not opened:
@@ -1747,6 +1978,7 @@ def scan_for_bridge(
 # don't touch the :3333 byte pipe and are safe to call while connected.
 
 ADC_DEFAULT_HTTP_TIMEOUT = 1.0
+"""Default HTTP timeout of the bridge's ADC/sync/STM32 endpoints. source: design choice. unit: s."""
 
 
 def _http_get(url: str, timeout: float, accept_binary: bool = False) -> tuple[int, bytes, dict[str, str]]:
@@ -1777,7 +2009,7 @@ def adc_get_snapshot(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> di
     url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc"
     try:
         status, body, _ = _http_get(url, timeout=timeout)
-        if status != 200:
+        if status != HTTP_OK:
             return {"ok": False, "error": f"HTTP {status}"}
         return {"ok": True, "snapshot": json.loads(body.decode("utf-8"))}
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, json.JSONDecodeError) as exc:
@@ -1788,7 +2020,7 @@ def adc_get_stream_status(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) 
     url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/stream"
     try:
         status, body, _ = _http_get(url, timeout=timeout)
-        if status != 200:
+        if status != HTTP_OK:
             return {"ok": False, "error": f"HTTP {status}"}
         return {"ok": True, "device_stream": json.loads(body.decode("utf-8"))}
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, json.JSONDecodeError) as exc:
@@ -1809,6 +2041,7 @@ def adc_get_stream_status(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) 
 # -----------------------------------------------------------------------------
 
 STM32_BRIDGE_PORT = 3335
+"""TCP port of the ESP32 transparent bridge to the STM32. source: ESP32 include/config.h kStmTcpPort. unit: TCP port."""
 
 
 def fetch_stm32_status(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
@@ -1817,7 +2050,7 @@ def fetch_stm32_status(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> 
         return {"ever_seen": False, "age_ms": 0, "error": "no host"}
     try:
         status, body, _ = _http_get(f"http://{host}:{BRIDGE_HTTP_PORT}/stm32", timeout)
-        if status != 200:
+        if status != HTTP_OK:
             return {"ever_seen": False, "age_ms": 0, "error": f"HTTP {status}"}
         return json.loads(body.decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError,
@@ -1837,10 +2070,10 @@ def fetch_wifi_diag(host: str, timeout: float = 2.0) -> dict[str, Any]:
         status, body, _ = _http_get(f"http://{host}:{BRIDGE_HTTP_PORT}/wifi/diag", timeout)
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
         return {"error": str(exc)}
-    ms = (time.monotonic() - t0) * 1000.0
-    if status == 404:
+    ms = (time.monotonic() - t0) * MS_PER_S
+    if status == HTTP_NOT_FOUND:
         return {"error": "this bridge firmware has no /wifi/diag", "http_ms": ms}
-    if status != 200:
+    if status != HTTP_OK:
         return {"error": f"HTTP {status}", "http_ms": ms}
     try:
         out = json.loads(body.decode("utf-8"))
@@ -1861,7 +2094,7 @@ def _post_result(status: int, text: str) -> dict[str, Any]:
     dropped on the floor. Each site had to REMEMBER to report the reason;
     none did. Building it in one place is what stops the next one forgetting.
     """
-    ok = status == 200
+    ok = status == HTTP_OK
     body = text.strip()
     out = {"ok": ok, "status": status, "message": body}
     if not ok:
@@ -1894,7 +2127,7 @@ def _post_result(status: int, text: str) -> dict[str, Any]:
 def _stm32_get_json(host: str, path: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
     try:
         status, body, _ = _http_get(f"http://{host}:{BRIDGE_HTTP_PORT}{path}", timeout)
-        if status != 200:
+        if status != HTTP_OK:
             return {"ok": False, "error": f"HTTP {status}: {body.decode('utf-8','replace').strip()}"}
         return json.loads(body.decode("utf-8"))
     except urllib.error.HTTPError as exc:
@@ -1924,7 +2157,7 @@ def _stm32_post(host: str, path: str, fields: dict[str, str],
             body = json.loads(text)
         except json.JSONDecodeError:
             body = {}
-        ok = status == 200 and body.get("ok", status == 200)
+        ok = status == HTTP_OK and body.get("ok", status == HTTP_OK)
         out = {"ok": ok, "status": status, **body, "message": text.strip()}
         # On failure carry the REASON in "error", the key every caller checks.
         # This used to set only "message", so a failed POST came back as a bare
@@ -1935,7 +2168,7 @@ def _stm32_post(host: str, path: str, fields: dict[str, str],
         # reported. Don't clobber an "error" the device itself supplied.
         if not ok and not out.get("error"):
             detail = text.strip() or f"HTTP {status}"
-            out["error"] = f"HTTP {status}: {detail}" if status != 200 else detail
+            out["error"] = f"HTTP {status}: {detail}" if status != HTTP_OK else detail
         return out
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
@@ -1974,16 +2207,17 @@ def stm32_hv_enable_set(host: str, ch: str, on: bool) -> dict[str, Any]:
     return _stm32_post(host, "/stm32/hv_enable", {"ch": str(ch), "on": "1" if on else "0"})
 
 
-# FOCUS_V divider, ADS1115 ch1: the pin sees Vout = -V_focus * 0.009008.
-# Converted HERE, from the raw pin mV the ESP32 sends, so a new divider only
-# needs this number changed -- no ESP32 reflash. The ESP32's own focus_v
-# (0-5 V -> 0..-1000 V, out of date) is replaced.
 FOCUS_ADS_V_PER_HV_V = 0.009008
+"""FOCUS_V divider, ADS1115 ch1: the pin sees Vout = -V_focus * 0.009008.
+Converted HERE, from the raw pin mV the ESP32 sends, so a new divider only
+needs this number changed -- no ESP32 reflash. The ESP32's own focus_v
+(0-5 V -> 0..-1000 V, out of date) is replaced.
+source: not found in the protocol docs (hardware ratio of the focus divider). unit: V at the pin per V of focus HV."""
 
 
 def focus_hv_volts(pin_mv: float) -> float:
     """Focus rail volts (negative) from the ADS1115 ch1 pin voltage in mV."""
-    return -(pin_mv / 1000.0) / FOCUS_ADS_V_PER_HV_V
+    return -(pin_mv / MV_PER_V) / FOCUS_ADS_V_PER_HV_V
 
 
 def stm32_ads1115(host: str) -> dict[str, Any]:
@@ -2000,11 +2234,11 @@ def stm32_ads1115(host: str) -> dict[str, Any]:
     return r
 
 
-def stm32_adc_window(host: str, n: int = 1000) -> dict[str, Any]:
+def stm32_adc_window(host: str, n: int = ADC_WINDOW_SAMPLES_DEFAULT) -> dict[str, Any]:
     """Pulse-INDEPENDENT windowed ADC summary (STM32 ground truth) over the next
     `n` samples (1000 = 1 ms @ 1 MSPS). Returns n/min/max/mean/rms/std/pp. Requires
     the high-speed ADC to be streaming (arm HSADC in detector mode first)."""
-    return _stm32_get_json(host, f"/stm32/adc_window?n={int(n)}", timeout=1.5)
+    return _stm32_get_json(host, f"/stm32/adc_window?n={int(n)}", timeout=ADC_WINDOW_TIMEOUT_S)
 
 
 def stm32_hv_set_target(host: str, chan: str, target: int, tol: int = 4, max_step: int = 1) -> dict[str, Any]:
@@ -2066,7 +2300,7 @@ def stm32_connected() -> bool:
 def sync_get_status(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
     try:
         status, body, _ = _http_get(f"http://{host}:{BRIDGE_HTTP_PORT}/sync/status", timeout)
-        if status != 200:
+        if status != HTTP_OK:
             return {"ok": False, "error": f"HTTP {status}"}
         return {"ok": True, **json.loads(body.decode("utf-8"))}
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, json.JSONDecodeError) as exc:
@@ -2078,7 +2312,7 @@ def sync_post_config(host: str, fields: dict[str, str],
     try:
         status, text = _http_post_form(
             f"http://{host}:{BRIDGE_HTTP_PORT}/sync/config", fields, timeout)
-        if status != 200:
+        if status != HTTP_OK:
             return {"ok": False, "error": text.strip() or f"HTTP {status}"}
         return {"ok": True, **json.loads(text)}
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, json.JSONDecodeError) as exc:
@@ -2095,9 +2329,8 @@ def sync_post_abort(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dic
     return _post_result(status, text)
 
 
-#: ESP32 firmware before period_us takes only an integer rate_hz, which can
-#: express only periods that divide 1 s (400 ms went out as 2 Hz = 500 ms).
 _BURST_OLD_FW = "need count>0 & rate_hz>0"
+"""Error text of ESP32 firmware that predates period_us and takes only an integer rate_hz, which can express only periods that divide 1 s (400 ms went out as 2 Hz = 500 ms). source: ESP32 src/config_portal.cpp (/sync/burst handler, old error string). unit: error text."""
 
 
 def sync_post_burst(host: str, count: int, period_us: int,
@@ -2112,27 +2345,27 @@ def sync_post_burst(host: str, count: int, period_us: int,
     url = f"http://{host}:{BRIDGE_HTTP_PORT}/sync/burst"
     status, text = _http_post_form(url, {"count": str(int(count)), "period_us": str(int(period_us))},
                                    timeout)
-    if status == 400 and _BURST_OLD_FW in text:
-        if period_us <= 0 or 1_000_000 % int(period_us):
+    if status == HTTP_BAD_REQUEST and _BURST_OLD_FW in text:
+        if period_us <= 0 or US_PER_S % int(period_us):
             return {"ok": False, "status": status,
                     "error": (f"this ESP32's firmware takes the spacing only as a whole "
-                              f"rate in Hz, which cannot make {period_us / 1000:g} ms (only "
+                              f"rate in Hz, which cannot make {period_us / (US_PER_S / MS_PER_S):g} ms (only "
                               f"periods that divide 1 s: 1, 2, 4, 5, 8, 10, 20, 25, 40, 50, "
                               f"100, 125, 200, 250, 500, 1000 ms ...) -- flash the ESP32 "
                               f"with period_us support, or use one of those")}
         status, text = _http_post_form(url, {"count": str(int(count)),
-                                             "rate_hz": str(1_000_000 // int(period_us))}, timeout)
+                                             "rate_hz": str(US_PER_S // int(period_us))}, timeout)
     try:
         body = json.loads(text) if text.strip() else {}
     except json.JSONDecodeError:
         body = {"error": text.strip()}
-    return {"ok": status == 200, "status": status, **body}
+    return {"ok": status == HTTP_OK, "status": status, **body}
 
 
 def sync_get_burst_status(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
     try:
         status, body, _ = _http_get(f"http://{host}:{BRIDGE_HTTP_PORT}/sync/burst/status", timeout)
-        if status != 200:
+        if status != HTTP_OK:
             return {"ok": False, "error": f"HTTP {status}"}
         return {"ok": True, **json.loads(body.decode("utf-8"))}
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, json.JSONDecodeError) as exc:
@@ -2145,7 +2378,7 @@ def sync_post_burst_stop(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -
 
 
 def sync_post_capture(host: str, fields: dict[str, str],
-                      timeout: float = 60.0) -> dict[str, Any]:
+                      timeout: float = SYNC_CAPTURE_TIMEOUT_S) -> dict[str, Any]:
     """Run a synced capture. Longer default timeout — the device blocks for
     the shot duration (+ external-trigger wait) before replying."""
     try:
@@ -2156,7 +2389,7 @@ def sync_post_capture(host: str, fields: dict[str, str],
             body = json.loads(text)
         except json.JSONDecodeError:
             pass
-        return {"ok": status == 200 and body.get("ok", False),
+        return {"ok": status == HTTP_OK and body.get("ok", False),
                 "status": status, **body,
                 "message": body.get("err", text.strip())}
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
@@ -2164,7 +2397,7 @@ def sync_post_capture(host: str, fields: dict[str, str],
 
 
 def sync_post_stream_capture(host: str, fields: dict[str, str],
-                             timeout: float = 60.0) -> dict[str, Any]:
+                             timeout: float = SYNC_CAPTURE_TIMEOUT_S) -> dict[str, Any]:
     """Run a combined approach-A synced acquisition: the device streams
     n_samples of STM32 SPI ADC over UDP and pulses SyncOut mid-stream to fire
     the HV schedule. Blocks for the whole window (~n_samples/rate_hz s), so the
@@ -2181,7 +2414,7 @@ def sync_post_stream_capture(host: str, fields: dict[str, str],
             body = json.loads(text)
         except json.JSONDecodeError:
             pass
-        return {"ok": status == 200 and body.get("ok", False),
+        return {"ok": status == HTTP_OK and body.get("ok", False),
                 "status": status, **body,
                 "message": body.get("err", text.strip())}
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
@@ -2199,9 +2432,9 @@ def adc_get_burst(host: str, count: int,
     url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/burst?n={int(count)}"
     try:
         status, body, headers = _http_get(url, timeout=timeout, accept_binary=True)
-        if status != 200:
+        if status != HTTP_OK:
             return {"ok": False, "status": status, "error": body.decode("utf-8", errors="replace")}
-        return {"ok": True, "status": 200, "bytes": body, "headers": headers}
+        return {"ok": True, "status": HTTP_OK, "bytes": body, "headers": headers}
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -2220,7 +2453,7 @@ def adc_post_stream_start(host: str, dest_host: str, dest_port: int,
     if n_samples is not None:
         fields["n_samples"] = str(int(n_samples))
     if source == "spi" and rate_hz and n_samples:
-        timeout = max(timeout, (n_samples / rate_hz) + 1.5)
+        timeout = max(timeout, (n_samples / rate_hz) + ADC_STREAM_MARGIN_S)
     try:
         status, text = _http_post_form(url, fields, timeout)
         return _post_result(status, text)
@@ -2253,19 +2486,41 @@ def adc_post_stream_stop(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -
 # / SSE / live plotting into this module. If/when a live plot is wanted, this is
 # the natural place to add a ring of samples.
 
+ADC_HEADER_BYTES = 48
+"""Wire size of one ADC stream packet header. source: ESP32 include/adc_stream.h (static_assert sizeof(Header) == 48). unit: bytes."""
+ADC_PACKED_BITS = 12
+"""Sample width that is bit-packed on the wire (2 samples per 3 bytes). source: ESP32 include/adc_stream.h (Header.bits, 12-bit data). unit: bits."""
+NIBBLE_MASK = 0x0F
+"""Mask of the low 4 bits of a byte (the high nibble of a packed 12-bit sample). source: 12-bit packing of ESP32 adc_stream.cpp packSamples12. unit: bit mask."""
+U32_HALF_RANGE = 0x7FFFFFFF
+"""Largest forward step of a wrapping u32 packet counter that still counts as a gap (not a reorder). source: design choice (serial-number arithmetic, RFC 1982). unit: packets."""
+ADC_RECORD_BUFFER_BYTES = 256 * BYTES_PER_KIB
+"""File buffer of the ADC stream recording. source: design choice. unit: bytes."""
+ADC_SOCKET_RCVBUF_BYTES = 4 * BYTES_PER_KIB * BYTES_PER_KIB
+"""Receive buffer requested for the ADC stream socket. source: design choice. unit: bytes."""
+ADC_SOCKET_POLL_S = 0.4
+"""Accept/recv timeout of the ADC stream listener so it can notice stop(). source: design choice. unit: s."""
 _ADC_HDR_FMT = "<IIQqqIIHBBI"
+"""Struct format of the ADC stream packet header: magic, seq, first_index, t_first_us, t_last_us, rate_hz, dropped, count, bits, reserved, pad. source: ESP32 include/adc_stream.h (struct Header). unit: struct format."""
 _ADC_HDR_LEN = struct.calcsize(_ADC_HDR_FMT)
-assert _ADC_HDR_LEN == 48, f"unexpected adc header size {_ADC_HDR_LEN}"
-ADC_MAGIC          = 0x31434441  # 'ADC1' — legacy alias
-ADC_MAGIC_SAMPLER  = 0x31434441  # 'ADC1' — ESP32 internal ADC
-ADC_MAGIC_SPI      = 0x32434441  # 'ADC2' — STM32 SPI source
-ADC_MAGIC_SYNTH    = 0x53434441  # 'ADCS' — synthetic load generator
+"""Size of the ADC stream packet header computed from its format. source: ESP32 include/adc_stream.h (struct Header). unit: bytes."""
+assert _ADC_HDR_LEN == ADC_HEADER_BYTES, f"unexpected adc header size {_ADC_HDR_LEN}"
+ADC_MAGIC          = 0x31434441
+"""'ADC1' -- legacy alias. source: ESP32 include/adc_stream.h kMagicSampler. unit: u32 tag."""
+ADC_MAGIC_SAMPLER  = 0x31434441
+"""'ADC1' -- ESP32 internal ADC. source: ESP32 include/adc_stream.h kMagicSampler. unit: u32 tag."""
+ADC_MAGIC_SPI      = 0x32434441
+"""'ADC2' -- STM32 SPI source. source: ESP32 include/adc_stream.h kMagicSpi. unit: u32 tag."""
+ADC_MAGIC_SYNTH    = 0x53434441
+"""'ADCS' -- synthetic load generator. source: ESP32 include/adc_stream.h kMagicSynth. unit: u32 tag."""
 ADC_VALID_MAGICS = {ADC_MAGIC_SAMPLER, ADC_MAGIC_SPI, ADC_MAGIC_SYNTH}
+"""Packet magics the listener accepts. source: ESP32 include/adc_stream.h (kMagic*). unit: set of u32 tags."""
 ADC_MAGIC_NAMES = {
     ADC_MAGIC_SAMPLER: "sampler",
     ADC_MAGIC_SPI:     "spi",
     ADC_MAGIC_SYNTH:   "synth",
 }
+"""Source name by packet magic. source: ESP32 include/adc_stream.h (kMagic*). unit: name by u32 tag."""
 
 
 class AdcUdpListener:
@@ -2281,8 +2536,8 @@ class AdcUdpListener:
     the fly so samples_snapshot() callers still receive 16-bit u16-LE
     bytes exactly as before."""
 
-    # Rolling sample-byte ring of unpacked 16-bit samples.
-    _BUF_BYTES = 32 * 1024  # = 16384 u16 samples
+    _BUF_BYTES = 32 * BYTES_PER_KIB
+    """Rolling sample-byte ring of unpacked 16-bit samples (= 16384 u16 samples). source: design choice. unit: bytes."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -2332,17 +2587,17 @@ class AdcUdpListener:
                 return {"ok": False, "error": "listener already running"}
             if record_path:
                 try:
-                    self._record_fp = open(record_path, "wb", buffering=1024 * 256)
+                    self._record_fp = open(record_path, "wb", buffering=ADC_RECORD_BUFFER_BYTES)
                 except OSError as exc:
                     return {"ok": False, "error": f"record file: {exc}"}
             try:
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 with suppress(OSError):
-                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, ADC_SOCKET_RCVBUF_BYTES)
                 sock.bind(("0.0.0.0", int(port)))
                 sock.listen(1)
-                sock.settimeout(0.4)
+                sock.settimeout(ADC_SOCKET_POLL_S)
             except OSError as exc:
                 if self._record_fp is not None:
                     with suppress(OSError):   # recording file: closing it can only fail with I/O
@@ -2423,7 +2678,7 @@ class AdcUdpListener:
                 continue
             except OSError:
                 return
-            conn.settimeout(0.4)
+            conn.settimeout(ADC_SOCKET_POLL_S)
             try:
                 while True:
                     with self._lock:
@@ -2451,7 +2706,7 @@ class AdcUdpListener:
                     if payload is None:
                         break
                     samples_u16le = (self._unpack_12bit_to_u16le(payload, count)
-                                     if bits == 12 else payload)
+                                     if bits == ADC_PACKED_BITS else payload)
                     source_name = ADC_MAGIC_NAMES.get(magic)
 
                     now = time.time()
@@ -2478,8 +2733,8 @@ class AdcUdpListener:
                             self._stats["buffered_samples"] = \
                                 self._sample_filled // 2
                         if last_seq is not None:
-                            gap = (seq - last_seq - 1) & 0xFFFFFFFF
-                            if gap and gap < 0x7FFFFFFF:
+                            gap = (seq - last_seq - 1) & U32_MASK
+                            if gap and gap < U32_HALF_RANGE:
                                 self._stats["missed_packets"] += gap
                         last_seq = seq
                         self._stats["last_seq"] = seq
@@ -2497,7 +2752,7 @@ class AdcUdpListener:
                         dt = t_last_us - ts0
                         if dt > 0:
                             self._stats["rate_hz_obs"] = (
-                                (first_index + count - fi0) * 1_000_000.0 / dt
+                                (first_index + count - fi0) * US_PER_S / dt
                             )
                     # File sink (recording): write every received sample (raw
                     # u16 LE) outside the stats lock so disk I/O can't stall
@@ -2518,7 +2773,7 @@ class AdcUdpListener:
     def _payload_bytes(count: int, bits: int) -> int:
         """Wire bytes for `count` samples at given bit depth. 12-bit packs
         2 samples per 3 bytes, with a 2-byte tail for an odd count."""
-        if bits == 12:
+        if bits == ADC_PACKED_BITS:
             return (count // 2) * 3 + (2 if count & 1 else 0)
         return count * 2
 
@@ -2531,18 +2786,18 @@ class AdcUdpListener:
         si = 0
         for _ in range(count // 2):
             b0 = packed[si]; b1 = packed[si + 1]; b2 = packed[si + 2]
-            s0 = b0 | ((b1 & 0x0F) << 8)
+            s0 = b0 | ((b1 & NIBBLE_MASK) << BYTE_BITS)
             s1 = (b1 >> 4) | (b2 << 4)
-            out[di]     = s0 & 0xFF
-            out[di + 1] = (s0 >> 8) & 0x0F
-            out[di + 2] = s1 & 0xFF
-            out[di + 3] = (s1 >> 8) & 0x0F
+            out[di]     = s0 & BYTE_MASK
+            out[di + 1] = (s0 >> BYTE_BITS) & NIBBLE_MASK
+            out[di + 2] = s1 & BYTE_MASK
+            out[di + 3] = (s1 >> BYTE_BITS) & NIBBLE_MASK
             di += 4; si += 3
         if count & 1:
             b0 = packed[si]; b1 = packed[si + 1]
-            s0 = b0 | ((b1 & 0x0F) << 8)
-            out[di]     = s0 & 0xFF
-            out[di + 1] = (s0 >> 8) & 0x0F
+            s0 = b0 | ((b1 & NIBBLE_MASK) << BYTE_BITS)
+            out[di]     = s0 & BYTE_MASK
+            out[di + 1] = (s0 >> BYTE_BITS) & NIBBLE_MASK
         return bytes(out)
 
     def _recv_exact(self, conn: socket.socket, n: int) -> bytes | None:
@@ -2580,7 +2835,7 @@ def adc_capture_info(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> di
     url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/capture"
     try:
         status, body, _ = _http_get(url, timeout=timeout)
-        if status != 200:
+        if status != HTTP_OK:
             return {"ok": False, "error": f"HTTP {status}"}
         return {"ok": True, "capture": json.loads(body.decode("utf-8"))}
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, json.JSONDecodeError) as exc:
@@ -2592,7 +2847,7 @@ def adc_capture_arm(host: str, pre: int, post: int,
                     pin: int | None = None,
                     edge: str = "rising",
                     timeout_ms: int | None = None,
-                    http_timeout: float = 70.0) -> dict[str, Any]:
+                    http_timeout: float = ADC_CAPTURE_ARM_HTTP_TIMEOUT_S) -> dict[str, Any]:
     """
     `http_timeout` must comfortably exceed the device's `timeout_ms` plus
     the post-fill duration. The device's GPIO-arm caps the trigger wait
@@ -2614,14 +2869,14 @@ def adc_capture_arm(host: str, pre: int, post: int,
         return {"ok": False, "error": str(exc)}
 
 
-def adc_capture_data(host: str, timeout: float = 10.0) -> dict[str, Any]:
+def adc_capture_data(host: str, timeout: float = ADC_DATA_TIMEOUT_S) -> dict[str, Any]:
     url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/capture/data"
     try:
         status, body, headers = _http_get(url, timeout=timeout, accept_binary=True)
-        if status != 200:
+        if status != HTTP_OK:
             return {"ok": False, "status": status,
                     "error": body.decode("utf-8", errors="replace")}
-        return {"ok": True, "status": 200, "bytes": body, "headers": headers}
+        return {"ok": True, "status": HTTP_OK, "bytes": body, "headers": headers}
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -2634,7 +2889,7 @@ def pulse_events_get(host: str, since: int = 0,
     url = f"http://{host}:{BRIDGE_HTTP_PORT}/pulse_events?since={int(since)}"
     try:
         status, body, _headers = _http_get(url, timeout=timeout)
-        if status != 200:
+        if status != HTTP_OK:
             return {"ok": False, "status": status,
                     "error": body.decode("utf-8", errors="replace")}
         return {"ok": True, **json.loads(body.decode("utf-8"))}
@@ -2644,7 +2899,7 @@ def pulse_events_get(host: str, since: int = 0,
 
 
 def adc_spi_shot_arm(host: str, n_samples: int, rate_hz: int,
-                     timeout: float = 20.0) -> dict[str, Any]:
+                     timeout: float = ADC_SPI_SHOT_TIMEOUT_S) -> dict[str, Any]:
     """Fire a bounded STM32→ESP32 SPI shot into PSRAM. Blocks ~n/fs s while the
     STM32 ADC streams, then returns the device JSON (ok, n_samples, rate_hz,
     run_id, capture_us, preamble). The same shot drives the STM32 pulse_detector,
@@ -2657,22 +2912,22 @@ def adc_spi_shot_arm(host: str, n_samples: int, rate_hz: int,
             body = json.loads(text)
         except json.JSONDecodeError:
             body = {}
-        if status != 200:
+        if status != HTTP_OK:
             return {"ok": False, "status": status,
                     "error": text.strip() or f"HTTP {status}", **body}
-        return {"ok": True, "status": 200, **body}
+        return {"ok": True, "status": HTTP_OK, **body}
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
 
 
-def adc_spi_shot_data(host: str, timeout: float = 10.0) -> dict[str, Any]:
+def adc_spi_shot_data(host: str, timeout: float = ADC_DATA_TIMEOUT_S) -> dict[str, Any]:
     url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/spi_shot_data"
     try:
         status, body, headers = _http_get(url, timeout=timeout, accept_binary=True)
-        if status != 200:
+        if status != HTTP_OK:
             return {"ok": False, "status": status,
                     "error": body.decode("utf-8", errors="replace")}
-        return {"ok": True, "status": 200, "bytes": body, "headers": headers}
+        return {"ok": True, "status": HTTP_OK, "bytes": body, "headers": headers}
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -2707,10 +2962,10 @@ def adc_ring_peek(host: str, n: int,
     url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/ring/peek?n={int(n)}"
     try:
         status, body, headers = _http_get(url, timeout=timeout, accept_binary=True)
-        if status != 200:
+        if status != HTTP_OK:
             return {"ok": False, "status": status,
                     "error": body.decode("utf-8", errors="replace")}
-        return {"ok": True, "status": 200, "bytes": body, "headers": headers}
+        return {"ok": True, "status": HTTP_OK, "bytes": body, "headers": headers}
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -2744,7 +2999,7 @@ def adc_pulse_diag(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict
     return _stm32_get_json(host, "/pulse_diag", timeout)
 
 
-def adc_ready_arm(host: str, rate_hz: int = 1000000, n_samples: int = 2000,
+def adc_ready_arm(host: str, rate_hz: int = ADC_RATE_HZ_DEFAULT, n_samples: int = ADC_READY_SAMPLES_DEFAULT,
                   bg_gap: int | None = None, bg_window: int | None = None,
                   ttl_ms: int | None = None,
                   timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
@@ -2804,7 +3059,7 @@ def adc_ready_status(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> di
     return _stm32_get_json(host, "/adc/ready_status", timeout)
 
 
-def adc_pulse_arm(host: str, rate_hz: int = 1000000,
+def adc_pulse_arm(host: str, rate_hz: int = ADC_RATE_HZ_DEFAULT,
                   timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
     """Arm the STM32 ADC for pulse-detect ONLY (EVT_PULSE over UART) — no ESP32
     continuous SPI read, so it won't load WiFi like the ring does. Use for
@@ -2827,7 +3082,7 @@ def adc_pulse_disarm(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> di
 
 
 def adc_ring_window(host: str, pre: int, post: int, src: str = "fire",
-                    timeout_ms: int = 1000, timeout: float = 6.0) -> dict[str, Any]:
+                    timeout_ms: int = ADC_RING_WINDOW_WAIT_MS, timeout: float = ADC_RING_WINDOW_TIMEOUT_S) -> dict[str, Any]:
     """Trigger-aligned window extract from the running ring. src:
       'fire' → ESP32 pulses GP37 (sync_io::firePulse) and uses that exact edge µs;
       'gp40' → block up to timeout_ms for the external RP2350-echoed GP40 edge;
@@ -2845,21 +3100,21 @@ def adc_ring_window(host: str, pre: int, post: int, src: str = "fire",
             body = json.loads(text)
         except json.JSONDecodeError:
             body = {}
-        if status != 200:
+        if status != HTTP_OK:
             return {"ok": False, "status": status, "error": text.strip() or f"HTTP {status}"}
-        return {"ok": True, "status": 200, **body}
+        return {"ok": True, "status": HTTP_OK, **body}
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
 
 
-def adc_ring_window_data(host: str, timeout: float = 6.0) -> dict[str, Any]:
+def adc_ring_window_data(host: str, timeout: float = ADC_RING_WINDOW_TIMEOUT_S) -> dict[str, Any]:
     """The last extracted window as raw u16 LE bytes + X-Win-* headers."""
     url = f"http://{host}:{BRIDGE_HTTP_PORT}/adc/ring/window_data"
     try:
         status, body, headers = _http_get(url, timeout=timeout, accept_binary=True)
-        if status != 200:
+        if status != HTTP_OK:
             return {"ok": False, "status": status, "error": body.decode("utf-8", errors="replace")}
-        return {"ok": True, "status": 200, "bytes": body, "headers": headers}
+        return {"ok": True, "status": HTTP_OK, "bytes": body, "headers": headers}
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -2876,27 +3131,45 @@ def primary_local_ip() -> str | None:
 # DISARM (request/response) + RING_PULSE_EVENT (pushed per GP40 edge). A
 # persistent reader thread keeps the socket open so pushed events arrive.
 ESP_CMD_PORT = 3334
-_ESP_SOF0, _ESP_SOF1 = 0xA5, 0x5C
+"""TCP port of the ESP32-native framed command server. source: ESP32 include/config.h kEspCmdTcpPort. unit: TCP port."""
+_ESP_SOF0 = RP2350_SOF0
+"""First start-of-frame byte of the ESP32-native protocol (0xA5, shared by every family). source: ESP32 src/esp_cmd.cpp kSof0. unit: byte."""
+_ESP_SOF1 = 0x5C
+"""Second start-of-frame byte of the ESP32-native protocol (STM32 0x5B, RP2350 0x5A). source: ESP32 src/esp_cmd.cpp kSof1. unit: byte."""
 _ESP_OP_PING = 0x01
+"""esp_cmd op: echo the payload back. source: ESP32 include/esp_cmd.h kOpPing. unit: op code."""
 _ESP_OP_RING_PULSE_ARM = 0x45
+"""esp_cmd op: arm the fire-correlated per-pulse path (pre u32, post u32, thresh u16). source: ESP32 include/esp_cmd.h kOpRingPulseArm. unit: op code."""
 _ESP_OP_RING_PULSE_DISARM = 0x46
+"""esp_cmd op: disarm the per-pulse path. source: ESP32 include/esp_cmd.h kOpRingPulseDisarm. unit: op code."""
 _ESP_OP_RING_PULSE_EVENT = 0x47
-_ESP_F_RESP = 0x02
-_ESP_F_ERR = 0x04
-_ESP_F_EVENT = 0x08
-# RING_PULSE_EVENT payload: seq u32 | t_edge_us i64 | fs_hz u32 | n u32 |
-#   pre u32 | baseline u16 | peak u16 | peak_index u32 | width u32 | integral i64
+"""esp_cmd op of the pushed per-pulse summary event. source: ESP32 include/esp_cmd.h kOpRingPulseEvent. unit: op code."""
+_ESP_F_RESP = FLAG_IS_RESPONSE
+"""esp_cmd FLAGS bit 1: response frame (same bit as the RP2350 protocol). source: ESP32 src/esp_cmd.cpp kFlagIsResponse. unit: bit mask."""
+_ESP_F_ERR = FLAG_IS_ERROR
+"""esp_cmd FLAGS bit 2: error response (same bit as the RP2350 protocol). source: ESP32 src/esp_cmd.cpp kFlagIsError. unit: bit mask."""
+_ESP_F_EVENT = FLAG_IS_EVENT
+"""esp_cmd FLAGS bit 3: unsolicited event (same bit as the RP2350 protocol). source: ESP32 src/esp_cmd.cpp kFlagIsEvent. unit: bit mask."""
 _ESP_EVENT_FMT = "<IqIIIHHIIq"
-_ESP_EVENT_LEN = struct.calcsize(_ESP_EVENT_FMT)  # 44
+"""RING_PULSE_EVENT payload: seq u32 | t_edge_us i64 | fs_hz u32 | n u32 | pre u32 | baseline u16 | peak u16 | peak_index u32 | width u32 | integral i64. source: ESP32 include/esp_cmd.h (kOpRingPulseEvent payload). unit: struct format."""
+_ESP_EVENT_LEN = struct.calcsize(_ESP_EVENT_FMT)
+"""Bytes of one RING_PULSE_EVENT payload (44). source: ESP32 include/esp_cmd.h (kOpRingPulseEvent payload). unit: bytes."""
+ESP_STATUS_MISSING = 0xFF
+"""Status assumed for an esp_cmd response that carries no payload. source: design choice (no ESP32 status uses 0xFF). unit: status code."""
+ESP_RECV_BYTES = 4096
+"""Bytes read per recv() of the esp_cmd socket. source: design choice. unit: bytes."""
+ESP_RX_BUF_LIMIT_BYTES = 4096
+"""Unparsed esp_cmd bytes kept while hunting for a start of frame, before all but the last are dropped. source: design choice. unit: bytes."""
+ESP_EVENTS_MAX = 1024
+"""Buffered per-pulse events before the oldest are dropped. source: design choice. unit: events."""
+ESP_EVENTS_KEEP = 512
+"""Per-pulse events kept after the buffer overflowed. source: design choice. unit: events."""
+ESP_CMD_POLL_TIMEOUT_S = 0.4
+"""Socket read timeout of the esp_cmd reader so it notices disconnect. source: design choice. unit: s."""
 
 
 def _esp_crc16(b: bytes) -> int:
-    c = 0xFFFF
-    for x in b:
-        c ^= (x << 8) & 0xFFFF
-        for _ in range(8):
-            c = ((c << 1) ^ 0x1021) & 0xFFFF if (c & 0x8000) else (c << 1) & 0xFFFF
-    return c
+    return crc16_ccitt_false(b)
 
 
 class EspCmdClient:
@@ -2923,7 +3196,7 @@ class EspCmdClient:
             self._close_locked()
             try:
                 s = socket.create_connection((host, ESP_CMD_PORT), timeout=2.0)
-                s.settimeout(0.4)
+                s.settimeout(ESP_CMD_POLL_TIMEOUT_S)
             except OSError as exc:
                 self._last_error = str(exc)
                 return False
@@ -2949,22 +3222,22 @@ class EspCmdClient:
         if th is not None:
             th.join(timeout=1.0)
 
-    def _frame(self, op: int, payload: bytes, seq: int, flags: int = 0x01) -> bytes:
-        body = bytes([0x01, op, flags, seq & 0xFF, len(payload) & 0xFF,
-                      (len(payload) >> 8) & 0xFF]) + payload
+    def _frame(self, op: int, payload: bytes, seq: int, flags: int = FLAG_ACK_REQUIRED) -> bytes:
+        body = FRAME_HEADER.pack(VERSION, op, flags, seq & BYTE_MASK,
+                                 len(payload) & U16_MASK) + payload
         c = _esp_crc16(body)
-        return bytes([_ESP_SOF0, _ESP_SOF1]) + body + bytes([c & 0xFF, (c >> 8) & 0xFF])
+        return bytes([_ESP_SOF0, _ESP_SOF1]) + body + c.to_bytes(FRAME_CRC_LEN, "little")
 
     def request(self, op: int, payload: bytes = b"", timeout: float = 2.0) -> dict[str, Any]:
         with self._lock:
             if not self._running or self._sock is None:
                 return {"ok": False, "error": "not connected"}
-            seq = self._seq & 0xFF
-            self._seq = (self._seq + 1) & 0xFF
+            seq = self._seq & BYTE_MASK
+            self._seq = (self._seq + 1) & BYTE_MASK
             ev = threading.Event()
             self._pending[seq] = [None, ev]
             try:
-                self._sock.sendall(self._frame(op, payload, seq, flags=0x01))
+                self._sock.sendall(self._frame(op, payload, seq, flags=FLAG_ACK_REQUIRED))
             except OSError as exc:
                 self._pending.pop(seq, None)
                 return {"ok": False, "error": str(exc)}
@@ -2977,8 +3250,8 @@ class EspCmdClient:
         return {"ok": status == 0x00, "status": status}
 
     def arm(self, pre: int, post: int, thresh: int, report: int) -> dict[str, Any]:
-        payload = struct.pack("<IIHB", int(pre) & 0xFFFFFFFF, int(post) & 0xFFFFFFFF,
-                              int(thresh) & 0xFFFF, int(report) & 0xFF)
+        payload = struct.pack("<IIHB", int(pre) & U32_MASK, int(post) & U32_MASK,
+                              int(thresh) & U16_MASK, int(report) & BYTE_MASK)
         return self.request(_ESP_OP_RING_PULSE_ARM, payload)
 
     def disarm(self) -> dict[str, Any]:
@@ -3004,7 +3277,7 @@ class EspCmdClient:
             if sock is None:
                 return
             try:
-                chunk = sock.recv(4096)
+                chunk = sock.recv(ESP_RECV_BYTES)
             except socket.timeout:
                 continue
             except OSError:
@@ -3022,21 +3295,20 @@ class EspCmdClient:
         while True:
             i = buf.find(b"\xA5\x5C")
             if i < 0:
-                if len(buf) > 4096:
+                if len(buf) > ESP_RX_BUF_LIMIT_BYTES:
                     del buf[:-1]
                 return
             if i:
                 del buf[:i]
-            if len(buf) < 8:
+            if len(buf) < FRAME_PREFIX_LEN:
                 return
-            op = buf[3]; flags = buf[4]; seq = buf[5]
-            plen = buf[6] | (buf[7] << 8)
-            total = 2 + 6 + plen + 2
+            _ver, op, flags, seq, plen = FRAME_HEADER.unpack_from(buf, FRAME_SOF_LEN)
+            total = FRAME_PREFIX_LEN + plen + FRAME_CRC_LEN
             if len(buf) < total:
                 return
-            body = bytes(buf[2:8 + plen])
-            crc = buf[8 + plen] | (buf[9 + plen] << 8)
-            payload = bytes(buf[8:8 + plen])
+            body = bytes(buf[FRAME_SOF_LEN:FRAME_PREFIX_LEN + plen])
+            crc = int.from_bytes(buf[FRAME_PREFIX_LEN + plen : total], "little")
+            payload = bytes(buf[FRAME_PREFIX_LEN:FRAME_PREFIX_LEN + plen])
             del buf[:total]
             if _esp_crc16(body) != crc:
                 continue
@@ -3054,11 +3326,11 @@ class EspCmdClient:
                         "peak": peak, "peak_index": peak_index, "width": width,
                         "integral": integral})
                     self._event_next += 1
-                    if len(self._events) > 1024:
-                        self._events = self._events[-512:]
+                    if len(self._events) > ESP_EVENTS_MAX:
+                        self._events = self._events[-ESP_EVENTS_KEEP:]
             return
         if flags & _ESP_F_RESP:
-            status = payload[0] if payload else 0xFF
+            status = payload[0] if payload else ESP_STATUS_MISSING
             with self._lock:
                 p = self._pending.get(seq)
                 if p is not None:

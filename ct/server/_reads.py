@@ -457,4 +457,5 @@ __all__ = [
     "_trigger_delay_save",
     "shutil",
     "note_failure",
+    "_proto",
 ]

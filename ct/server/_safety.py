@@ -762,4 +762,5 @@ __all__ = [
     "CH_I2C_SCAN",
     "shutil",
     "note_failure",
+    "_proto",
 ]
