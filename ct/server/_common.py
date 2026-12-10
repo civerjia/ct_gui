@@ -13,6 +13,7 @@ import json
 import logging
 import logging.handlers
 import os
+import shutil
 import threading
 import time
 from http import HTTPStatus
@@ -458,6 +459,49 @@ class _DailySizeRotatingHandler(logging.handlers.TimedRotatingFileHandler):
             self.stream = self._open()
         self.stream.seek(0, 2)
         return 1 if self.stream.tell() + len(self.format(record)) + 1 >= self.max_bytes else 0
+
+    ROLL_RETRY_S = 300.0
+
+    def doRollover(self) -> None:
+        """The stdlib's rollover renames backend.log. On Windows the rename
+        fails while any other process has the file open; the stdlib then
+        leaves rolloverAt in the past and the stream closed, so EVERY later
+        record tries the rollover again, fails again and is dropped -- on
+        2026-12-10 nothing was logged from 00:00 on, through a whole night of
+        scans. Here a failed rename falls back to copy + truncate; if that
+        fails too the file is simply kept and written on, and the rollover is
+        tried again ROLL_RETRY_S later. A log line is never lost to rotation."""
+        try:
+            super().doRollover()
+            return
+        except OSError as exc:
+            err = exc
+        if self.stream is not None:
+            try:
+                self.stream.close()
+            except OSError:
+                pass
+            self.stream = None
+        how = "kept writing backend.log"
+        try:
+            t = self.rolloverAt - self.interval
+            dfn = self.rotation_filename(self.baseFilename + "." + time.strftime(self.suffix, time.localtime(t)))
+            shutil.copyfile(self.baseFilename, dfn)
+            with open(self.baseFilename, "w", encoding=self.encoding):
+                pass                                   # truncate: the copy has it all
+            how = f"copied to {os.path.basename(dfn)} and truncated"
+            now = int(time.time())
+            self.rolloverAt = self.computeRollover(now)
+        except OSError as exc2:
+            how += f" (copy fallback failed too: {exc2})"
+            self.rolloverAt = int(time.time() + self.ROLL_RETRY_S)
+        self.stream = self._open()
+        try:
+            self.stream.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} WARNING log rotation: rename failed "
+                              f"({err}); {how}\n")
+            self.stream.flush()
+        except OSError:
+            pass
 
     def rotation_filename(self, default_name: str) -> str:
         # Only ever called with the dated name; disambiguate a same-day repeat.
