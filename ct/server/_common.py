@@ -797,6 +797,32 @@ _ORDER_LOCK = threading.Lock()
 
 # ESP32 framed-protocol client (TCP 3334) for the Mode-2 fire-correlated
 # per-pulse source: RING_PULSE_ARM/DISARM + pushed RING_PULSE_EVENT frames.
+def reply_raw(resp) -> list | None:
+    """The reply bytes of a send_request() answer, or None when there is no
+    usable reply (not a dict, or no "raw" field)."""
+    return resp.get("raw") if isinstance(resp, dict) else None
+
+
+from ct.protocol import BYTE_BITS  # noqa: E402  (one definition)
+
+
+def u16le_samples(raw: bytes) -> list[int]:
+    """Little-endian 16-bit ADC samples from a byte download (an odd last
+    byte is dropped)."""
+    return [raw[i] | (raw[i + 1] << BYTE_BITS) for i in range(0, len(raw) - 1, 2)]
+
+
+def header_int(hdr: dict, name: str, fallback=0) -> int:
+    """Integer value of header `name` (lower-case) in `hdr`; `fallback` when it
+    is missing, and 0 when either is empty."""
+    return int(hdr.get(name, fallback) or 0)
+
+
+def reply_headers(reply: dict) -> dict:
+    """The HTTP headers of a bridge byte download, names lower-cased."""
+    return {k.lower(): v for k, v in reply.get("headers", {}).items()}
+
+
 ESPCMD = EspCmdClient()
 """Client of the ESP32 command interface (per-pulse ring events)."""
 
@@ -807,6 +833,8 @@ ESPCMD = EspCmdClient()
 # "not defined" -- goto definition stopped working. tests/test_star_exports.py
 # fails if this falls out of step with the module's globals.
 __all__ = [
+    "BYTE_BITS",
+    "reply_raw", "reply_headers", "header_int", "u16le_samples",
     "BOARDS_PER_CHANNEL", "BYTE_MASK", "CC_ARRIVAL_NAMES", "I2C_CHANNELS_PER_CONTROLLER", "DIAGNOSIS_TIMEOUT_S", "HV_GET_ALL_BYTES", "HV_REPLY_BYTES", "HV_SET_BIT", "HV_SET_MULTI_CHANNEL", "HV_VG_REPLY_BYTES", "LOG_BACKUP_COUNT", "LOG_MAX_BYTES", "MS_PER_S", "PAGED_READ_ENTRIES", "PAGED_READ_MAX_PAGES", "READ_TIMEOUT_S", "SECONDS_PER_HOUR", "TCA_CHIP_BYTES", "TCA_READ_REPLY_BYTES",
     "CC_ARRIVAL_MASK", "CC_BASE_MASK", "CC_STALE", "CC_UNAVAILABLE", "TELEMETRY_INVALID_MIN",
     "DOWNLOAD_FRAME_TIMEOUTS_S",

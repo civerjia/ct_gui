@@ -172,7 +172,7 @@ def _hv_bytes(link: "ControllerLink") -> tuple[list[int], list[int]] | None:
     """(desired[8], feedback[8]) with feedback REALLY re-read from the 165s
     (0x14 mask 0xFF), desired from 0x13. None if either read fails."""
     fb = link.request(HV_REFRESH_FEEDBACK, bytes([BYTE_MASK]), flags=0, timeout=2.0)
-    fraw = fb.get("raw") if isinstance(fb, dict) else None
+    fraw = reply_raw(fb)
     if not fraw or len(fraw) < HV_REPLY_BYTES or fraw[0] != 0x00:
         return None
     # RP2350 v3 (2026-11-24) appends 8 bytes: the second 165 = MOSFET Vg
@@ -180,7 +180,7 @@ def _hv_bytes(link: "ControllerLink") -> tuple[list[int], list[int]] | None:
     # controllers whose sub-boards really carry it are trusted (vg_trusted).
     link.last_vg = (time.monotonic(), list(fraw[HV_REPLY_BYTES:HV_VG_REPLY_BYTES])) if len(fraw) >= HV_VG_REPLY_BYTES else None
     cur = link.request(HV_GET_ALL_BYTES, b"", flags=0, timeout=2.0)
-    craw = cur.get("raw") if isinstance(cur, dict) else None
+    craw = reply_raw(cur)
     if not craw or len(craw) < HV_REPLY_BYTES or craw[0] != 0x00:
         return None
     return list(craw[1:HV_REPLY_BYTES]), list(fraw[1:HV_REPLY_BYTES])
@@ -735,6 +735,9 @@ def _with_dead_stopped(out: dict, stopped: dict) -> dict:
 # "not defined" -- goto definition stopped working. tests/test_star_exports.py
 # fails if this falls out of step with the module's globals.
 __all__ = [
+    "header_int",
+    "BYTE_BITS",
+    "reply_headers", "reply_raw", "u16le_samples",
     "BOARDS_PER_CHANNEL", "BYTE_MASK", "CC_ARRIVAL_NAMES", "I2C_CHANNELS_PER_CONTROLLER", "DIAGNOSIS_TIMEOUT_S", "HTTP_HIST_LEN", "HV_GET_ALL_BYTES", "HV_REPLY_BYTES", "HV_SET_BIT", "HV_SET_MULTI_CHANNEL", "HV_VG_REPLY_BYTES", "LATENCY_P95_FRACTION", "LINK_QUALITY_WINDOW_S", "LOG_BACKUP_COUNT", "LOG_MAX_BYTES", "MS_PER_S", "PAGED_READ_ENTRIES", "PAGED_READ_MAX_PAGES", "PING_TIMEOUT_S", "PIPELINE_RETRY_TIMEOUT_S", "PIPELINE_WINDOW", "POLL_JOIN_TIMEOUT_S", "READ_TIMEOUT_S", "SECONDS_PER_HOUR", "TCA_CHIP_BYTES", "TCA_READ_REPLY_BYTES",
     "FORCE_OFF_RETRY_S", "SAFETY_EVENTS_KEPT",
     "CC_ARRIVAL_MASK", "CC_BASE_MASK", "CC_STALE", "CC_UNAVAILABLE", "TELEMETRY_INVALID_MIN",

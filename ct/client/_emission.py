@@ -577,11 +577,7 @@ class EmissionMixin:
         active_s = 0.0
         try:
             with self.energised(fil):
-                self.sleep_all([fil])
-                self.standby_all([fil])
-                r = self.idle_one(fil, idle_ma, verify=True,
-                                  timeout_s=idle_timeout_s)
-                h = r.get("heating") or {}
+                h = self._ladder_to_idle(fil, idle_ma, idle_timeout_s)
                 if not h.get("ok"):
                     problems.append(
                         f"pre-heat to IDLE {idle_ma} mA did not complete "
@@ -856,6 +852,15 @@ class EmissionMixin:
         if stopped_by_exception is not None:
             raise stopped_by_exception
         return out
+
+    def _ladder_to_idle(self, fil: int, idle_ma: int, timeout_s: float) -> dict:
+        """SLEEP -> STANDBY -> IDLE idle_ma on one filament and wait for the
+        current to arrive. Returns the heating verdict ({} when none came
+        back); its "ok" says whether the filament got there."""
+        self.sleep_all([fil])
+        self.standby_all([fil])
+        r = self.idle_one(fil, idle_ma, verify=True, timeout_s=timeout_s)
+        return r.get("heating") or {}
 
     def _cal_to_start(self, f: int, start_ma: int, idle_ma: int) -> tuple[str | None, dict]:
         """Bring one filament to ACTIVE start_ma and wait until it is stable,
@@ -1246,10 +1251,7 @@ class EmissionMixin:
         fired = {}
         try:
             with self.energised(fil):
-                self.sleep_all([fil])
-                self.standby_all([fil])
-                r = self.idle_one(fil, from_ma, verify=True, timeout_s=_HEAT_SETTLE_TIMEOUT_S)
-                h = r.get("heating") or {}
+                h = self._ladder_to_idle(fil, from_ma, _HEAT_SETTLE_TIMEOUT_S)
                 if not h.get("ok"):
                     problems.append(
                         f"could not reach the ramp's starting current "

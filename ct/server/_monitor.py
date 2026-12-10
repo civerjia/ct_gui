@@ -212,7 +212,7 @@ def read_board_cache(link: "ControllerLink", channels) -> dict | None:
         guard += 1
         resp = link.request(CH_GET_BOARD_CACHE, bytes(mask) + bytes([page_start & BYTE_MASK, BOARD_CACHE_PAGE_ENTRIES]),
                             flags=0, timeout=READ_TIMEOUT_S)
-        raw = (resp.get("raw") if isinstance(resp, dict) else None) or []
+        raw = reply_raw(resp) or []
         if len(raw) < 4 or raw[0] != 0:
             return None
         total, returned = raw[1], raw[3]
@@ -316,7 +316,7 @@ def read_board_health(link: "ControllerLink", channels) -> dict | None:
         if not 0 <= c < I2C_CHANNELS_PER_CONTROLLER:
             continue
         resp = link.request(CH_GET_BOARD_HEALTH, bytes([c]), flags=0, timeout=1.0)
-        raw = (resp.get("raw") if isinstance(resp, dict) else None) or []
+        raw = reply_raw(resp) or []
         if len(raw) < HEALTH_HEADER_BYTES + BOARDS_PER_CHANNEL * HEALTH_BOARD_BYTES or raw[0] != 0 or raw[1] != c:
             return None
         u16 = lambda i: int.from_bytes(bytes(raw[i:i + 2]), "little")
@@ -426,6 +426,9 @@ def monitor_board_rows(cid: int) -> tuple[list, dict]:
 # "not defined" -- goto definition stopped working. tests/test_star_exports.py
 # fails if this falls out of step with the module's globals.
 __all__ = [
+    "header_int",
+    "BYTE_BITS",
+    "reply_headers", "reply_raw", "u16le_samples",
     "BOARDS_PER_CHANNEL", "BYTE_MASK", "CC_ARRIVAL_NAMES", "I2C_CHANNELS_PER_CONTROLLER", "DIAGNOSIS_TIMEOUT_S", "HV_GET_ALL_BYTES", "HV_REPLY_BYTES", "HV_SET_BIT", "HV_SET_MULTI_CHANNEL", "HV_VG_REPLY_BYTES", "LOG_BACKUP_COUNT", "LOG_MAX_BYTES", "MS_PER_S", "PAGED_READ_ENTRIES", "PAGED_READ_MAX_PAGES", "READ_TIMEOUT_S", "SECONDS_PER_HOUR", "TCA_CHIP_BYTES", "TCA_READ_REPLY_BYTES",
     "BC_FLAG_BUS_VALID", "BC_FLAG_CURRENT_VALID", "BC_FLAG_FROM_CC_LOOP", "BC_FLAG_NOT_READY", "BC_FLAG_PRESENT", "BC_FLAG_TPS_ANSWERED", "BC_FLAG_TPS_KNOWN", "BC_FLAG_TPS_OE", "BOARD_CACHE_AGE_OFFSET", "BOARD_CACHE_AGE_UNKNOWN", "BOARD_CACHE_BUS_OFFSET", "BOARD_CACHE_CURRENT_OFFSET", "BOARD_CACHE_ENTRY_BYTES", "BOARD_CACHE_HEADER_BYTES", "BOARD_CACHE_PAGE_ENTRIES", "HEALTH_BOARD_BYTES", "HEALTH_CC_BYTES", "HEALTH_DARK_COUNT_OFFSET", "HEALTH_HEADER_BYTES", "HEALTH_LOST_COUNT_OFFSET", "HEALTH_NEXT_PROBE_OFFSET", "HEALTH_RECOVER_COUNT_OFFSET", "ORPHAN_VALID_S",
     "CC_ARRIVAL_MASK", "CC_BASE_MASK", "CC_STALE", "CC_UNAVAILABLE", "TELEMETRY_INVALID_MIN",

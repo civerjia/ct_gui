@@ -781,6 +781,23 @@ STARTUP_OCP_REPLY_LEN = 5
 """Length of a CH_STARTUP_OCP reply (status, u16 startup, u16 steady).
 source: RP2350b uart_protocol.md CH_STARTUP_OCP. unit: bytes."""
 
+
+def startup_ocp_request(link, cid: int, payload: bytes) -> dict:
+    """CH_STARTUP_OCP on one controller -- empty payload reads the start-up /
+    steady OCP thresholds, a payload sets them. The reply for the GUI:
+    {ok, controller, startup_ma, steady_ma}; the thresholds are None unless
+    the controller answered OK with a full reply."""
+    try:
+        resp = link.client.send_request(CH_STARTUP_OCP, payload, flags=0, timeout=2.0)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    raw = reply_raw(resp)
+    ok = bool(raw) and raw[0] == 0 and len(raw) >= STARTUP_OCP_REPLY_LEN
+    return {"ok": ok, "controller": cid,
+            "startup_ma": _le(raw, 1, 2) if ok else None,
+            "steady_ma": _le(raw, 3, 2) if ok else None}
+
+
 HVDIAG_R2_OFF = 5
 """Offset of r2 (repeat read) in an HV_DIAG_165 reply.
 source: RP2350b uart_protocol.md 17A.4. unit: bytes."""
@@ -1513,7 +1530,7 @@ def i2c_stats_read(link, channels) -> dict:
     for ch in channels:
         try:
             resp = link.request(I2C_STATS_CMD, bytes([int(ch), 0]), flags=0, timeout=LINK_TIMEOUT_SHORT_S)
-            raw = (resp.get("raw") if isinstance(resp, dict) else None) or []
+            raw = reply_raw(resp) or []
         except Exception as exc:
             out[f"CH{ch + 1}"] = {"error": f"{type(exc).__name__}: {exc}"}
             continue
@@ -3655,7 +3672,7 @@ def _power_reply(cid: int, command: str, body: dict, resp, fids: list) -> tuple[
     HTTP reply, the fids that DID apply). 2026-10-30: /api/cmd answered ok:true
     to a batch VOLTAGE whose CH3 boards all failed (firmware BUS_ERROR), the GUI
     said 'VOLTAGE -> 47 boards', and none of them was recorded at VOLTAGE."""
-    raw = (resp.get("raw") if isinstance(resp, dict) else None) or []
+    raw = reply_raw(resp) or []
     ok = bool(raw) and raw[0] == 0
     out: dict = {"ok": ok}
     applied = list(fids) if ok else []
@@ -3884,7 +3901,7 @@ def read_tps_status(link: "ControllerLink", cid: int) -> dict:
     # -- once 13.6 s, just after connecting -- on controller 2's jitterier link.
     # Only a verify calls it, never a poll, so a long wait blocks nothing.
     resp = link.client.send_request(ft, payload, flags=flags, timeout=TPS_STATUS_TIMEOUT_S)
-    raw = resp.get("raw") if isinstance(resp, dict) else None
+    raw = reply_raw(resp)
     if not raw or raw[0] != 0 or len(raw) < TPS_ST_VALID_END:
         return {"ok": False, "error": f"bad CH_GET_TPS_STATUS reply ({len(raw or [])} bytes)",
                 "filaments": {}}
@@ -4470,7 +4487,7 @@ def prep_filaments(link: "ControllerLink", controller: int, state: int,
     landed: list[int] = []
     landed_args: dict[int, int] = {}
     for key, r in zip(keys, results):
-        raw = r.get("raw") if isinstance(r, dict) else None
+        raw = reply_raw(r)
         for f in members[key]:
             _, fch, fpos, _ = filament_to_board(f)
             appl = raw[PSTATE_APPLIED_OFF + fch] if (raw and len(raw) >= PSTATE_APPLIED_OFF + fch + 1) else 0
@@ -8320,7 +8337,7 @@ def _hv_guard_fw_config_one(cid: int, link) -> dict | None:
     firmware has no guard."""
     st = _HVG_FW.setdefault(cid, {"since": 0})
     resp = link.request(HV_GUARD_FW_CONFIG, b"", flags=0, timeout=2.0)
-    raw = (resp.get("raw") if isinstance(resp, dict) else None) or []
+    raw = reply_raw(resp) or []
     if not raw:
         return None                             # no reply: try again next time
     if len(raw) < HVG_CFG_LEN or raw[0] != 0x00:
@@ -8336,7 +8353,7 @@ def _hv_guard_fw_config_one(cid: int, link) -> dict | None:
     if have != want:
         payload = bytes([want["period_us"] & BYTE_MASK, want["period_us"] >> BITS_PER_BYTE]) + bytes(want["vg_trust"])
         r = link.request(HV_GUARD_FW_CONFIG, payload, flags=0, timeout=2.0)
-        rr = (r.get("raw") if isinstance(r, dict) else None) or []
+        rr = reply_raw(r) or []
         ok = len(rr) >= HVG_CFG_LEN and rr[0] == 0 and list(rr[HVG_CFG_TRUST_OFF:HVG_CFG_LEN]) == want["vg_trust"]
         log.warning("%s: firmware HV guard was %s -- set to period %d us, Vg trusted %s -> %s",
                     link.name, have, want["period_us"],
@@ -8355,7 +8372,7 @@ def _hv_guard_fw_poll_one(cid: int, link) -> None:
     for _ in range(4):                          # at most 4 pages (32 events) a poll
         since = int(st.get("since", 0))
         resp = link.request(HV_GUARD_FW_STATUS, since.to_bytes(4, "little"), flags=0, timeout=2.0)
-        raw = bytes((resp.get("raw") if isinstance(resp, dict) else None) or [])
+        raw = bytes(reply_raw(resp) or [])
         if len(raw) < HVG_ST_MIN_LEN or raw[0] != 0x00:
             return
         u32 = lambda o: int.from_bytes(raw[o:o + 4], "little")
@@ -8575,7 +8592,7 @@ def hv_grid_set(link: "ControllerLink", controller: int, filaments,
                 "unslotted": unslotted, "dead_skipped": dead_skipped}
     ft, flags, payload = build_payload("HV_GET_ALL_BYTES", {})
     cur = link.client.send_request(ft, payload, flags=flags, timeout=2.0)
-    cur_raw = cur.get("raw") if isinstance(cur, dict) else None
+    cur_raw = reply_raw(cur)
     desired = list(cur_raw[1:1 + CHANNELS_PER_CONTROLLER]) if (cur_raw and len(cur_raw) >= 1 + CHANNELS_PER_CONTROLLER) else [0] * CHANNELS_PER_CONTROLLER
     values = list(desired)
     chmask = 0
@@ -8602,7 +8619,7 @@ def hv_grid_set(link: "ControllerLink", controller: int, filaments,
                 "error": f"HV grid write did not complete ({exc}); "
                          + ("the touched channels were forced OPEN and confirmed open"
                             if forced.get("ok") else forced["error"])}
-    raw = resp.get("raw") if isinstance(resp, dict) else None
+    raw = reply_raw(resp)
     # Response: status, appliedMask, verifiedMask, failedMask, desired[8], feedback[8]
     # (firmware handleHvSetMultiChannel_). appliedMask is per-CHANNEL, so on its own
     # it can only say "this channel's byte was written" -- it cannot tell you whether
@@ -8663,7 +8680,7 @@ def hv_grid_set(link: "ControllerLink", controller: int, filaments,
         if not pio_busy:
             try:
                 again = link.request(HV_REFRESH_FEEDBACK, bytes([BYTE_MASK]), flags=0, timeout=2.0)
-                araw = again.get("raw") if isinstance(again, dict) else None
+                araw = reply_raw(again)
                 if araw and len(araw) >= 1 + CHANNELS_PER_CONTROLLER and araw[0] == 0x00:
                     fb2 = list(araw[1:1 + CHANNELS_PER_CONTROLLER])
             except Exception as exc:
@@ -8836,7 +8853,7 @@ class CtHandler(BaseHTTPRequestHandler):
                     ft, flags, payload = build_payload(
                         "CH_GET_TPS_STATUS", {"board_mask": list(ALL_BOARDS_MASK)})
                     resp = link.client.send_request(ft, payload, flags=flags, timeout=2.0)
-                    raw = resp.get("raw") if isinstance(resp, dict) else None
+                    raw = reply_raw(resp)
                     if not raw or len(raw) < TPS_ST_STRUGGLING_END:
                         # Short reply = older firmware without the mask. Absent,
                         # not "nothing is struggling": reporting an empty list
@@ -9206,7 +9223,7 @@ class CtHandler(BaseHTTPRequestHandler):
                     self._json({"ok": False, "error": r.get("error", "burst failed")})
                 else:
                     raw = r["bytes"]
-                    samples = [raw[i] | (raw[i + 1] << BITS_PER_BYTE) for i in range(0, len(raw) - 1, 2)]
+                    samples = u16le_samples(raw)
                     hdr = r.get("headers", {})
                     self._json({"ok": True, "samples": samples,
                                 "rate_hz": int(hdr.get("X-ADC-Rate-Hz", hdr.get("x-adc-rate-hz", 0)) or 0),
@@ -9234,7 +9251,7 @@ class CtHandler(BaseHTTPRequestHandler):
                         self._json({"ok": False, "error": data.get("error", "shot download failed")})
                     else:
                         raw = data["bytes"]
-                        hdr = {k.lower(): v for k, v in data.get("headers", {}).items()}
+                        hdr = reply_headers(data)
                         nhdr = int(hdr.get("x-spi-shot-samples", arm.get("n_samples", n)) or n)
                         bits = int(hdr.get("x-spi-shot-bits", ADC_BITS_DEFAULT) or ADC_BITS_DEFAULT)
                         samples = _unpack_spi_shot(raw, nhdr, bits)
@@ -9254,14 +9271,14 @@ class CtHandler(BaseHTTPRequestHandler):
                     self._json({"ok": False, "error": r.get("error", "ring peek failed")})
                 else:
                     raw = r["bytes"]
-                    hdr = {k.lower(): v for k, v in r.get("headers", {}).items()}
-                    samples = [raw[i] | (raw[i + 1] << BITS_PER_BYTE) for i in range(0, len(raw) - 1, 2)]
+                    hdr = reply_headers(r)
+                    samples = u16le_samples(raw)
                     self._json({"ok": True, "samples": samples,
-                                "rate_hz": int(hdr.get("x-ring-rate-hz", 0) or 0),
+                                "rate_hz": header_int(hdr, "x-ring-rate-hz"),
                                 "n": len(samples),
-                                "last_us": int(hdr.get("x-ring-last-us", 0) or 0),
-                                "total": int(hdr.get("x-ring-total", 0) or 0),
-                                "gaps": int(hdr.get("x-ring-gaps", 0) or 0)})
+                                "last_us": header_int(hdr, "x-ring-last-us"),
+                                "total": header_int(hdr, "x-ring-total"),
+                                "gaps": header_int(hdr, "x-ring-gaps")})
         elif path == "/api/pulse-events-ma":
             # /api/pulse-events converted by the library (pulse_events_ma):
             # emission_ma (diode path removed), plateau_net_ma, bg_ma,
@@ -9443,7 +9460,7 @@ class CtHandler(BaseHTTPRequestHandler):
                 resp = link.client.send_request(ft, payload, flags=flags, timeout=2.0)
             except Exception as exc:
                 return self._json({"ok": False, "error": str(exc)})
-            raw = resp.get("raw") if isinstance(resp, dict) else None
+            raw = reply_raw(resp)
             if not raw or len(raw) < POWER_STATE_REPLY_LEN:
                 return self._json({"ok": False, "error": "bad response"})
             ok = raw[0] == 0
@@ -9474,7 +9491,7 @@ class CtHandler(BaseHTTPRequestHandler):
                 resp = link.client.send_request(CH_READ_TPS_REGISTER, payload, flags=0, timeout=2.0)
             except Exception as exc:
                 return self._json({"ok": False, "error": str(exc)})
-            raw = resp.get("raw") if isinstance(resp, dict) else None
+            raw = reply_raw(resp)
             if not raw or len(raw) < TPS_REG_REPLY_LEN or raw[0] != 0x00:
                 return self._json({"ok": False, "error": "bad response",
                                    "filament": filament, "controller": cid})
@@ -9491,15 +9508,7 @@ class CtHandler(BaseHTTPRequestHandler):
             link = CONTROLLERS.get(cid)
             if not link or not link.client.connected:
                 return self._json({"ok": False, "error": f"controller {cid} not connected"})
-            try:
-                resp = link.client.send_request(CH_STARTUP_OCP, b"", flags=0, timeout=2.0)
-            except Exception as exc:
-                return self._json({"ok": False, "error": str(exc)})
-            raw = resp.get("raw") if isinstance(resp, dict) else None
-            ok = bool(raw) and raw[0] == 0 and len(raw) >= STARTUP_OCP_REPLY_LEN
-            self._json({"ok": ok, "controller": cid,
-                        "startup_ma": _le(raw, 1, 2) if ok else None,
-                        "steady_ma": _le(raw, 3, 2) if ok else None})
+            self._json(startup_ocp_request(link, cid, b""))
         elif path == "/api/download-progress":
             # Live download progress (the GUI polls this while /api/download blocks).
             with _DL_LOCK:
@@ -10122,7 +10131,7 @@ class CtHandler(BaseHTTPRequestHandler):
                     link = CONTROLLERS[cid]
                     try:
                         resp = link.request(SHV_ARM, payload, flags=0)
-                        raw = resp.get("raw") if isinstance(resp, dict) else None
+                        raw = reply_raw(resp)
                         reject = raw[1] if raw and len(raw) > 1 else None
                         results[str(cid)] = {"ok": bool(raw) and raw[0] == 0 and reject == 0, "reject": reject}
                     except Exception as exc:
@@ -10603,7 +10612,7 @@ class CtHandler(BaseHTTPRequestHandler):
                     resp = link.client.send_request(ft, payload, flags=flags, timeout=3.0)
                 except Exception as exc:
                     return self._json({"ok": False, "error": str(exc)}, HTTPStatus.OK)
-                raw = resp.get("raw") if isinstance(resp, dict) else None
+                raw = reply_raw(resp)
                 applied = bool(raw and len(raw) >= 4 and raw[3] == 1)
                 if applied:
                     note_power_state([filament], wire_state, {filament: arg}, idle_v=idle_v)
@@ -10803,15 +10812,7 @@ class CtHandler(BaseHTTPRequestHandler):
                 payload = _u16(startup_ma)
                 if steady_ma is not None:
                     payload += _u16(steady_ma)
-                try:
-                    resp = link.client.send_request(CH_STARTUP_OCP, payload, flags=0, timeout=2.0)
-                except Exception as exc:
-                    return self._json({"ok": False, "error": str(exc)}, HTTPStatus.OK)
-                raw = resp.get("raw") if isinstance(resp, dict) else None
-                ok = bool(raw) and raw[0] == 0 and len(raw) >= STARTUP_OCP_REPLY_LEN
-                self._json({"ok": ok, "controller": cid,
-                            "startup_ma": _le(raw, 1, 2) if ok else None,
-                            "steady_ma": _le(raw, 3, 2) if ok else None})
+                self._json(startup_ocp_request(link, cid, payload))
             elif path == "/api/hv-grid":
                 # ISO HV-grid switch toggle for a batch of filaments (or every
                 # populated board) across BOTH connected controllers. body:
@@ -11441,12 +11442,12 @@ class CtHandler(BaseHTTPRequestHandler):
                 if not data.get("ok"):
                     return self._json({"ok": False, "error": data.get("error", "window download failed")}, HTTPStatus.OK)
                 raw = data["bytes"]
-                hdr = {k.lower(): v for k, v in data.get("headers", {}).items()}
-                samples = [raw[i] | (raw[i + 1] << BITS_PER_BYTE) for i in range(0, len(raw) - 1, 2)]
+                hdr = reply_headers(data)
+                samples = u16le_samples(raw)
                 self._json({"ok": True, "samples": samples, "n": len(samples),
-                            "pre": int(hdr.get("x-win-pre", w.get("pre", 0)) or 0),
-                            "rate_hz": int(hdr.get("x-win-rate-hz", w.get("rate_hz", 0)) or 0),
-                            "seq": int(hdr.get("x-win-seq", 0) or 0),
+                            "pre": header_int(hdr, "x-win-pre", w.get("pre", 0)),
+                            "rate_hz": header_int(hdr, "x-win-rate-hz", w.get("rate_hz", 0)),
+                            "seq": header_int(hdr, "x-win-seq"),
                             "trigger_us": int(w.get("trigger_us", 0) or 0)})
             elif path == "/api/ringpulse/arm":
                 # Mode-2 fire-correlated per-pulse: ensure the ring runs, connect
@@ -11895,7 +11896,7 @@ class CtHandler(BaseHTTPRequestHandler):
                     resp = link.client.send_request(HV_SET_SHIFT_HZ, _u32(hz), flags=0, timeout=2.0)
                 except Exception as exc:
                     return self._json({"ok": False, "error": str(exc)}, HTTPStatus.OK)
-                raw = resp.get("raw") if isinstance(resp, dict) else None
+                raw = reply_raw(resp)
                 ok = bool(raw) and raw[0] == 0 and len(raw) >= SHIFT_HZ_REPLY_LEN
                 self._json({"ok": ok, "controller": cid,
                             "actualHz": _le(raw, 1, 4) if ok else None})
@@ -12121,7 +12122,7 @@ SLEW_WANT: dict = _slew_default_want()
 
 
 def _slew_decode(resp) -> dict | None:
-    raw = (resp.get("raw") if isinstance(resp, dict) else None) or []
+    raw = reply_raw(resp) or []
     if len(raw) < SLEW_REPLY_LEN or raw[0] != 0:
         return None
     le = lambda o: raw[o] | (raw[o + 1] << BITS_PER_BYTE)
@@ -12158,7 +12159,7 @@ firmware default)."""
 
 
 def _vcap_decode(resp) -> dict | None:
-    raw = (resp.get("raw") if isinstance(resp, dict) else None) or []
+    raw = reply_raw(resp) or []
     if len(raw) < SLEW_CEILING_REPLY_LEN or raw[0] != 0:
         return None
     return {"mv": raw[1] | (raw[2] << BITS_PER_BYTE), "ceiling_mv": raw[3] | (raw[4] << BITS_PER_BYTE)}
@@ -12379,7 +12380,7 @@ _I2C_HZ_UNSUPPORTED: set = set()
 
 
 def _i2c_hz_decode(resp) -> dict | None:
-    raw = (resp.get("raw") if isinstance(resp, dict) else None) or []
+    raw = reply_raw(resp) or []
     if len(raw) < I2C_HZ_REPLY_LEN or raw[0] != 0:
         return None
     return {"channel": raw[1], "hz": int.from_bytes(bytes(raw[I2C_HZ_VALUE_OFF:I2C_HZ_DEFAULT_OFF]), "little"),
