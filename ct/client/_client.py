@@ -468,28 +468,24 @@ class CTClient(PowerMixin, HvMixin, ScheduleMixin, MeasureMixin, EmissionMixin, 
         return Result({"ok": r.ok, "data": data})
 
     def _one_post(self, path: str, body: dict, timeout: float | None) -> dict:
-        try:
-            r = self._s.post(self.base + path, json=body,
-                             timeout=timeout or self.timeout)
-        except requests.ConnectionError as exc:
-            return {"ok": False, "connection_error": True,
-                    "error": f"cannot reach backend {self.base}: {exc}"}
-        except requests.Timeout as exc:
-            return {"ok": False, "timeout": True, "error": f"request timed out: {exc}"}
-        except Exception as exc:
-            return {"ok": False, "error": f"POST {path} failed: {exc}"}
-        return self._parse(r, path)
+        return self._one_request("POST", path, timeout, json=body)
 
     def _one_get(self, path: str, timeout: float | None) -> dict:
+        return self._one_request("GET", path, timeout)
+
+    def _one_request(self, method: str, path: str, timeout: float | None, **kw) -> dict:
+        """One request to the backend: its parsed answer, or {"ok": False,
+        "connection_error" | "timeout"?, "error"} -- never an exception."""
+        send = self._s.post if method == "POST" else self._s.get
         try:
-            r = self._s.get(self.base + path, timeout=timeout or self.timeout)
+            r = send(self.base + path, timeout=timeout or self.timeout, **kw)
         except requests.ConnectionError as exc:
             return {"ok": False, "connection_error": True,
                     "error": f"cannot reach backend {self.base}: {exc}"}
         except requests.Timeout as exc:
             return {"ok": False, "timeout": True, "error": f"request timed out: {exc}"}
         except Exception as exc:
-            return {"ok": False, "error": f"GET {path} failed: {exc}"}
+            return {"ok": False, "error": f"{method} {path} failed: {exc}"}
         return self._parse(r, path)
 
     # ── the call record (logs/client/*.jsonl) ─────────────────────────────────

@@ -214,38 +214,43 @@ def run_tca9554_read(link: "ControllerLink") -> dict:
     return {"tca9554_channels": channels}
 
 
+def _paged_board_read(link: "ControllerLink", frame_type: int, channels, row) -> dict:
+    """Paged multi-board read over `channels` (0-indexed), keyed by (channel,
+    mux_port), each entry turned into a dict by `row(entry)`. PAGED_READ_ENTRIES
+    = the confirmed max entries/page this 7-byte-entry response can carry
+    (RP2350 firmware 9973f10) -- above it writeUartFrame used to silently drop
+    the reply (no error, no data, caller waits out the full timeout)."""
+    mask = bytearray(I2C_CHANNELS_PER_CONTROLLER)
+    for c in channels:
+        if 0 <= int(c) < I2C_CHANNELS_PER_CONTROLLER:
+            mask[int(c)] = BYTE_MASK
+    out: dict[tuple, dict] = {}
+    page_start, max_entries, guard = 0, PAGED_READ_ENTRIES, 0
+    while guard < PAGED_READ_MAX_PAGES:
+        guard += 1
+        payload = bytes(mask) + bytes([page_start & BYTE_MASK, max_entries & BYTE_MASK])
+        resp = link.request(frame_type, payload, flags=0, timeout=READ_TIMEOUT_S)
+        dec = resp.get("decoded") if isinstance(resp, dict) else None
+        entries = (dec or {}).get("entries", [])
+        total = (dec or {}).get("total_matching_entries", 0)
+        for e in entries:
+            out[(e.get("channel"), e.get("mux_port"))] = row(e)
+        if not entries or len(out) >= total or len(entries) < max_entries:
+            break
+        page_start += len(entries)
+    return out
+
+
 def read_ina_by_board(link: "ControllerLink", channels) -> dict:
     """Multi-board paged INA219 (0x24, flags=0 = NOT single-board) over `channels`,
     keyed by (channel, mux_port). This is the host POLL primitive — independent of
     the filament map, so enabling a channel in the scan mask surfaces its boards'
     V/I directly. (The firmware's own enable mask is inert; the host decides what
     to read.) `channels` = iterable of 0-indexed channel numbers."""
-    mask = bytearray(I2C_CHANNELS_PER_CONTROLLER)
-    for c in channels:
-        if 0 <= int(c) < I2C_CHANNELS_PER_CONTROLLER:
-            mask[int(c)] = BYTE_MASK
-    out: dict[tuple, dict] = {}
-    # PAGED_READ_ENTRIES = the confirmed max entries/page this 7-byte-entry response can
-    # carry (RP2350 firmware 9973f10) -- above it writeUartFrame used to silently
-    # drop the reply (no error, no data, caller waits out the full timeout).
-    # Halves the page count for a 48-port sweep (3 pages -> 2).
-    page_start, max_entries, guard = 0, PAGED_READ_ENTRIES, 0
-    while guard < PAGED_READ_MAX_PAGES:
-        guard += 1
-        payload = bytes(mask) + bytes([page_start & BYTE_MASK, max_entries & BYTE_MASK])
-        resp = link.request(CH_GET_INA219, payload, flags=0, timeout=READ_TIMEOUT_S)
-        dec = resp.get("decoded") if isinstance(resp, dict) else None
-        entries = (dec or {}).get("entries", [])
-        total = (dec or {}).get("total_matching_entries", 0)
-        for e in entries:
-            out[(e.get("channel"), e.get("mux_port"))] = {
-                "present": bool(e.get("present")),
-                "bus_mV": e.get("bus_mV", 0), "current_mA": e.get("current_mA", 0),
-            }
-        if not entries or len(out) >= total or len(entries) < max_entries:
-            break
-        page_start += len(entries)
-    return out
+    return _paged_board_read(link, CH_GET_INA219, channels, lambda e: {
+        "present": bool(e.get("present")),
+        "bus_mV": e.get("bus_mV", 0), "current_mA": e.get("current_mA", 0),
+    })
 
 
 def read_cached_currents_by_board(link: "ControllerLink", channels) -> dict:
@@ -253,30 +258,11 @@ def read_cached_currents_by_board(link: "ControllerLink", channels) -> dict:
     by (channel, mux_port). NO I2C on the firmware side — it returns the currents the
     current loop already measured — so this is SAFE to poll while a schedule is
     firing (the live INA sweep is skipped then because it stalls pulses)."""
-    mask = bytearray(I2C_CHANNELS_PER_CONTROLLER)
-    for c in channels:
-        if 0 <= int(c) < I2C_CHANNELS_PER_CONTROLLER:
-            mask[int(c)] = BYTE_MASK
-    out: dict[tuple, dict] = {}
-    # PAGED_READ_ENTRIES = confirmed max entries/page (see read_ina_by_board's comment).
-    page_start, max_entries, guard = 0, PAGED_READ_ENTRIES, 0
-    while guard < PAGED_READ_MAX_PAGES:
-        guard += 1
-        payload = bytes(mask) + bytes([page_start & BYTE_MASK, max_entries & BYTE_MASK])
-        resp = link.request(CH_GET_CACHED_CURRENTS, payload, flags=0, timeout=READ_TIMEOUT_S)
-        dec = resp.get("decoded") if isinstance(resp, dict) else None
-        entries = (dec or {}).get("entries", [])
-        total = (dec or {}).get("total_matching_entries", 0)
-        for e in entries:
-            out[(e.get("channel"), e.get("mux_port"))] = {
-                "mode": e.get("mode", 0),
-                "current_mA": e.get("measured_mA", 0),
-                "target_mA": e.get("target_mA", 0),
-            }
-        if not entries or len(out) >= total or len(entries) < max_entries:
-            break
-        page_start += len(entries)
-    return out
+    return _paged_board_read(link, CH_GET_CACHED_CURRENTS, channels, lambda e: {
+        "mode": e.get("mode", 0),
+        "current_mA": e.get("measured_mA", 0),
+        "target_mA": e.get("target_mA", 0),
+    })
 
 
 def _cached_entry(fil: int, raw_mode: int, current_mA, target_mA) -> dict:
@@ -468,4 +454,5 @@ __all__ = [
     "shutil",
     "note_failure",
     "_proto",
+    "_paged_board_read",
 ]

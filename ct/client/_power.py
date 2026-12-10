@@ -43,12 +43,9 @@ _POLL_INTERVAL_S = 0.2
 """Default poll period while waiting for a current. source: design choice; unit: s"""
 _POLL_BACKOFF_FACTOR = 1.6
 """Growth factor between successive poll sleeps. source: design choice; unit: ratio"""
-_POLL_FIRST_S = 0.1
-"""First sleep of the voltage-arrival poll backoff. source: design choice; unit: s"""
-_POLL_CAP_S = 0.3
-"""Longest sleep of the voltage-arrival poll backoff. source: design choice; unit: s"""
-_FAST_POLL_S = 0.05
-"""Fixed sleep when fast_poll=True. source: design choice; unit: s"""
+from ._schedule import POLL_BACKOFF_MIN_S as _POLL_FIRST_S  # noqa: E402  (one definition)
+from ._schedule import POLL_BACKOFF_MAX_S as _POLL_CAP_S  # noqa: E402  (one definition)
+from ._schedule import FAST_NAP_S as _FAST_POLL_S  # noqa: E402  (one definition)
 _NEVER_S = 1e9
 """Offset that makes 'last live read' look infinitely old so the first iteration reads live. source: design choice; unit: s"""
 _MIN_VOLTAGE_MV = 800
@@ -1712,17 +1709,24 @@ class PowerMixin:
         return self._rig_wide(lambda c: self._voltage_cap_one(c, int(millivolts)), controller,
                               same=("mv",), carry=("ceiling_mv",))
 
-    def _voltage_cap_one(self, controller: int, millivolts) -> dict:
-        body = {"controller": int(controller), "command": "CH_VOLTAGE_CAP"}
-        if millivolts is not None:
-            body["millivolts"] = int(millivolts)
-        r = self._post("/api/cmd", body, timeout=_CMD_HTTP_TIMEOUT_S)
+    def _cmd_u16_pair(self, controller: int, command: str, extra: dict) -> tuple[dict, list | None, tuple | None]:
+        """Send `command` (+ `extra`) to one controller; (reply, raw bytes,
+        (first u16, second u16)) -- the pair is None when the reply is not a
+        status-0 answer of _CMD_REPLY_LEN bytes."""
+        r = self._post("/api/cmd", {"controller": int(controller), "command": command, **extra},
+                       timeout=_CMD_HTTP_TIMEOUT_S)
         raw = ((r.get("response") or {}).get("raw")) if r.get("ok") else None
         if not raw or len(raw) < _CMD_REPLY_LEN or raw[0] != 0:
+            return r, raw, None
+        return r, raw, (raw[1] | (raw[2] << _BYTE_BITS), raw[3] | (raw[4] << _BYTE_BITS))
+
+    def _voltage_cap_one(self, controller: int, millivolts) -> dict:
+        r, raw, pair = self._cmd_u16_pair(controller, "CH_VOLTAGE_CAP",
+                                          {} if millivolts is None else {"millivolts": int(millivolts)})
+        if pair is None:
             return {"ok": False, "controller": int(controller),
                     "error": r.get("error") or f"bad CH_VOLTAGE_CAP response {raw}"}
-        out = {"ok": True, "controller": int(controller), "mv": raw[1] | (raw[2] << _BYTE_BITS),
-               "ceiling_mv": raw[3] | (raw[4] << _BYTE_BITS)}
+        out = {"ok": True, "controller": int(controller), "mv": pair[0], "ceiling_mv": pair[1]}
         if millivolts is not None and out["mv"] != int(millivolts):
             out["clamped"] = True
         return out
@@ -1746,19 +1750,15 @@ class PowerMixin:
                               same=("settle_ms",), carry=("max_ms",))
 
     def _arrival_settle_one(self, controller: int, settle_ms) -> dict:
-        body = {"controller": int(controller), "command": "CH_ARRIVAL_SETTLE"}
-        if settle_ms is not None:
-            body["settle_ms"] = int(settle_ms)
-        r = self._post("/api/cmd", body, timeout=_CMD_HTTP_TIMEOUT_S)
-        raw = ((r.get("response") or {}).get("raw")) if r.get("ok") else None
-        if not raw or len(raw) < _CMD_REPLY_LEN or raw[0] != 0:
+        r, raw, pair = self._cmd_u16_pair(controller, "CH_ARRIVAL_SETTLE",
+                                          {} if settle_ms is None else {"settle_ms": int(settle_ms)})
+        if pair is None:
             old = bool(raw) and raw[0] in (_ERR_UNKNOWN_TYPE, _ERR_UNSUPPORTED)
             return {"ok": False, "controller": int(controller), "unsupported": old,
                     "error": ("this RP2350 firmware has no arrival settle time "
                               "(CH_ARRIVAL_SETTLE, fw 903cd23+) -- flash a newer build")
                              if old else (r.get("error") or f"bad CH_ARRIVAL_SETTLE response {raw}")}
-        out = {"ok": True, "controller": int(controller), "settle_ms": raw[1] | (raw[2] << _BYTE_BITS),
-               "max_ms": raw[3] | (raw[4] << _BYTE_BITS)}
+        out = {"ok": True, "controller": int(controller), "settle_ms": pair[0], "max_ms": pair[1]}
         if settle_ms is not None and out["settle_ms"] != int(settle_ms):
             out["clamped"] = True
         return out

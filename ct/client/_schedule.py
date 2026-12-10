@@ -3619,43 +3619,10 @@ class ScheduleMixin:
                 raise RuntimeError(f"VOLTAGE {active_mv} mV not accepted: "
                                    f"{r.get('error') or r}")
             # ARRIVAL, as for ACTIVE: the firmware's voltage loop reports
-            # "settled" (load voltage within +-150 mV of active_mv) or "capped"
-            # (output at its limit, load still short) in the cached-current
-            # read -- no I2C on the RP2350 side, so it can be polled.
-            deadline = time.monotonic() + float(heat_timeout_s)
-            # With settle_ms the firmware times the wait and on_armed should
-            # follow "settled" at once: poll at a steady 50 ms then, not on a
-            # back-off that can add 0.3 s.
-            naps = iter(lambda: FAST_NAP_S, None) if fast_poll else self._poll_intervals(POLL_BACKOFF_MIN_S, POLL_BACKOFF_MAX_S)
-            t0 = time.monotonic()
-            d, arrival = {}, None
-            while True:
-                d = (self.read_filament_current_cached(filament) or {}).get(int(filament)) or {}
-                arrival, mode = d.get("arrival"), d.get("cc_mode")
-                if mode in (2, 3) or arrival in ("settled", "capped") or time.monotonic() >= deadline:
-                    break
-                time.sleep(next(naps))
-            ma = d.get("current_mA")
-            h = {"ok": arrival == "settled", "mode": "voltage", "commanded_mv": int(active_mv),
-                 "arrival": arrival, "elapsed_s": round(time.monotonic() - t0, 3),
-                 "measured_ma": ma, "measured_valid": ma is not None, "cc_mode": mode,
-                 "measured_from": "cached"}
-            if mode in (2, 3):
-                h.update(ok=False, faulted=True,
-                         error=f"output faulted at {active_mv} mV (cc_mode {mode}: "
-                               f"{'open filament' if mode == 2 else 'OCP/short'})")
-            elif arrival == "capped":
-                h.update(error=f"{active_mv} mV not reached on the load: the output is at its "
-                               f"limit (voltage cap or +1.5 V drop compensation) and the load "
-                               f"is still more than 150 mV short ({ma} mA)")
-            elif arrival == "settling":
-                h.update(error=f"{active_mv} mV arrived but did not stay within +-150 mV for the "
-                               f"settle time before the {heat_timeout_s} s deadline")
-            elif arrival != "settled":
-                h.update(error=f"{active_mv} mV not reached within {heat_timeout_s} s "
-                               f"(arrival {arrival!r}, {ma} mA). Firmware without the "
-                               f"voltage loop (before feat/pulse-instant-heat) never "
-                               f"reports arrival in VOLTAGE mode")
+            # "settled" or "capped" in the cached-current read (no I2C on the
+            # RP2350). One implementation: PowerMixin._wait_voltage_arrival
+            # (this was a copy of it until 2026-12-10).
+            h = self._wait_voltage_arrival(filament, int(active_mv), heat_timeout_s, fast_poll=fast_poll)
             heat["active"] = {**r, "heating": h}
             if not h["ok"]:
                 raise RuntimeError(f"VOLTAGE {active_mv} mV: {h['error']} -- not fired")

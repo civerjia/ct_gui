@@ -194,12 +194,19 @@ class HvMixin:
         """
         r = self._post("/api/cmd", {"controller": int(controller),
                                     "command": "CH_SLEW_RATE"}, timeout=self._SLEW_CMD_TIMEOUT_S)
+        got = self._slew_reply(r)
+        if got is None:
+            return {"ok": False, "error": r.get("error") or "bad CH_SLEW_RATE response"}
+        return {"ok": True, "below_mV_per_s": got[0], "above_mV_per_s": got[1],
+                "warm_mV_per_s": got[2]}
+
+    def _slew_reply(self, r: dict) -> tuple[int, int, int] | None:
+        """(below, above, warm) mV/s from a CH_SLEW_RATE reply, None if it is not one."""
         raw = ((r.get("response") or {}).get("raw")) if r.get("ok") else None
         if not raw or len(raw) < self._SLEW_RESP_LEN or raw[0] != 0:
-            return {"ok": False, "error": r.get("error") or "bad CH_SLEW_RATE response"}
+            return None
         le = lambda o: raw[o] | (raw[o + 1] << self._SLEW_BYTE_BITS)
-        return {"ok": True, "below_mV_per_s": le(1), "above_mV_per_s": le(3),
-                "warm_mV_per_s": le(self._SLEW_WARM_OFFSET)}
+        return le(1), le(3), le(self._SLEW_WARM_OFFSET)
 
     _SLEW_MIN_MV_PER_S = 400
     """SOFTWARE floor, well above the firmware's own 1 mV/s. The firmware will
@@ -249,11 +256,9 @@ class HvMixin:
                                     "below_mV_per_s": asked[0],
                                     "above_mV_per_s": asked[1],
                                     "warm_mV_per_s": asked[2]}, timeout=self._SLEW_CMD_TIMEOUT_S)
-        raw = ((r.get("response") or {}).get("raw")) if r.get("ok") else None
-        if not raw or len(raw) < self._SLEW_RESP_LEN or raw[0] != 0:
+        got = self._slew_reply(r)
+        if got is None:
             return {"ok": False, "error": r.get("error") or "bad CH_SLEW_RATE response"}
-        le = lambda o: raw[o] | (raw[o + 1] << self._SLEW_BYTE_BITS)
-        got = (le(1), le(3), le(self._SLEW_WARM_OFFSET))
         return {"ok": True, "below_mV_per_s": got[0], "above_mV_per_s": got[1],
                 "warm_mV_per_s": got[2],
                 # Compared against what was actually SENT (post-u16 clamp), so a
