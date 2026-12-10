@@ -82,22 +82,30 @@ from ._common import *  # noqa: F401,F403
 # A script that COMMANDS and then reads must never be handed the value from
 # before its command: every POST (every command) drops the whole cache when it
 # completes -- see do_POST.
-SHARED_TTL_RUN_STATUS_S = 0.4    # /api/run-status: <= 2.5 Hz per controller
+SHARED_TTL_RUN_STATUS_S = 0.4
+"""/api/run-status: <= 2.5 Hz per controller
+source: design choice. unit: s."""
 
 
-SHARED_TTL_STM32_S = 0.1         # /api/stm32/ads1115, /api/stm32/hv-status: <= 10 Hz each
+SHARED_TTL_STM32_S = 0.1
+"""/api/stm32/ads1115, /api/stm32/hv-status: <= 10 Hz each
+source: design choice. unit: s."""
 
 
-SHARED_TTL_HV_SNAPSHOT_S = 1.0   # /api/hv-snapshot (HV_GET_ALL_BYTES)
+SHARED_TTL_HV_SNAPSHOT_S = 1.0
+"""/api/hv-snapshot (HV_GET_ALL_BYTES)"""
 
 
 _SHARED_GUARD = threading.Lock()
+"""Guards _SHARED_LOCKS."""
 
 
 _SHARED_LOCKS: dict = {}
+"""Key -> lock of a single-flight shared read."""
 
 
 _SHARED_VALS: dict = {}
+"""Key -> (time, value) of a shared read."""
 
 
 def shared_read(key, ttl_s: float, fetch):
@@ -125,6 +133,8 @@ def shared_invalidate() -> None:
 # "not defined" -- goto definition stopped working. tests/test_star_exports.py
 # fails if this falls out of step with the module's globals.
 __all__ = [
+    "BOARDS_PER_CHANNEL", "BYTE_MASK", "CC_ARRIVAL_NAMES", "I2C_CHANNELS_PER_CONTROLLER", "DIAGNOSIS_TIMEOUT_S", "HV_GET_ALL_BYTES", "HV_REPLY_BYTES", "HV_SET_BIT", "HV_SET_MULTI_CHANNEL", "HV_VG_REPLY_BYTES", "LOG_BACKUP_COUNT", "LOG_MAX_BYTES", "MS_PER_S", "PAGED_READ_ENTRIES", "PAGED_READ_MAX_PAGES", "READ_TIMEOUT_S", "SECONDS_PER_HOUR", "TCA_CHIP_BYTES", "TCA_READ_REPLY_BYTES",
+    "CC_ARRIVAL_MASK", "CC_BASE_MASK", "CC_STALE", "CC_UNAVAILABLE", "TELEMETRY_INVALID_MIN",
     "DOWNLOAD_FRAME_TIMEOUTS_S",
     "DOWNLOAD_WINDOW",
     "DOWNLOAD_PARALLEL",

@@ -72,12 +72,15 @@ from ._wire import *  # noqa: F401,F403
 
 
 _ACCESS_LOCK = threading.Lock()
+"""Guards _LEASE."""
 
 
 _LEASE: dict[str, Any] = {"owner": None, "expires": 0.0, "note": ""}
+"""The one write lease: owner, expiry (monotonic) and the owner's note."""
 
 
-_CLIENTS: dict[str, dict[str, Any]] = {}   # client id -> last-seen bookkeeping
+_CLIENTS: dict[str, dict[str, Any]] = {}
+"""client id -> last-seen bookkeeping"""
 
 
 # POST paths that never reach the hardware link (pure host-side bookkeeping) or
@@ -109,6 +112,7 @@ _UNGATED_POSTS = {
     "/api/remote/open", "/api/remote/call", "/api/remote/ping", "/api/remote/close",
     "/api/remote/cancel", "/api/remote/callback",
 }
+"""POSTs that must stay reachable while somebody holds the lease -- coordination first."""
 
 
 def _lease_snapshot() -> dict[str, Any]:
@@ -146,7 +150,6 @@ def _lease_blocking(owner: str) -> dict[str, Any] | None:
     return snap if snap["held"] and snap["owner"] != owner else None
 
 
-#: POSTs that only read, or are heartbeats. Not audited.
 AUDIT_SKIP_PATHS = frozenset({
     "/api/adc/ready-status", "/api/adc/ready-renew", "/api/diagnosis",
     "/api/present", "/api/tca9554-read", "/api/verify-schedule",
@@ -154,28 +157,37 @@ AUDIT_SKIP_PATHS = frozenset({
     "/api/filament-perf",       # bookkeeping only (scan_view's per-filament table)
     "/api/live-push",           # live-view telemetry push on/off: no power, no HV
 })
+"""POSTs that only read, or are heartbeats. Not audited."""
 
 
-#: /api/shv ops that only read.
 AUDIT_SKIP_SHV_OPS = frozenset({
     "get_active_list", "table_info", "heat_info", "get_config", "status",
     "pulse_log", "capability",
 })
+"""/api/shv ops that only read."""
 
 
-AUDIT_DEDUP_S = 5.0          # identical request from the same client within this: counted, not re-logged
+AUDIT_DEDUP_S = 5.0
+"""identical request from the same client within this: counted, not re-logged
+source: design choice. unit: s."""
 
 
-AUDIT_BODY_MAX = 300         # characters of request summary per line
+AUDIT_BODY_MAX = 300
+"""characters of request summary per line
+source: design choice. unit: characters."""
 
 
-AUDIT_ERROR_MAX = 200        # characters of error per line
+AUDIT_ERROR_MAX = 200
+"""characters of error per line
+source: design choice. unit: characters."""
 
 
-_AUDIT_LAST: dict = {}       # (client, path, body-json) -> [monotonic, suppressed count]
+_AUDIT_LAST: dict = {}
+"""(client, path, body-json) -> [monotonic, suppressed count]"""
 
 
 _AUDIT_LOCK = threading.Lock()
+"""Guards _AUDIT_LAST."""
 
 
 def is_read_post(path: str, body: dict) -> bool:
@@ -213,12 +225,12 @@ def is_read_post(path: str, body: dict) -> bool:
     return False
 
 
-#: POSTs that only take the bench DOWN. Never refused by the lease.
 _DEENERGISE_PATHS = frozenset({
     "/api/disarm", "/api/hv-all-off", "/api/sync/abort", "/api/sync/simulate-stop",
     "/api/stm32/hv-clear-target", "/api/adc/ready-disarm", "/api/adc/pulse-disarm",
     "/api/adc/ring-stop", "/api/ringpulse/disarm", "/api/record/stop",
 })
+"""POSTs that only take the bench DOWN. Never refused by the lease."""
 
 
 def is_deenergising_post(path: str, body: dict) -> bool:
@@ -252,12 +264,12 @@ def is_deenergising_post(path: str, body: dict) -> bool:
             if cmd == "HV_SET_BIT":
                 return not body.get("value")
             if cmd == "HV_SET_CHANNEL_BYTE":
-                return int(body.get("value", 1)) & 0xFF == 0
+                return int(body.get("value", 1)) & BYTE_MASK == 0
             if cmd == "HV_SET_MULTI_CHANNEL":
-                chmask = int(body.get("channel_mask", 0)) & 0xFF
+                chmask = int(body.get("channel_mask", 0)) & BYTE_MASK
                 values = list(body.get("values") or [])
-                return bool(chmask) and all(int(values[c]) & 0xFF == 0
-                                            for c in range(8) if chmask & (1 << c))
+                return bool(chmask) and all(int(values[c]) & BYTE_MASK == 0
+                                            for c in range(I2C_CHANNELS_PER_CONTROLLER) if chmask & (1 << c))
         except (TypeError, ValueError, IndexError, KeyError):
             return False
         return cmd == "CH_SET_POWER_STATE" and low_state(body.get("state"))
@@ -280,6 +292,11 @@ def _audit_skipped(path: str, body: dict) -> bool:
     return False
 
 
+AUDIT_LIST_ITEMS_MAX = 8
+"""Longest list an audit line prints in full; longer ones by length.
+source: design choice. unit: items."""
+
+
 def _audit_summary(v, depth: int = 0) -> str:
     """Compact, bounded rendering of a request body: scalars in full, long
     lists by length -- a schedule download carries hundreds of entries."""
@@ -289,10 +306,30 @@ def _audit_summary(v, depth: int = 0) -> str:
         return "{" + ", ".join(f"{k}: {_audit_summary(x, depth + 1)}" for k, x in v.items()
                                if k != "client") + "}"
     if isinstance(v, (list, tuple)):
-        if len(v) > 8 or any(isinstance(x, (dict, list)) for x in v):
+        if len(v) > AUDIT_LIST_ITEMS_MAX or any(isinstance(x, (dict, list)) for x in v):
             return f"[{len(v)} items]"
         return "[" + ", ".join(_audit_summary(x, depth + 1) for x in v) + "]"
     return json.dumps(v, ensure_ascii=False) if isinstance(v, str) else str(v)
+
+
+AUDIT_LAST_MAX = 512
+"""Entries kept in the audit de-duplication table before the oldest are forgotten.
+source: design choice. unit: entries."""
+
+
+AUDIT_LAST_FORGET = 256
+"""Oldest audit de-duplication entries dropped when AUDIT_LAST_MAX is exceeded.
+source: design choice. unit: entries."""
+
+
+CLIENTS_MAX = 64
+"""Clients kept on the roster before the least recently seen are dropped.
+source: design choice. unit: clients."""
+
+
+CLIENTS_FORGET = 16
+"""Least recently seen clients dropped when CLIENTS_MAX is exceeded.
+source: design choice. unit: clients."""
 
 
 def _audit_outcome(resp) -> str:
@@ -325,8 +362,8 @@ def audit_post(path: str, client, body, resp, note=None) -> None:
             return
         repeats = last[1] if last else 0
         _AUDIT_LAST[key] = [now, 0]
-        if len(_AUDIT_LAST) > 512:          # bounded: forget the oldest
-            for k in sorted(_AUDIT_LAST, key=lambda k: _AUDIT_LAST[k][0])[:256]:
+        if len(_AUDIT_LAST) > AUDIT_LAST_MAX:          # bounded: forget the oldest
+            for k in sorted(_AUDIT_LAST, key=lambda k: _AUDIT_LAST[k][0])[:AUDIT_LAST_FORGET]:
                 _AUDIT_LAST.pop(k, None)
     more = f"   (+{repeats} identical before this, not logged)" if repeats else ""
     if note:
@@ -342,8 +379,8 @@ def _note_client(client: str, addr: str, path: str) -> None:
         rec["address"] = addr
         rec["last_path"] = path
         rec["last_seen"] = time.time()
-        if len(_CLIENTS) > 64:   # bench tool — keep the roster from growing forever
-            for k, v in sorted(_CLIENTS.items(), key=lambda kv: kv[1]["last_seen"])[:16]:
+        if len(_CLIENTS) > CLIENTS_MAX:   # bench tool — keep the roster from growing forever
+            for k, v in sorted(_CLIENTS.items(), key=lambda kv: kv[1]["last_seen"])[:CLIENTS_FORGET]:
                 if k != client:
                     _CLIENTS.pop(k, None)
 
@@ -354,6 +391,9 @@ def _note_client(client: str, addr: str, path: str) -> None:
 # "not defined" -- goto definition stopped working. tests/test_star_exports.py
 # fails if this falls out of step with the module's globals.
 __all__ = [
+    "BOARDS_PER_CHANNEL", "BYTE_MASK", "CC_ARRIVAL_NAMES", "I2C_CHANNELS_PER_CONTROLLER", "DIAGNOSIS_TIMEOUT_S", "HV_GET_ALL_BYTES", "HV_REPLY_BYTES", "HV_SET_BIT", "HV_SET_MULTI_CHANNEL", "HV_VG_REPLY_BYTES", "LOG_BACKUP_COUNT", "LOG_MAX_BYTES", "MS_PER_S", "PAGED_READ_ENTRIES", "PAGED_READ_MAX_PAGES", "READ_TIMEOUT_S", "SECONDS_PER_HOUR", "TCA_CHIP_BYTES", "TCA_READ_REPLY_BYTES",
+    "AUDIT_LAST_FORGET", "AUDIT_LAST_MAX", "AUDIT_LIST_ITEMS_MAX", "CLIENTS_FORGET", "CLIENTS_MAX",
+    "CC_ARRIVAL_MASK", "CC_BASE_MASK", "CC_STALE", "CC_UNAVAILABLE", "TELEMETRY_INVALID_MIN",
     "DOWNLOAD_FRAME_TIMEOUTS_S",
     "DOWNLOAD_WINDOW",
     "DOWNLOAD_PARALLEL",

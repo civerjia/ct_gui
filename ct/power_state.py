@@ -39,11 +39,17 @@ class PowerState(enum.IntEnum):
     check without going to find the table.
     """
     STOP = 1
+    """Power state STOP. source: RP2350b uart_protocol.md CH_SET_POWER_STATE (0x35) state byte. unit: state code."""
     SLEEP = 2
+    """Power state SLEEP. source: RP2350b uart_protocol.md CH_SET_POWER_STATE (0x35) state byte. unit: state code."""
     STANDBY = 3
+    """Power state STANDBY. source: RP2350b uart_protocol.md CH_SET_POWER_STATE (0x35) state byte. unit: state code."""
     IDLE = 4
+    """Power state IDLE. source: RP2350b uart_protocol.md CH_SET_POWER_STATE (0x35) state byte. unit: state code."""
     ACTIVE = 5
+    """Power state ACTIVE. source: RP2350b uart_protocol.md CH_SET_POWER_STATE (0x35) state byte. unit: state code."""
     VOLTAGE = 6
+    """Power state VOLTAGE. source: RP2350b uart_protocol.md CH_SET_POWER_STATE (0x35) state byte. unit: state code."""
 
     @property
     def energising(self) -> bool:

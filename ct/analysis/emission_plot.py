@@ -39,27 +39,142 @@ from ct.paths import CALIB_DIR
 # Palette from the subject: the filament's own incandescence over the measured
 # range. Point colour IS the measured temperature, so it carries data.
 EMBER_LO, EMBER_HI = (0.925, 0.376, 0.094), (1.0, 0.698, 0.329)
+"""Low and high ends of the ember colour ramp for the temperature colouring. source: design choice. unit: RGB fraction 0-1."""
 COOL = "#5b7183"
+"""Colour of cool / neutral marks. source: design choice. unit: CSS hex colour."""
 DROPPED = "#b4aaa0"
+"""Colour of dropped (not measured) points. source: design choice. unit: CSS hex colour."""
 WARN = "#9a6b12"
+"""Colour of warning marks. source: design choice. unit: CSS hex colour."""
 INK = "#1b1613"
+"""Colour of text and axes. source: design choice. unit: CSS hex colour."""
 FAINT = "#8d857c"
+"""Colour of faint guides and secondary text. source: design choice. unit: CSS hex colour."""
 
 
-def ember(t_k: float, lo: float = 1980.0, hi: float = 2360.0):
+EMBER_T_LO_K = 1980.0
+"""Filament temperature mapped to the cool end of the ember ramp. source: design choice (low end of the measured sweeps). unit: K."""
+EMBER_T_HI_K = 2360.0
+"""Filament temperature mapped to the hot end of the ember ramp. source: design choice (high end of the measured sweeps). unit: K."""
+
+# Figure style: every size, width and position below is a design choice made by
+# looking at the rendered page (source: design choice for all of them).
+FONT_LABEL = 9
+"""Font size of axis labels, panel messages and the r-squared axis label. source: design choice. unit: pt."""
+FONT_TITLE = 10
+"""Font size of panel titles and the result heading. source: design choice. unit: pt."""
+FONT_TICK = 8.5
+"""Font size of tick labels and of the result-table keys / conditions line. source: design choice. unit: pt."""
+FONT_NOTE = 8
+"""Font size of legends, annotations and secondary ticks. source: design choice. unit: pt."""
+FONT_HEAD = 11
+"""Font size of the FIT FAILED heading. source: design choice. unit: pt."""
+FONT_VALUE = 9.5
+"""Font size of the result-table values. source: design choice. unit: pt."""
+FONT_WARN_LINE = 7.5
+"""Font size of the wrapped warnings. source: design choice. unit: pt."""
+FONT_SUPTITLE = 14
+"""Font size of the figure title. source: design choice. unit: pt."""
+TITLE_PAD_PT = 8
+"""Gap between a panel and its title. source: design choice. unit: pt."""
+SPAN_ALPHA = 0.22
+"""Opacity of the pedestal +-3 sigma band. source: design choice. unit: fraction."""
+LW_REFERENCE = 1.3
+"""Width of reference and secondary lines. source: design choice. unit: pt."""
+LW_MARK = 1.4
+"""Width of curves and of marker edges. source: design choice. unit: pt."""
+LW_FIT = 1.6
+"""Width of the emission-vs-temperature line. source: design choice. unit: pt."""
+LW_HIGHLIGHT = 2.2
+"""Width of the highlighted Richardson line. source: design choice. unit: pt."""
+LW_ZERO_LINE = 1.2
+"""Width of the zero line of the residual panel. source: design choice. unit: pt."""
+ALPHA_FIT = .55
+"""Opacity of the emission-vs-temperature line. source: design choice. unit: fraction."""
+ALPHA_LINE = .85
+"""Opacity of the Richardson lines. source: design choice. unit: fraction."""
+ALPHA_STEM = .6
+"""Opacity of the residual stems. source: design choice. unit: fraction."""
+MS_NET = 3.4
+"""Marker size of the net-current curve. source: design choice. unit: pt."""
+MS_EMISSION = 4.6
+"""Marker size of the emission curve and the Richardson points. source: design choice. unit: pt."""
+MS_SENS = 4.5
+"""Marker size of the sensitivity curve. source: design choice. unit: pt."""
+MS_FIT = 6
+"""Marker size of fitted points and their legend key. source: design choice. unit: pt."""
+MS_ALT = 5
+"""Marker size of dropped and residual points. source: design choice. unit: pt."""
+ANNOTATE_DY_PT = 5
+"""Vertical offset of the pedestal annotation. source: design choice. unit: pt."""
+WARNING_CHARS_SHORT = 60
+"""Characters of the first warning shown in the empty temperature panel. source: design choice. unit: characters."""
+WARNING_CHARS_SUMMARY = 600
+"""Characters of the warnings shown in the failed summary. source: design choice. unit: characters."""
+WARNING_CHARS_CLI = 90
+"""Characters of the first warning printed by the command line. source: design choice. unit: characters."""
+INV_T_SCALE = 1e4
+"""The Richardson x axis is 10^4 / T. source: axis label. unit: K."""
+LINE_EXTEND_FRAC = .03
+"""How far a fitted line extends past its data, as a fraction of the data span. source: design choice. unit: fraction."""
+R_LEAD_MATCH_TOL_OHM = 1e-9
+"""Two lead resistances closer than this are the same one. source: design choice (float equality guard). unit: ohm."""
+R2_SPAN_MIN = 2e-4
+"""Smallest r-squared span the r-squared axis is zoomed to. source: design choice. unit: dimensionless."""
+SENS_NOTE_Y = 0.06
+"""Axes y position of the r-squared note. source: design choice. unit: axes fraction."""
+LEAD_STEP_OHM = .1
+"""Lead-resistance step the per-lead sensitivity is quoted for ("per +0.1 ohm"). source: design choice. unit: ohm."""
+SUMMARY_FAIL_Y = .88
+"""Axes y position of the failure text. source: design choice. unit: axes fraction."""
+SUMMARY_HEAD_DY = .13
+"""Axes y drop after the result heading. source: design choice. unit: axes fraction."""
+SUMMARY_VALUE_X = .42
+"""Axes x position of the result-table values. source: design choice. unit: axes fraction."""
+SUMMARY_ROW_DY = .105
+"""Axes y drop per result-table row. source: design choice. unit: axes fraction."""
+SUMMARY_GAP_DY = .03
+"""Axes y gap before the warnings. source: design choice. unit: axes fraction."""
+WARN_WRAP_WIDTH = 64
+"""Characters per line of a wrapped warning. source: design choice. unit: characters."""
+WARN_LINE_DY = .045
+"""Axes y drop per warning line. source: design choice. unit: axes fraction."""
+WARN_GAP_DY = .025
+"""Axes y gap between warnings. source: design choice. unit: axes fraction."""
+DEFAULT_R_LEAD_OHM = 0.20
+"""Assumed lead resistance when none is given; the emission curve cannot determine it.
+source: design choice. unit: ohm."""
+DEFAULT_R_COLD_OHM = 0.257
+"""Filament resistance at 293 K when none is given. source: design choice (typical filament). unit: ohm."""
+DEFAULT_R_LEAD_SCAN = (0.0, 0.1, 0.2, 0.3, 0.4)
+"""Lead resistances the sensitivity panels are drawn for. source: design choice. unit: ohm."""
+DEFAULT_MIN_SNR = 5.0
+"""Points whose emission is below this many pedestal sigmas are dropped from the fit.
+source: design choice. unit: dimensionless."""
+FIGSIZE_IN = (12.5, 13.5)
+"""Figure size. source: design choice. unit: inch."""
+FIG_TITLE_POS = (0.012, 0.992)
+"""Figure title position. source: design choice. unit: figure fraction."""
+FIG_CONDITIONS_POS = (0.012, 0.972)
+"""Conditions line position. source: design choice. unit: figure fraction."""
+FIG_TIGHT_TOP = 0.962
+"""Top of the tight-layout rectangle. source: design choice. unit: figure fraction."""
+
+
+def ember(t_k: float, lo: float = EMBER_T_LO_K, hi: float = EMBER_T_HI_K):
     """Blackbody-ish colour for a filament temperature."""
     u = max(0.0, min(1.0, (float(t_k) - lo) / (hi - lo)))
     return tuple(a + u * (b - a) for a, b in zip(EMBER_LO, EMBER_HI))
 
 
 def _style(ax, xlabel, ylabel, title=None):
-    ax.set_xlabel(xlabel, fontsize=9)
-    ax.set_ylabel(ylabel, fontsize=9)
+    ax.set_xlabel(xlabel, fontsize=FONT_LABEL)
+    ax.set_ylabel(ylabel, fontsize=FONT_LABEL)
     if title:
-        ax.set_title(title, fontsize=10, loc="left", color=INK, pad=8)
+        ax.set_title(title, fontsize=FONT_TITLE, loc="left", color=INK, pad=TITLE_PAD_PT)
     ax.grid(True, lw=0.5, color="#e3ddd5", zorder=0)
     ax.set_axisbelow(True)
-    ax.tick_params(labelsize=8.5, color="#c9c1b8")
+    ax.tick_params(labelsize=FONT_TICK, color="#c9c1b8")
     for s in ("top", "right"):
         ax.spines[s].set_visible(False)
     for s in ("left", "bottom"):
@@ -96,37 +211,37 @@ def panel_raw(ax, result):
           if isinstance(result.get("pedestal"), dict) else None)
     if ped is not None:
         if sd:
-            ax.axhspan(ped - 3 * sd, ped + 3 * sd, color=EMBER_HI, alpha=0.22, zorder=1)
-        ax.axhline(ped, color=EMBER_HI, lw=1.3, ls="--", zorder=2)
-        ax.annotate(f"pedestal {ped:.3f} mA", (min(x), ped), xytext=(4, 5),
-                    textcoords="offset points", fontsize=8, color=FAINT)
+            ax.axhspan(ped - 3 * sd, ped + 3 * sd, color=EMBER_HI, alpha=SPAN_ALPHA, zorder=1)
+        ax.axhline(ped, color=EMBER_HI, lw=LW_REFERENCE, ls="--", zorder=2)
+        ax.annotate(f"pedestal {ped:.3f} mA", (min(x), ped), xytext=(4, ANNOTATE_DY_PT),
+                    textcoords="offset points", fontsize=FONT_NOTE, color=FAINT)
     net = [p.get("net_ma") for p in pts]
     if any(v is not None for v in net):
-        ax.plot(x, net, "-o", color=COOL, lw=1.4, ms=3.4, zorder=3,
+        ax.plot(x, net, "-o", color=COOL, lw=LW_MARK, ms=MS_NET, zorder=3,
                 label="net (pedestal included)")
     emis = [p.get("emission_ma") for p in pts]
     if any(v is not None for v in emis):
-        ax.plot(x, emis, "-o", color=EMBER_LO, lw=2.0, ms=4.6, zorder=4,
+        ax.plot(x, emis, "-o", color=EMBER_LO, lw=2.0, ms=MS_EMISSION, zorder=4,
                 label="emission (pedestal removed)")
     _style(ax, "heating current at pulse (mA)", "current (mA)",
            "1 · the raw curve, and the floor under it")
-    ax.legend(fontsize=8, frameon=False, loc="upper left")
+    ax.legend(fontsize=FONT_NOTE, frameon=False, loc="upper left")
 
 
 def panel_vs_t(ax, result, fit):
     """Emission against temperature, log y. Dropped points hollow."""
     if not fit.get("ok"):
-        ax.text(.5, .5, "no fit — " + (fit.get("warnings") or ["?"])[0][:60],
-                ha="center", va="center", fontsize=9, color=WARN, wrap=True)
+        ax.text(.5, .5, "no fit — " + (fit.get("warnings") or ["?"])[0][:WARNING_CHARS_SHORT],
+                ha="center", va="center", fontsize=FONT_LABEL, color=WARN, wrap=True)
         _style(ax, "filament temperature (K)", "emission current (mA)",
                "2 · emission against temperature")
         return
     used = {p["heat_mA"]: p for p in fit["points"]}
     kept = sorted(fit["points"], key=lambda p: p["T_K"])
     ax.plot([p["T_K"] for p in kept], [p["emission_ma"] for p in kept],
-            "-", color=EMBER_LO, lw=1.6, alpha=.55, zorder=2)
+            "-", color=EMBER_LO, lw=LW_FIT, alpha=ALPHA_FIT, zorder=2)
     for p in kept:
-        ax.plot(p["T_K"], p["emission_ma"], "o", ms=6,
+        ax.plot(p["T_K"], p["emission_ma"], "o", ms=MS_FIT,
                 color=ember(p["T_K"]), zorder=4)
     # Dropped points still get drawn -- hollow, at the temperature the same
     # reduction gives them. Hiding them would make the sweep look shorter than
@@ -137,18 +252,18 @@ def panel_vs_t(ax, result, fit):
         t = _temperature_of(p, fit)
         if t is None or p["emission_ma"] <= 0:
             continue
-        ax.plot(t, p["emission_ma"], "o", ms=5, mfc="none",
-                mec=DROPPED, mew=1.4, zorder=3)
+        ax.plot(t, p["emission_ma"], "o", ms=MS_ALT, mfc="none",
+                mec=DROPPED, mew=LW_MARK, zorder=3)
     ax.set_yscale("log")
     _style(ax, "filament temperature (K)", "emission current (mA)",
            "2 · emission against temperature")
     # The "dropped" key only appears when something WAS dropped -- a legend
     # entry for an absent class reads as "these exist somewhere on the plot".
-    handles = [Line2D([], [], marker="o", ls="", color=EMBER_LO, ms=6, label="fitted")]
+    handles = [Line2D([], [], marker="o", ls="", color=EMBER_LO, ms=MS_FIT, label="fitted")]
     if fit.get("dropped"):
         handles.append(Line2D([], [], marker="o", ls="", mfc="none", mec=DROPPED,
-                              mew=1.4, ms=5, label="dropped — below the pedestal noise"))
-    ax.legend(handles=handles, fontsize=8, frameon=False, loc="upper left")
+                              mew=LW_MARK, ms=MS_ALT, label="dropped — below the pedestal noise"))
+    ax.legend(handles=handles, fontsize=FONT_NOTE, frameon=False, loc="upper left")
 
 
 def _temperature_of(point, fit):
@@ -169,23 +284,24 @@ def panel_richardson(ax, fits, highlight):
         f = fits[k]
         if not f.get("ok"):
             continue
-        xs = [p["inv_T"] * 1e4 for p in f["points"]]
+        xs = [p["inv_T"] * INV_T_SCALE for p in f["points"]]
         ys = [p["ln_i_over_t2"] for p in f["points"]]
         n = len(xs)
         mx, my = sum(xs) / n, sum(ys) / n
         sxx = sum((v - mx) ** 2 for v in xs)
         m = sum((a - mx) * (b - my) for a, b in zip(xs, ys)) / sxx
         c = my - m * mx
-        lo, hi = min(xs) - .03 * (max(xs) - min(xs)), max(xs) + .03 * (max(xs) - min(xs))
-        lw = 2.2 if abs(f["r_lead_ohm"] - highlight) < 1e-9 else 1.3
+        lo = min(xs) - LINE_EXTEND_FRAC * (max(xs) - min(xs))
+        hi = max(xs) + LINE_EXTEND_FRAC * (max(xs) - min(xs))
+        lw = LW_HIGHLIGHT if abs(f["r_lead_ohm"] - highlight) < R_LEAD_MATCH_TOL_OHM else LW_REFERENCE
         ax.plot([lo, hi], [m * lo + c, m * hi + c], "-", color=cols[i % 3],
-                lw=lw, alpha=.85, zorder=2)
-        ax.plot(xs, ys, "o", ms=4.6, color=cols[i % 3], zorder=3,
+                lw=lw, alpha=ALPHA_LINE, zorder=2)
+        ax.plot(xs, ys, "o", ms=MS_EMISSION, color=cols[i % 3], zorder=3,
                 label=f"R_lead {f['r_lead_ohm']:.2f} Ω · φ {f['work_function_eV']:.3f} eV"
                       f" · r² {f['r_squared']:.5f}")
     _style(ax, "10⁴ / T  (K⁻¹)", "ln( I / T² )",
            "3 · Richardson–Dushman — the same data at three lead resistances")
-    ax.legend(fontsize=8, frameon=False, loc="upper right")
+    ax.legend(fontsize=FONT_NOTE, frameon=False, loc="upper right")
 
 
 def panel_sensitivity(ax, fits):
@@ -193,40 +309,40 @@ def panel_sensitivity(ax, fits):
     ok = [fits[k] for k in sorted(fits) if fits[k].get("ok")]
     if len(ok) < 2:
         ax.text(.5, .5, "not enough fits to show the sensitivity",
-                ha="center", va="center", fontsize=9, color=WARN)
+                ha="center", va="center", fontsize=FONT_LABEL, color=WARN)
         _style(ax, "assumed R_lead (Ω)", "work function (eV)", "4 · what the fit cannot see")
         return
     rl = [f["r_lead_ohm"] for f in ok]
-    ax.plot(rl, [f["work_function_eV"] for f in ok], "-o", color=EMBER_LO, lw=2, ms=4.5)
+    ax.plot(rl, [f["work_function_eV"] for f in ok], "-o", color=EMBER_LO, lw=2, ms=MS_SENS)
     _style(ax, "assumed R_lead (Ω)", "work function (eV)",
            "4 · what the fit cannot see")
     ax2 = ax.twinx()
     r2 = [f["r_squared"] for f in ok]
-    ax2.plot(rl, r2, "--", color=COOL, lw=1.4)
+    ax2.plot(rl, r2, "--", color=COOL, lw=LW_MARK)
     # The r^2 axis is deliberately NOT autoscaled to the data alone: the whole
     # finding is that it barely moves, and an axis that zooms into the 5th
     # decimal would draw that as a dramatic slope.
     span = max(r2) - min(r2)
     mid = (max(r2) + min(r2)) / 2
-    ax2.set_ylim(mid - max(span, 2e-4) * 3, mid + max(span, 2e-4) * 3)
-    ax2.set_ylabel("r²", fontsize=9, color=COOL)
-    ax2.tick_params(labelsize=8, colors=COOL)
+    ax2.set_ylim(mid - max(span, R2_SPAN_MIN) * 3, mid + max(span, R2_SPAN_MIN) * 3)
+    ax2.set_ylabel("r²", fontsize=FONT_LABEL, color=COOL)
+    ax2.tick_params(labelsize=FONT_NOTE, colors=COOL)
     ax2.spines["top"].set_visible(False)
     ax.annotate(f"r² spans only {min(r2):.5f}–{max(r2):.5f}\nacross the whole range",
-                (0.5, 0.06), xycoords="axes fraction", ha="center",
-                fontsize=8, color=FAINT)
+                (0.5, SENS_NOTE_Y), xycoords="axes fraction", ha="center",
+                fontsize=FONT_NOTE, color=FAINT)
 
 
 def panel_residuals(ax, fit):
     if not fit.get("ok"):
-        ax.text(.5, .5, "no fit", ha="center", va="center", fontsize=9, color=WARN)
+        ax.text(.5, .5, "no fit", ha="center", va="center", fontsize=FONT_LABEL, color=WARN)
         _style(ax, "filament temperature (K)", "residual in ln( I / T² )", "5 · residuals")
         return
-    ax.axhline(0, color="#c9c1b8", lw=1.2, zorder=1)
+    ax.axhline(0, color="#c9c1b8", lw=LW_ZERO_LINE, zorder=1)
     for p in fit["points"]:
         ax.plot([p["T_K"], p["T_K"]], [0, p["residual"]], "-",
-                color=ember(p["T_K"]), lw=1.3, alpha=.6, zorder=2)
-        ax.plot(p["T_K"], p["residual"], "o", ms=5, color=ember(p["T_K"]), zorder=3)
+                color=ember(p["T_K"]), lw=LW_REFERENCE, alpha=ALPHA_STEM, zorder=2)
+        ax.plot(p["T_K"], p["residual"], "o", ms=MS_ALT, color=ember(p["T_K"]), zorder=3)
     _style(ax, "filament temperature (K)", "residual in ln( I / T² )",
            f"5 · residuals at R_lead {fit['r_lead_ohm']:.2f} Ω")
 
@@ -236,9 +352,9 @@ def panel_summary(ax, result, fit):
     not a record."""
     ax.axis("off")
     if not fit.get("ok"):
-        ax.text(0, 1, "FIT FAILED", fontsize=11, weight="bold", color=WARN, va="top")
-        ax.text(0, .88, "\n".join(f"• {w}" for w in (fit.get("warnings") or []))[:600],
-                fontsize=8, color=INK, va="top", wrap=True)
+        ax.text(0, 1, "FIT FAILED", fontsize=FONT_HEAD, weight="bold", color=WARN, va="top")
+        ax.text(0, SUMMARY_FAIL_Y, "\n".join(f"• {w}" for w in (fit.get("warnings") or []))[:WARNING_CHARS_SUMMARY],
+                fontsize=FONT_NOTE, color=INK, va="top", wrap=True)
         return
     temps = [p["T_K"] for p in fit["points"]]
     s = fit.get("sensitivity_to_r_lead") or {}
@@ -251,32 +367,32 @@ def panel_summary(ax, result, fit):
     ]
     if s:
         rows.append(("per +0.1 Ω lead",
-                     f"φ {s['d_work_function_eV_per_ohm'] * .1:+.3f} eV, "
-                     f"T {s['d_mean_T_K_per_ohm'] * .1:+.0f} K"))
+                     f"φ {s['d_work_function_eV_per_ohm'] * LEAD_STEP_OHM:+.3f} eV, "
+                     f"T {s['d_mean_T_K_per_ohm'] * LEAD_STEP_OHM:+.0f} K"))
     y = 1.0
-    ax.text(0, y, "6 · result", fontsize=10, color=INK, va="top")
-    y -= .13
+    ax.text(0, y, "6 · result", fontsize=FONT_TITLE, color=INK, va="top")
+    y -= SUMMARY_HEAD_DY
     for k, v in rows:
-        ax.text(0, y, k, fontsize=8.5, color=FAINT, va="top")
-        ax.text(.42, y, v, fontsize=9.5, color=INK, va="top", family="monospace")
-        y -= .105
-    y -= .03
+        ax.text(0, y, k, fontsize=FONT_TICK, color=FAINT, va="top")
+        ax.text(SUMMARY_VALUE_X, y, v, fontsize=FONT_VALUE, color=INK, va="top", family="monospace")
+        y -= SUMMARY_ROW_DY
+    y -= SUMMARY_GAP_DY
     # Wrapped by hand: matplotlib's wrap=True measures against the FIGURE, not
     # this axes, so a long warning ran off the right edge of the page instead
     # of folding. A warning that leaves the paper is not a warning.
     for w in (fit.get("warnings") or [])[:3]:
-        lines = textwrap.wrap("⚠ " + w, width=64)[:4]
+        lines = textwrap.wrap("⚠ " + w, width=WARN_WRAP_WIDTH)[:4]
         for ln in lines:
-            ax.text(0, y, ln, fontsize=7.5, color=WARN, va="top", family="monospace")
-            y -= .045
-        y -= .025
+            ax.text(0, y, ln, fontsize=FONT_WARN_LINE, color=WARN, va="top", family="monospace")
+            y -= WARN_LINE_DY
+        y -= WARN_GAP_DY
 
 
 # ── the figure ───────────────────────────────────────────────────────────────
 
-def plot_emission_run(result: dict, out_base, r_lead_ohm: float = 0.20,
-                      r_cold_ohm: float = 0.257, r_lead_scan=(0.0, 0.1, 0.2, 0.3, 0.4),
-                      min_snr: float = 5.0, formats=("png", "pdf")) -> dict:
+def plot_emission_run(result: dict, out_base, r_lead_ohm: float = DEFAULT_R_LEAD_OHM,
+                      r_cold_ohm: float = DEFAULT_R_COLD_OHM, r_lead_scan=DEFAULT_R_LEAD_SCAN,
+                      min_snr: float = DEFAULT_MIN_SNR, formats=("png", "pdf")) -> dict:
     """Render one emission_vs_heating() result. Returns {"paths": [...], "fit": {...}}.
 
     `result` is the dict emission_vs_heating() returns, or one filament's slice
@@ -300,7 +416,7 @@ def plot_emission_run(result: dict, out_base, r_lead_ohm: float = 0.20,
     main.setdefault("r_lead_ohm", r_lead_ohm)
     main.setdefault("r_cold_ohm", r_cold_ohm)
 
-    fig, axes = plt.subplots(3, 2, figsize=(12.5, 13.5))
+    fig, axes = plt.subplots(3, 2, figsize=FIGSIZE_IN)
     fig.patch.set_facecolor("white")
     panel_raw(axes[0][0], result)
     panel_vs_t(axes[0][1], result, main)
@@ -309,11 +425,11 @@ def plot_emission_run(result: dict, out_base, r_lead_ohm: float = 0.20,
     panel_residuals(axes[2][0], main)
     panel_summary(axes[2][1], result, main)
 
-    fig.suptitle("Thermionic emission vs heating current", fontsize=14,
-                 x=0.012, ha="left", y=0.992, color=INK)
-    fig.text(0.012, 0.972, _conditions(result, r_lead_ohm, r_cold_ohm),
-             fontsize=8.5, color=FAINT, family="monospace")
-    fig.tight_layout(rect=(0, 0, 1, 0.962))
+    fig.suptitle("Thermionic emission vs heating current", fontsize=FONT_SUPTITLE,
+                 x=FIG_TITLE_POS[0], ha="left", y=FIG_TITLE_POS[1], color=INK)
+    fig.text(FIG_CONDITIONS_POS[0], FIG_CONDITIONS_POS[1], _conditions(result, r_lead_ohm, r_cold_ohm),
+             fontsize=FONT_TICK, color=FAINT, family="monospace")
+    fig.tight_layout(rect=(0, 0, 1, FIG_TIGHT_TOP))
 
     out_base = Path(out_base)
     out_base.parent.mkdir(parents=True, exist_ok=True)
@@ -369,13 +485,13 @@ def main(argv=None) -> int:
     ap.add_argument("--latest", action="store_true",
                     help="use the newest JSON in calibration/ instead")
     ap.add_argument("--dir", default=str(CALIB_DIR))   # <repo>/calibration, from any cwd
-    ap.add_argument("--r-lead", type=float, default=0.20,
+    ap.add_argument("--r-lead", type=float, default=DEFAULT_R_LEAD_OHM,
                     help="assumed lead resistance, Ω (default: 0.20). The "
                          "emission curve cannot determine this — take it from "
                          "the I-V measurement")
-    ap.add_argument("--r-cold", type=float, default=0.257,
+    ap.add_argument("--r-cold", type=float, default=DEFAULT_R_COLD_OHM,
                     help="filament resistance at 293 K, Ω (default: 0.257)")
-    ap.add_argument("--min-snr", type=float, default=5.0)
+    ap.add_argument("--min-snr", type=float, default=DEFAULT_MIN_SNR)
     ap.add_argument("--formats", default="png,pdf")
     args = ap.parse_args(argv)
 
@@ -412,7 +528,7 @@ def main(argv=None) -> int:
                   f"{f['n_points']} points")
         else:
             print(f"filament {fil}: fit failed — "
-                  f"{(f.get('warnings') or ['?'])[0][:90]}")
+                  f"{(f.get('warnings') or ['?'])[0][:WARNING_CHARS_CLI]}")
             rc = 1
         for p in out["paths"]:
             print(f"    {p}")

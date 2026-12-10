@@ -31,11 +31,17 @@ import collections
 import statistics
 import threading
 
-ARC_KV_FRAC = 0.90       # a reading under this fraction of the one before = an arc starts ...
-ARC_KV_MIN_DROP = 3.0    # ... and at least this many kV under it (a ramp near 0 kV
-                         # falls 10 % per step; the 10-29 arcs fell 20-63 kV)
-ARC_BACK_FRAC = 0.95     # back to this fraction of the kV before it = recovered
-BIG_ARC_KV_FRAC = 0.50   # still under this fraction after BIG_ARC_S = big arc
+ARC_KV_FRAC = 0.90
+"""a reading under this fraction of the one before = an arc starts ...
+source: Spellman arcs 2026-10-29. unit: fraction of the previous kV."""
+ARC_KV_MIN_DROP = 3.0
+"""... and at least this many kV under it (a ramp near 0 kV
+falls 10 % per step; the 10-29 arcs fell 20-63 kV)"""
+ARC_BACK_FRAC = 0.95
+"""back to this fraction of the kV before it = recovered
+source: Spellman arcs 2026-10-29. unit: fraction of the kV before the arc."""
+BIG_ARC_KV_FRAC = 0.50
+"""still under this fraction after BIG_ARC_S = big arc"""
 BIG_ARC_S = 5.0
 """kV not back to ARC_BACK_FRAC this long after the drop, and not rising = a
 big arc. source: the user, 2026-12-09 ("an arc the kV comes back from is a
@@ -55,36 +61,62 @@ source: design choice (above the readings' noise). unit: kV."""
 # 0.3 kV, NO reading for 7.8 s (the monitor pauses while conditioning handles an
 # arc), 13 kV decaying to 7.9, ramp back, 61.5 at 12:24:41 -- HV Ray On 1
 # throughout, so the status cannot tell it; a shot fired at 38 kV.
-ARC_SAME_S = 3.0         # conditioning's arc flag this soon after an arc is that arc
-KV_ON = 5.0              # under this the supply is off: no arcs to see
-HOLD_S = 1.0             # over-current: over the threshold this long
-GAP_S = 2.0              # readings further apart than this are not "continuous"
+ARC_SAME_S = 3.0
+"""conditioning's arc flag this soon after an arc is that arc"""
+KV_ON = 5.0
+"""under this the supply is off: no arcs to see
+source: design choice. unit: kV."""
+HOLD_S = 1.0
+"""over-current: over the threshold this long"""
+GAP_S = 2.0
+"""readings further apart than this are not "continuous" """
 BASE_WINDOW_S = 60.0
-BASE_CAP_MA = 0.2        # the learned baseline is never taken above this
+"""Window of quiet readings the over-current baseline is learned from. source: design choice, measured 2026-10-29. unit: s."""
+BASE_CAP_MA = 0.2
+"""the learned baseline is never taken above this
+source: design choice. unit: mA."""
 # Over-current threshold = mean + k * sigma of the quiet readings over
 # BASE_WINDOW_S. Measured 2026-10-29 at 60-65 kV: mean 0.034-0.037 mA, sigma
 # 0.036-0.043 mA in every 60 s window (readings in 0.0098 mA steps, skewed:
 # median 0.02, p99 0.13 -- 3 sigma is about the 1 % point, hence k = 5).
 TRIP_SIGMA_DEFAULT = 5.0
+"""Default k of the over-current threshold mean + k * sigma. source: measured 2026-10-29 at 60-65 kV (3 sigma is about the 1 % point). unit: sigma."""
 TRIP_SIGMA_RANGE = (2.0, 20.0)
-SIGMA_FLOOR_MA = 0.02    # ~2 steps: all-zero readings (low kV) must not make sigma 0
-SIGMA_CAP_MA = 0.1       # a noisy fault may not widen the threshold past this
-MIN_BASE_N = 20          # fewer quiet readings: the floor sigma, baseline 0
+"""Allowed range of k. source: design choice. unit: sigma."""
+SIGMA_FLOOR_MA = 0.02
+"""~2 steps: all-zero readings (low kV) must not make sigma 0
+source: measured 2026-10-29 (readings in 0.0098 mA steps). unit: mA."""
+SIGMA_CAP_MA = 0.1
+"""a noisy fault may not widen the threshold past this
+source: design choice. unit: mA."""
+MIN_BASE_N = 20
+"""fewer quiet readings: the floor sigma, baseline 0
+source: design choice. unit: readings."""
 ARCS_KEPT = 500
+"""Arc events kept in memory. source: design choice. unit: events."""
 
 # GetStatus: 17 bits, in the order control2's spellman.html labels them.
+ARCS_SNAPSHOT_S = 600.0
+"""Arcs newer than this are listed in snapshot(). source: design choice. unit: s."""
 STATUS_NAMES = ("power_on", "hv_on", "arc", "interlock_closed", "over_current", "over_power",
                 "over_voltage", "voltage_control", "system_fault", "regulation_error",
                 "current_control", "over_temperature", "power_control", "ac_fault",
                 "remote_mode", "lvps_fault", "hv_inhibit")
+"""The 17 GetStatus bits, in the order control2's spellman.html labels them."""
 # The ones that mean something went wrong (recorded on every change).
 ALARMS = ("arc", "over_current", "over_power", "over_voltage", "system_fault",
           "regulation_error", "over_temperature", "ac_fault", "lvps_fault", "hv_inhibit")
-STATUS_FRESH_S = 3.0     # a GetStatus older than this says nothing about now
-STABLE_S = 1.0           # "stable again": this long with no arc, no alarm, HV on, kV steady --
-                         # back as soon as the arc is over (the user, 2026-10-29)
+"""The status bits that mean something went wrong (recorded on every change)."""
+STATUS_FRESH_S = 3.0
+"""a GetStatus older than this says nothing about now"""
+STABLE_S = 1.0
+""""stable again": this long with no arc, no alarm, HV on, kV steady --
+back as soon as the arc is over (the user, 2026-10-29)"""
 STABLE_MIN_READINGS = 3
-STABLE_KV_SPREAD = 0.02  # ... kV within this fraction over that time
+"""Readings needed to call the kV stable. source: design choice. unit: readings."""
+STABLE_KV_SPREAD = 0.02
+"""... kV within this fraction over that time
+source: design choice. unit: fraction."""
 
 
 def status_flags(bits, names=ALARMS) -> list[str]:
@@ -353,7 +385,7 @@ class SpellmanWatch:
 
     def snapshot(self, now: float) -> dict:
         with self._lock:
-            arcs = [ev for ev in self._arcs if now - ev["t"] <= 600.0]
+            arcs = [ev for ev in self._arcs if now - ev["t"] <= ARCS_SNAPSHOT_S]
             base, sigma = self._stats(now)
             return {"baseline_ma": round(base, 4), "sigma_ma": round(sigma, 4), "k": self.trip_sigma,
                     "threshold_ma": round(base + self.trip_sigma * sigma, 4),

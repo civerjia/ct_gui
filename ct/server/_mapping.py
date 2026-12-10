@@ -88,7 +88,7 @@ class FilamentMapping:
     def set_skip_channels(self, controller: int, channels) -> None:
         """channels = iterable of 0-indexed channel numbers to leave empty (broken)."""
         if controller in (0, 1):
-            self.skip_channels[controller] = {int(c) for c in channels if 0 <= int(c) < 8}
+            self.skip_channels[controller] = {int(c) for c in channels if 0 <= int(c) < I2C_CHANNELS_PER_CONTROLLER}
             self._recompute()
 
     def set_default(self, group_size: int) -> None:
@@ -136,10 +136,10 @@ class FilamentMapping:
         if c is None or filament not in self.slot_of:
             return None
         s = self.slot_of[filament]
-        return c, s >> 3, s & 0x7
+        return c, s // BOARDS_PER_CHANNEL, s % BOARDS_PER_CHANNEL
 
     def filament_for_board(self, controller: int, channel: int, position: int):
-        return self._board_to_fil.get((controller, channel * 8 + position))
+        return self._board_to_fil.get((controller, channel * BOARDS_PER_CHANNEL + position))
 
     def filaments(self, controller: int):
         return list(self._ctrl_fils[controller])
@@ -149,7 +149,7 @@ class FilamentMapping:
         for f in self._ctrl_fils[controller]:
             s = self.slot_of.get(f)
             if s is not None and s < POWER_SLOTS:
-                out[s] = f & 0xFF
+                out[s] = f & BYTE_MASK
         return bytes(out)
 
     def channels_used(self, controller: int):
@@ -182,6 +182,14 @@ class FilamentMapping:
         }
 
 
+ORDER_BAD_SHOWN = 8
+"""Out-of-range entries named in an order-validation message. source: design choice. unit: entries."""
+
+
+ORDER_DUPES_SHOWN = 6
+"""Duplicate claims named in an order-validation message. source: design choice. unit: entries."""
+
+
 def order_validate(seq) -> str | None:
     """Reason this is not a usable order, or None. Checked HERE as well as in
     the client: the backend is what other clients read it back from, so a
@@ -198,7 +206,7 @@ def order_validate(seq) -> str | None:
     bad = [(i, v) for i, v in enumerate(vals) if not (0 <= v < n)]
     if bad:
         return "value(s) outside 0..%d: %s" % (
-            n - 1, ", ".join(f"order[{i}]={v}" for i, v in bad[:8]))
+            n - 1, ", ".join(f"order[{i}]={v}" for i, v in bad[:ORDER_BAD_SHOWN]))
     if len(set(vals)) != n:
         seen: dict[int, int] = {}
         dupes = []
@@ -207,7 +215,7 @@ def order_validate(seq) -> str | None:
                 dupes.append(f"FID {v} claimed by both USER_INDEX {seen[v]} and {i}")
             else:
                 seen[v] = i
-        return "not one-to-one — " + "; ".join(dupes[:6])
+        return "not one-to-one — " + "; ".join(dupes[:ORDER_DUPES_SHOWN])
     return None
 
 
@@ -217,6 +225,9 @@ def order_validate(seq) -> str | None:
 # "not defined" -- goto definition stopped working. tests/test_star_exports.py
 # fails if this falls out of step with the module's globals.
 __all__ = [
+    "BOARDS_PER_CHANNEL", "BYTE_MASK", "CC_ARRIVAL_NAMES", "I2C_CHANNELS_PER_CONTROLLER", "DIAGNOSIS_TIMEOUT_S", "HV_GET_ALL_BYTES", "HV_REPLY_BYTES", "HV_SET_BIT", "HV_SET_MULTI_CHANNEL", "HV_VG_REPLY_BYTES", "LOG_BACKUP_COUNT", "LOG_MAX_BYTES", "MS_PER_S", "PAGED_READ_ENTRIES", "PAGED_READ_MAX_PAGES", "READ_TIMEOUT_S", "SECONDS_PER_HOUR", "TCA_CHIP_BYTES", "TCA_READ_REPLY_BYTES",
+    "ORDER_BAD_SHOWN", "ORDER_DUPES_SHOWN",
+    "CC_ARRIVAL_MASK", "CC_BASE_MASK", "CC_STALE", "CC_UNAVAILABLE", "TELEMETRY_INVALID_MIN",
     "DOWNLOAD_FRAME_TIMEOUTS_S",
     "DOWNLOAD_WINDOW",
     "DOWNLOAD_PARALLEL",

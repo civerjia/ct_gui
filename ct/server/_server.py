@@ -4985,8 +4985,6 @@ that filament, kept HV_GUARD_IN_RUN_WINDOW_S; the trip message counts them."""
 HV_GUARD_IN_RUN_WINDOW_S = 3600.0
 """How far back a trip message counts a filament's earlier in-run trips.
 source: design choice (one hour). unit: s."""
-SECONDS_PER_HOUR = 3600.0
-"""unit: s/h (the trip message shows the window in hours)."""
 
 
 HV_GUARD_ARC_RIDE_WINDOW_S = 3.0
@@ -8381,7 +8379,7 @@ class CtHandler(BaseHTTPRequestHandler):
             # A command changes what the shared reads would return: drop them,
             # so the next read -- this client's or anyone's -- is fresh.
             shared_invalidate()
-            with _suppress():
+            with _Suppress():
                 audit_post(self.path.split("?", 1)[0], self._audit_client,
                            self._audit_body, self._audit_resp, self._audit_note)
 
@@ -10737,7 +10735,7 @@ class CtHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self._cors_headers()
         self.end_headers()
-        with _suppress():
+        with _Suppress():
             self.wfile.write(data)
 
     def _serve_static(self, path: str) -> None:
@@ -10758,7 +10756,7 @@ class CtHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         self.end_headers()
-        with _suppress():
+        with _Suppress():
             self.wfile.write(data)
 
 

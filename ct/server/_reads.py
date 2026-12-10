@@ -72,10 +72,20 @@ from ._wire import *  # noqa: F401,F403
 from ._schedule import *  # noqa: F401,F403
 
 
+SELFTEST_REPLY_MIN_BYTES = 6
+"""Shortest usable CH_TCA9554_SELF_TEST reply: status, channel, then 4 chip results.
+source: RP2350b uart_protocol.md (CH_TCA9554_SELF_TEST 0x60). unit: bytes."""
+
+
+TCA_ACK_MASK = 0x0F
+"""The four register-read ACK bits of a TCA9554 chip in the 0x61 reply; any set = chip alive.
+source: RP2350b uart_protocol.md (CH_READ_TCA9554 0x61). unit: bit mask."""
+
+
 def read_channel_mask(link: "ControllerLink"):
     """Read the controller's I2C channel enable mask (which channels are used)."""
     try:
-        resp = link.client.send_request(CH_GET_I2C_ENABLE_MASK, b"", timeout=1.5)
+        resp = link.client.send_request(CH_GET_I2C_ENABLE_MASK, b"", timeout=READ_TIMEOUT_S)
         if resp.get("status_code") != 0x00:
             return None
         return (resp.get("decoded") or {}).get("mask")
@@ -87,7 +97,7 @@ def run_diagnosis(link: "ControllerLink") -> dict:
     """Deep I2C diagnosis (CH_GET_DIAGNOSIS 0x2E): per board+chip classify as
     op / reg-only / addr-only / missing. Surfaces a non-Ok status as an error."""
     try:
-        resp = link.client.send_request(CH_GET_DIAGNOSIS, bytes(ALL_BOARDS_MASK), timeout=5.0)
+        resp = link.client.send_request(CH_GET_DIAGNOSIS, bytes(ALL_BOARDS_MASK), timeout=DIAGNOSIS_TIMEOUT_S)
     except Exception as exc:
         return {"error": str(exc)}
     err = _status_err(resp, "CH_GET_DIAGNOSIS")
@@ -96,14 +106,14 @@ def run_diagnosis(link: "ControllerLink") -> dict:
     dec = resp.get("decoded") or {}
     counts = {"op": 0, "reg": 0, "addr": 0, "missing": 0}
     bits = []   # 64-entry per-board per-chip states for the chip-health table
-    for ch in range(8):
-        for mux in range(8):
+    for ch in range(I2C_CHANNELS_PER_CONTROLLER):
+        for mux in range(BOARDS_PER_CHANNEL):
             bit = 1 << mux
             entry = {"channel": ch, "mux_port": mux, "label": f"CH{ch + 1}.{mux + 1}"}
             for chip in _DIAG_CHIPS:
-                a = bool((dec.get(f"{chip}_addr_mask") or [0] * 8)[ch] & bit)
-                r = bool((dec.get(f"{chip}_reg_mask") or [0] * 8)[ch] & bit)
-                o = bool((dec.get(f"{chip}_op_mask") or [0] * 8)[ch] & bit)
+                a = bool((dec.get(f"{chip}_addr_mask") or [0] * I2C_CHANNELS_PER_CONTROLLER)[ch] & bit)
+                r = bool((dec.get(f"{chip}_reg_mask") or [0] * I2C_CHANNELS_PER_CONTROLLER)[ch] & bit)
+                o = bool((dec.get(f"{chip}_op_mask") or [0] * I2C_CHANNELS_PER_CONTROLLER)[ch] & bit)
                 state = "op" if o else "reg" if r else "addr" if a else "missing"
                 counts[state] += 1
                 entry[f"{chip}_state"] = state
@@ -132,16 +142,16 @@ def run_self_test(link: "ControllerLink") -> dict:
     except Exception as exc:
         return {"selftest_error": str(exc)}
     praw = probe.get("raw") or []
-    polarity_ok = probe.get("status_code") == 0x00 and len(praw) >= 6
+    polarity_ok = probe.get("status_code") == 0x00 and len(praw) >= SELFTEST_REPLY_MIN_BYTES
 
     chips = []
     passed = 0
     if polarity_ok:
-        for ch in range(8):
+        for ch in range(I2C_CHANNELS_PER_CONTROLLER):
             resp = probe if ch == 0 else link.client.send_request(
                 CH_TCA9554_SELF_TEST, bytes([ch]), timeout=2.0)
             raw = resp.get("raw") or []
-            if resp.get("status_code") != 0x00 or len(raw) < 6:
+            if resp.get("status_code") != 0x00 or len(raw) < SELFTEST_REPLY_MIN_BYTES:
                 chips.append({"channel": ch})   # no result (mux likely dead)
                 continue
             row = {"channel": ch}
@@ -160,7 +170,7 @@ def run_self_test(link: "ControllerLink") -> dict:
             row = {"channel": c.get("channel")}
             for name in names:
                 chip = (c.get("chips") or {}).get(name)
-                ok = bool(chip and (chip.get("ok", 0) & 0x0F))
+                ok = bool(chip and (chip.get("ok", 0) & TCA_ACK_MASK))
                 row[name] = ok
                 passed += int(ok)
             chips.append(row)
@@ -169,7 +179,7 @@ def run_self_test(link: "ControllerLink") -> dict:
     return {
         "selftest_chips": chips,
         "selftest_method": method,
-        "selftest_counts": {"chips_passed": passed, "chips_total": 8 * len(names)},
+        "selftest_counts": {"chips_passed": passed, "chips_total": I2C_CHANNELS_PER_CONTROLLER * len(names)},
     }
 
 
@@ -182,20 +192,20 @@ def run_tca9554_read(link: "ControllerLink") -> dict:
     output, polarity, ok}."""
     names = ["enable", "fault", "iso", "hv"]
     channels = []
-    for ch in range(8):
+    for ch in range(I2C_CHANNELS_PER_CONTROLLER):
         try:
             resp = link.client.send_request(CH_READ_TCA9554, bytes([ch]), timeout=2.0)
         except Exception as exc:
             return {"tca9554_error": str(exc)}
         raw = resp.get("raw") or []
-        if resp.get("status_code") != 0x00 or len(raw) < 22:
+        if resp.get("status_code") != 0x00 or len(raw) < TCA_READ_REPLY_BYTES:
             if ch == 0:   # opcode unsupported / bad → surface it once
                 return {"tca9554_error": _status_err(resp, "CH_READ_TCA9554") or "short reply"}
             channels.append({"channel": ch, "chips": {}})
             continue
         chips = {}
         for i, name in enumerate(names):
-            base = 2 + i * 5
+            base = 2 + i * TCA_CHIP_BYTES
             chips[name] = {"config": raw[base], "input": raw[base + 1],
                            "output": raw[base + 2], "polarity": raw[base + 3], "ok": raw[base + 4]}
         channels.append({"channel": ch, "chips": chips})
@@ -208,20 +218,20 @@ def read_ina_by_board(link: "ControllerLink", channels) -> dict:
     the filament map, so enabling a channel in the scan mask surfaces its boards'
     V/I directly. (The firmware's own enable mask is inert; the host decides what
     to read.) `channels` = iterable of 0-indexed channel numbers."""
-    mask = bytearray(8)
+    mask = bytearray(I2C_CHANNELS_PER_CONTROLLER)
     for c in channels:
-        if 0 <= int(c) < 8:
-            mask[int(c)] = 0xFF
+        if 0 <= int(c) < I2C_CHANNELS_PER_CONTROLLER:
+            mask[int(c)] = BYTE_MASK
     out: dict[tuple, dict] = {}
-    # 33 = the confirmed max entries/page this 7-byte-entry response can carry
-    # (RP2350 firmware 9973f10) -- above it writeUartFrame used to silently
+    # PAGED_READ_ENTRIES = the confirmed max entries/page this 7-byte-entry response can
+    # carry (RP2350 firmware 9973f10) -- above it writeUartFrame used to silently
     # drop the reply (no error, no data, caller waits out the full timeout).
     # Halves the page count for a 48-port sweep (3 pages -> 2).
-    page_start, max_entries, guard = 0, 33, 0
-    while guard < 16:
+    page_start, max_entries, guard = 0, PAGED_READ_ENTRIES, 0
+    while guard < PAGED_READ_MAX_PAGES:
         guard += 1
-        payload = bytes(mask) + bytes([page_start & 0xFF, max_entries & 0xFF])
-        resp = link.request(CH_GET_INA219, payload, flags=0, timeout=1.5)
+        payload = bytes(mask) + bytes([page_start & BYTE_MASK, max_entries & BYTE_MASK])
+        resp = link.request(CH_GET_INA219, payload, flags=0, timeout=READ_TIMEOUT_S)
         dec = resp.get("decoded") if isinstance(resp, dict) else None
         entries = (dec or {}).get("entries", [])
         total = (dec or {}).get("total_matching_entries", 0)
@@ -241,17 +251,17 @@ def read_cached_currents_by_board(link: "ControllerLink", channels) -> dict:
     by (channel, mux_port). NO I2C on the firmware side — it returns the currents the
     current loop already measured — so this is SAFE to poll while a schedule is
     firing (the live INA sweep is skipped then because it stalls pulses)."""
-    mask = bytearray(8)
+    mask = bytearray(I2C_CHANNELS_PER_CONTROLLER)
     for c in channels:
-        if 0 <= int(c) < 8:
-            mask[int(c)] = 0xFF
+        if 0 <= int(c) < I2C_CHANNELS_PER_CONTROLLER:
+            mask[int(c)] = BYTE_MASK
     out: dict[tuple, dict] = {}
-    # 33 = confirmed max entries/page (see read_ina_by_board's comment).
-    page_start, max_entries, guard = 0, 33, 0
-    while guard < 16:
+    # PAGED_READ_ENTRIES = confirmed max entries/page (see read_ina_by_board's comment).
+    page_start, max_entries, guard = 0, PAGED_READ_ENTRIES, 0
+    while guard < PAGED_READ_MAX_PAGES:
         guard += 1
-        payload = bytes(mask) + bytes([page_start & 0xFF, max_entries & 0xFF])
-        resp = link.request(CH_GET_CACHED_CURRENTS, payload, flags=0, timeout=1.5)
+        payload = bytes(mask) + bytes([page_start & BYTE_MASK, max_entries & BYTE_MASK])
+        resp = link.request(CH_GET_CACHED_CURRENTS, payload, flags=0, timeout=READ_TIMEOUT_S)
         dec = resp.get("decoded") if isinstance(resp, dict) else None
         entries = (dec or {}).get("entries", [])
         total = (dec or {}).get("total_matching_entries", 0)
@@ -288,7 +298,6 @@ def _cached_entry(fil: int, raw_mode: int, current_mA, target_mA) -> dict:
     ingestTelemetry has the same guard on current_mA but NOT on state, which
     still updates from inferState() using this null -- that can still show a
     brief STOP for an ACTIVE board between measurements; pre-existing)."""
-    CC_STALE, CC_UNAVAILABLE = 0x80, 0x40
     # The mode byte is FOUR fields, not one value plus two flags:
     #   bits 0-3  base mode (0 voltage, 1 current Idle/Active, 2 FaultOpen,
     #             3 FaultOcp)
@@ -300,7 +309,6 @@ def _cached_entry(fil: int, raw_mode: int, current_mA, target_mA) -> dict:
     # faulted-and-settled one as 0x12 = 18, so any `mode in (2, 3)` fault test
     # silently stopped matching the moment the firmware started setting arrival.
     # Mask each field explicitly.
-    CC_BASE_MASK, CC_ARRIVAL_MASK = 0x0F, 0x30
     cc_mode = raw_mode & CC_BASE_MASK
     arrival_bits = raw_mode & CC_ARRIVAL_MASK
     # None, not "ramping", when the sample itself is not trustworthy: an
@@ -308,12 +316,7 @@ def _cached_entry(fil: int, raw_mode: int, current_mA, target_mA) -> dict:
     # ramping" from a channel that answered nothing.
     unavailable = bool(raw_mode & CC_UNAVAILABLE)
     current_valid = not (raw_mode & CC_STALE) and not unavailable
-    arrival = None if unavailable else {
-        0x00: "ramping", 0x10: "settled", 0x20: "capped",
-        # fw 903cd23+: ACTIVE/VOLTAGE arrived but still inside the arrival
-        # settle time (CH_ARRIVAL_SETTLE). Not ready to fire yet.
-        0x30: "settling",
-    }.get(arrival_bits, f"unknown:0x{arrival_bits:02X}")
+    arrival = None if unavailable else CC_ARRIVAL_NAMES.get(arrival_bits, f"unknown:0x{arrival_bits:02X}")
     # bus_mV is None, NOT 0. The 0x3A response has no voltage field at all --
     # status, channel, muxPort, mode, measMa, targetMa, and nothing else (measured
     # on the wire 2026-09-16). A 0 here was a number this host invented: it reads
@@ -349,9 +352,11 @@ def _cached_entry(fil: int, raw_mode: int, current_mA, target_mA) -> dict:
 # Live download progress, polled by the GUI while /api/download blocks. Keyed by
 # controller index → {phase, done, total}. Updated per frame by the worker thread.
 _DL_PROGRESS: dict[int, dict] = {}
+"""Controller index -> {phase, done, total}. Updated per frame by the worker thread."""
 
 
 _DL_LOCK = threading.Lock()
+"""Guards _DL_PROGRESS."""
 
 
 # Per-controller cache of the per-filament currents (idle_mA, active_mA) that we
@@ -362,6 +367,7 @@ _DL_LOCK = threading.Lock()
 # change (a filament's board/slot moves). Only updated on a FULLY successful
 # download; a partial failure clears it so the next download re-sends everything.
 _DL_CURRENTS_CACHE: dict[int, dict[int, tuple]] = {}
+"""Currents of the last download per controller; a partial failure clears it so the next download re-sends everything."""
 
 
 def invalidate_currents_cache(controller: int | None = None) -> None:
@@ -392,6 +398,10 @@ def invalidate_currents_cache(controller: int | None = None) -> None:
 # "not defined" -- goto definition stopped working. tests/test_star_exports.py
 # fails if this falls out of step with the module's globals.
 __all__ = [
+    "HTTP_HIST_LEN", "LATENCY_P95_FRACTION", "LINK_QUALITY_WINDOW_S", "PING_TIMEOUT_S", "PIPELINE_RETRY_TIMEOUT_S", "PIPELINE_WINDOW", "POLL_JOIN_TIMEOUT_S",
+    "BOARDS_PER_CHANNEL", "BYTE_MASK", "CC_ARRIVAL_NAMES", "I2C_CHANNELS_PER_CONTROLLER", "DIAGNOSIS_TIMEOUT_S", "HV_GET_ALL_BYTES", "HV_REPLY_BYTES", "HV_SET_BIT", "HV_SET_MULTI_CHANNEL", "HV_VG_REPLY_BYTES", "LOG_BACKUP_COUNT", "LOG_MAX_BYTES", "MS_PER_S", "PAGED_READ_ENTRIES", "PAGED_READ_MAX_PAGES", "READ_TIMEOUT_S", "SECONDS_PER_HOUR", "TCA_CHIP_BYTES", "TCA_READ_REPLY_BYTES",
+    "SELFTEST_REPLY_MIN_BYTES", "TCA_ACK_MASK",
+    "CC_ARRIVAL_MASK", "CC_BASE_MASK", "CC_STALE", "CC_UNAVAILABLE", "TELEMETRY_INVALID_MIN",
     "DOWNLOAD_FRAME_TIMEOUTS_S",
     "DOWNLOAD_WINDOW",
     "DOWNLOAD_PARALLEL",
@@ -427,7 +437,7 @@ __all__ = [
     "_OCP_SENSE_RESISTOR_OHMS", "_ORDER_LOCK", "_SIM_LOCK", "_SIM_STATE",
     "_SINGLE_0X3A_TRUSTED", "_TPS_IOUT_LIMIT_REG", "_cached_entry", "_coerce_bytes",
     "_coerce_int", "_is_read_command", "_le", "_pipeline_reliable", "_popcount",
-    "_setup_logging", "_status_err", "_status_ok", "_suppress", "TRIGGER_DELAY_WANT", "_restore_trigger_delay", "_trigger_delay_one",
+    "_setup_logging", "_status_err", "_status_ok", "_Suppress", "TRIGGER_DELAY_WANT", "_restore_trigger_delay", "_trigger_delay_one",
     "_u16", "_u32", "_unpack_spi_shot", "adc_get_burst", "adc_pulse_arm",
     "adc_pulse_diag", "adc_pulse_disarm", "adc_ready_arm", "adc_ready_disarm",
     "adc_ready_renew", "adc_ready_status", "adc_ring_peek", "adc_ring_start",

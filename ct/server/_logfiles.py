@@ -79,12 +79,15 @@ from ._common import *  # noqa: F401,F403
 # resolves outside it is refused. A read is capped at LOG_READ_MAX_BYTES from
 # the END of the file (tail semantics), so a huge file cannot tie up the server.
 LOG_READ_MAX_BYTES = 8 * 1024 * 1024
+"""Most bytes read from the END of a log file. source: design choice. unit: bytes."""
 
 
 LOG_READ_DEFAULT_TAIL = 500
+"""Default number of log lines returned. source: design choice. unit: lines."""
 
 
 LOG_READ_MAX_TAIL = 20000
+"""Most log lines a request may ask for. source: design choice. unit: lines."""
 
 
 def _log_file_ok(p: Path) -> bool:
@@ -138,6 +141,8 @@ def read_log_file(rel: str, tail: int, grep: str | None) -> dict:
 # "not defined" -- goto definition stopped working. tests/test_star_exports.py
 # fails if this falls out of step with the module's globals.
 __all__ = [
+    "BOARDS_PER_CHANNEL", "BYTE_MASK", "CC_ARRIVAL_NAMES", "I2C_CHANNELS_PER_CONTROLLER", "DIAGNOSIS_TIMEOUT_S", "HV_GET_ALL_BYTES", "HV_REPLY_BYTES", "HV_SET_BIT", "HV_SET_MULTI_CHANNEL", "HV_VG_REPLY_BYTES", "LOG_BACKUP_COUNT", "LOG_MAX_BYTES", "MS_PER_S", "PAGED_READ_ENTRIES", "PAGED_READ_MAX_PAGES", "READ_TIMEOUT_S", "SECONDS_PER_HOUR", "TCA_CHIP_BYTES", "TCA_READ_REPLY_BYTES",
+    "CC_ARRIVAL_MASK", "CC_BASE_MASK", "CC_STALE", "CC_UNAVAILABLE", "TELEMETRY_INVALID_MIN",
     "DOWNLOAD_FRAME_TIMEOUTS_S",
     "DOWNLOAD_WINDOW",
     "DOWNLOAD_PARALLEL",
