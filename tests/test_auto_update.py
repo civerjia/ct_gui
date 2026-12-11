@@ -44,9 +44,33 @@ class FakeTime:
         return getattr(self._c, n) if n in ("monotonic", "sleep") else getattr(self._r, n)
 
 
+class FakeWake:
+    """_UPDATE_WAKE on the fake clock. The loop waits on this Event (so the
+    GUI's "Check for updates" can wake it), not on time.sleep: a wait that
+    nobody wakes is the fake clock running on by the timeout."""
+
+    def __init__(self, clock):
+        self._c = clock
+
+    def wait(self, timeout=None):
+        self._c.sleep(timeout or 0.0)
+        return False
+
+    def set(self):
+        pass
+
+    def clear(self):
+        pass
+
+    def is_set(self):
+        return False
+
+
 clock = Clock()
 real_time = srv.time
 srv.time = FakeTime(clock, real_time)
+real_wake = srv._UPDATE_WAKE
+srv._UPDATE_WAKE = FakeWake(clock)
 srv.CONTROLLERS.clear()
 srv._SAFETY_TOUCH_FIL.clear()
 srv._GRID_CLOSED.clear()
@@ -122,5 +146,6 @@ check("status says auto off", srv.UPDATE_STATUS.get("auto") is False, srv.UPDATE
 
 srv._rig_busy = real_busy
 srv.time = real_time
+srv._UPDATE_WAKE = real_wake
 print(f"\n{'ALL PASS' if not FAILS else f'{len(FAILS)} FAILED: {FAILS}'}")
 raise SystemExit(1 if FAILS else 0)

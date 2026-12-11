@@ -42,30 +42,51 @@ r = U.remote_check("1234567")
 check("dev copy never reports an update", not r["available"] and r.get("dev_copy"), str(r))
 U._is_dev_copy = lambda: False
 
-# --- the loop: run single iterations by making sleep raise after the check ---
+# --- the loop: run single iterations by making the wake-up wait raise after the
+# check. The loop waits on _UPDATE_WAKE (an Event the GUI's "Check for updates"
+# sets), not on time.sleep: the first wait is the start-up delay, the second
+# (the wait for the next check) ends the run.
 class Stop(Exception):
     pass
 
 
-CALLS = {"n": 0}
+class OneShotWake:
+    def __init__(self):
+        self.n = 0
 
+    def wait(self, timeout=None):
+        self.n += 1
+        if self.n > 1:
+            raise Stop
+        return False
 
-def fake_sleep(s):
-    CALLS["n"] += 1
-    if CALLS["n"] > 1:          # first sleep = the start-up delay; the next ends the run
-        raise Stop
+    def set(self):
+        pass
+
+    def clear(self):
+        pass
+
+    def is_set(self):
+        return False
 
 
 def run_once(check_fn):
-    CALLS["n"] = 0
     U.remote_check = check_fn
-    S.time.sleep, real = fake_sleep, S.time.sleep
+    # No GUI check just happened: the loop asks GitHub itself (it reuses an
+    # answer younger than UPDATE_RECHECK_MIN_S, which run 2 would otherwise get).
+    S._UPDATE_CHECKED_AT[0] = 0.0
+    S._UPDATE_WAKE, real = OneShotWake(), S._UPDATE_WAKE
     try:
         S._update_watch_loop()
     except Stop:
         pass
     finally:
-        S.time.sleep = real
+        S._UPDATE_WAKE = real
+
+
+# Announce only: applying an update (waiting for a quiet rig, restarting) is
+# tests/test_auto_update.py's subject, not this one's.
+S.AUTO_UPDATE = False
 
 
 S.BACKEND_VERSION["commit"] = "1234567"

@@ -417,11 +417,15 @@ class Result(dict):
                     flags.append("NO-CURRENT")      # the path did not conduct: no emission
             rows.append(row + (" ".join(flags) or "-",))
         widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
-        out = [f"  pulses: [{len(recs)}]  (heat = RP2350 reading nearest each trigger"
-               + ("; read at = ms from the trigger, - before / + after, ~ = trigger time lost,"
-                  " cache = not the pulse-watch read" if timed else "")
-               + ("; (mA*ms) = charge measured on a pulse with no emission" if paired else "")
-               + ")"]
+        # The legend grows with the columns shown: wrapped at _WIDTH like
+        # every other long line, continuing under the table's indent.
+        out = textwrap.wrap(
+            f"  pulses: [{len(recs)}]  (heat = RP2350 reading nearest each trigger"
+            + ("; read at = ms from the trigger, - before / + after, ~ = trigger time lost,"
+               " cache = not the pulse-watch read" if timed else "")
+            + ("; (mA*ms) = charge measured on a pulse with no emission" if paired else "")
+            + ")",
+            width=cls._WIDTH, subsequent_indent="    ", break_on_hyphens=False)
         for r in rows:
             out.append("    " + "  ".join(c.rjust(w) if i < len(r) - 1 else c
                                           for i, (c, w) in enumerate(zip(r, widths))).rstrip())
