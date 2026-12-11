@@ -12888,6 +12888,12 @@ EI_RESTORE_TRY_S = 30.0
 still booting at the first poll). source: design choice. unit: s."""
 EI_RESTORE_POLL_S = 2.0
 """Between those tries. source: design choice. unit: s."""
+EI_RESTORE_HOLD_S = 8.0
+"""The limit must read back unchanged this long before the restore is done: the
+ESP32 zeroes the pots a few seconds after its own boot (once the STM32 answers),
+so one good read-back right after an ESP32 restart can still be undone. source:
+design choice (ESP32 main.cpp enforce_hv_pots_safe runs within its first loop
+passes after the STM32 heartbeat). unit: s."""
 
 
 def _ei_load() -> dict:
@@ -12915,34 +12921,49 @@ def ei_limit_remember(host: str, wiper: int, by: str | None) -> None:
                         "will leave it at 0", wiper, exc)
 
 
-def _ei_restore_after_reset(link) -> None:
+def _ei_restore_after_reset(link, why: str = "the STM32 restart") -> None:
+    """Put the remembered emission current limit back after a restart that zeroed
+    it, and keep it there until it has read back unchanged for EI_RESTORE_HOLD_S.
+    The remembered value is re-read on every pass, so a limit set by hand
+    meanwhile is the one kept."""
     host = link.host
-    with _EI_LOCK:
-        want = _ei_load().get(str(host))
-    if not host or not isinstance(want, dict) or not isinstance(want.get("wiper"), int):
-        return
-    w = want["wiper"]
     deadline = time.monotonic() + EI_RESTORE_TRY_S
-    last = None
+    last, writes, held_since, w, want = None, 0, None, None, None
     while time.monotonic() < deadline and not _STOPPING.is_set():
+        with _EI_LOCK:
+            want = _ei_load().get(str(host))
+        if not host or not isinstance(want, dict) or not isinstance(want.get("wiper"), int):
+            return
+        w = want["wiper"]
         try:
             got = stm32_ds3502_get(host, "ei")
             if got.get("ok") and got.get("wiper") == w:
-                log.warning("%s: emission current limit put back after the STM32 restart: "
-                            "ei=%d (%.1f mA, last set by %s at %s), read back", link.name, w,
-                            w / DS3502_WIPER_MAX * EM_I_FULL_MA, want.get("by") or "?", want.get("at") or "?")
-                return
-            r = stm32_ds3502_set(host, "ei", w)
-            last = r.get("error") if not r.get("ok") else f"read back {got.get('wiper')!r}"
+                held_since = held_since if held_since is not None else time.monotonic()
+                if time.monotonic() - held_since >= EI_RESTORE_HOLD_S:
+                    log.warning("%s: emission current limit put back after %s: ei=%d (%.1f mA, "
+                                "last set by %s at %s), read back and held %.0f s (%d write(s))",
+                                link.name, why, w, w / DS3502_WIPER_MAX * EM_I_FULL_MA,
+                                want.get("by") or "?", want.get("at") or "?", EI_RESTORE_HOLD_S, writes)
+                    return
+            else:
+                held_since = None
+                r = stm32_ds3502_set(host, "ei", w)
+                writes += 1
+                last = r.get("error") if not r.get("ok") else f"read back {got.get('wiper')!r}"
         except Exception as exc:
+            held_since = None
             last = str(exc)
         time.sleep(EI_RESTORE_POLL_S)
-    log.error("%s: emission current limit NOT put back after the STM32 restart (wanted "
-              "ei=%d: %s) -- emission will be clamped; set the current limit by hand",
-              link.name, w, last)
+    log.error("%s: emission current limit NOT put back after %s (wanted ei=%s: %s) -- "
+              "emission will be clamped; set the current limit by hand", link.name, why, w, last)
+
+
+def _ei_restore_after_esp_restart(link) -> None:
+    _ei_restore_after_reset(link, "the ESP32 restart")
 
 
 ControllerLink.stm_reset_hooks.append(_ei_restore_after_reset)
+ControllerLink.esp_restart_hooks.append(_ei_restore_after_esp_restart)
 
 
 # ── HTTP self-check ──────────────────────────────────────────────────────────

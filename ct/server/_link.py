@@ -174,6 +174,8 @@ class ControllerLink:
         self.bridge_name: str | None = None       # ESP32 AP SSID (MAC-derived identity)
         self._last_stm_uptime: int | None = None  # for restart detection, see _note_stm_reset
         self._stm_resets = 0
+        self._last_hb_count: int | None = None    # ESP32 restart detection, see _note_esp_restart
+        self._esp_restarts = 0
         # Schedule ops (disarm/download/verify/arm) take precedence over the
         # board monitor: every request on this link queues on one lock, and a
         # monitor read the RP2350 answers slowly made each fire step wait
@@ -208,6 +210,7 @@ class ControllerLink:
             if host != getattr(self, "_uptime_host", None):
                 # another controller's STM32 uptime is no reset baseline
                 self._last_stm_uptime = None
+                self._last_hb_count = None
                 self._uptime_host = host
             self.host = host
             self.down_since = None
@@ -393,6 +396,7 @@ class ControllerLink:
                 try:
                     stm = fetch_stm32_status(host)
                     self._note_stm_reset(stm)
+                    self._note_esp_restart(stm)
                     self._note_stm_changes(stm)
                     self.stm = stm
                     if isinstance(stm, dict) and not stm.get("error"):
@@ -483,6 +487,30 @@ class ControllerLink:
             detail = f" fault={stm.get('fault_type')} pc=0x{int(stm['fault_pc']):08X}"
         log.warning("%s: STM32 RESET #%d — cause=%s%s (uptime %s -> %s ms)",
                     self.name, self._stm_resets, cause, detail, prev, up)
+
+    #: Called as hook(link) in a thread of its own after every ESP32 restart this
+    #: link sees. The ESP32 zeroes the three DS3502 pots once the STM32 answers
+    #: after its boot (main.cpp enforce_hv_pots_safe), so the emission current
+    #: limit has to be put back then too -- 2026-12-10 an ESP32 firmware update
+    #: left ei at 0 with nothing in the log.
+    esp_restart_hooks: list = []
+
+    def _note_esp_restart(self, stm: dict) -> None:
+        """An ESP32 restart, seen as its count of STM32 heartbeats going down
+        (the count starts at 0 when the ESP32 boots and only grows)."""
+        n = stm.get("heartbeat_count") if isinstance(stm, dict) and not stm.get("error") else None
+        if not isinstance(n, int):
+            return
+        prev = self._last_hb_count
+        self._last_hb_count = n
+        if prev is None or n >= prev:
+            return
+        self._esp_restarts += 1
+        log.warning("%s: ESP32 RESTART #%d seen (STM32 heartbeats counted %d -> %d); "
+                    "it zeroes the DS3502 pots once the STM32 answers", self.name,
+                    self._esp_restarts, prev, n)
+        for hook in list(self.esp_restart_hooks):
+            threading.Thread(target=hook, args=(self,), name="esp_restart_hook", daemon=True).start()
 
     def _log_stm_wipers(self, why: str) -> None:
         """The three DS3502 setpoints (ev emission V, ei emission current limit,
