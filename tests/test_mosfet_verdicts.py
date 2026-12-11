@@ -36,7 +36,7 @@ def make(per_f):
         state["v"] = abs(v)
         return {"ok": True}
     ct.set_emission_v = set_v
-    ct.enable_emission = lambda on: {"ok": True}
+    ct.enable_emission = lambda on, allow_gate_stuck=False: {"ok": True}
     ct.hv_status = lambda: {"ok": True, "emission_on": True}
 
     def rail(v, timeout_s=3.0):

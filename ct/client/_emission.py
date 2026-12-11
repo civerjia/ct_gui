@@ -371,6 +371,16 @@ class EmissionMixin:
                 break
             self._state_one(fil, st, idle_ma if st == IDLE else 0, why)
 
+    def _filament_and_interval(self, filament, pulse_interval_ms, inter_pulse_ms, default: int):
+        """(filament, pulse spacing ms, error) for the emission runs: the spacing
+        as _interval_arg reads it (the old name inter_pulse_ms still works), the
+        filament as an int only once the spacing is valid."""
+        spacing, err = self._interval_arg(  # see SHOT/TRAIN_PULSE_INTERVAL_MS
+            pulse_interval_ms, inter_pulse_ms, default, "inter_pulse_ms")
+        if err:
+            return None, None, err
+        return int(filament), spacing, None
+
     def emission_vs_heating(
         self,
         filament: int,                     # USER_INDEX, as everywhere
@@ -499,11 +509,10 @@ class EmissionMixin:
                               charge_mams, emission_mams, on_us,
                               bg_ma, sigma_ma, cold} ]}
         """
-        inter_pulse_ms, _err = self._interval_arg(  # see SHOT/TRAIN_PULSE_INTERVAL_MS
-            pulse_interval_ms, inter_pulse_ms, self.SHOT_PULSE_INTERVAL_MS, "inter_pulse_ms")
+        fil, inter_pulse_ms, _err = self._filament_and_interval(
+            filament, pulse_interval_ms, inter_pulse_ms, self.SHOT_PULSE_INTERVAL_MS)
         if _err:
             return {"ok": False, "error": _err}
-        fil = int(filament)
         problems: list[str] = []
 
         # ---- refuse bad requests BEFORE heating anything ---------------------
@@ -1205,11 +1214,10 @@ class EmissionMixin:
              "span_ma":   lowest to highest heating current actually hit,
              "gap_max_ma": the largest hole between consecutive shots}
         """
-        inter_pulse_ms, _err = self._interval_arg(  # see SHOT/TRAIN_PULSE_INTERVAL_MS
-            pulse_interval_ms, inter_pulse_ms, self.TRAIN_PULSE_INTERVAL_MS, "inter_pulse_ms")
+        fil, inter_pulse_ms, _err = self._filament_and_interval(
+            filament, pulse_interval_ms, inter_pulse_ms, self.TRAIN_PULSE_INTERVAL_MS)
         if _err:
             return {"ok": False, "error": _err}
-        fil = int(filament)
         problems: list[str] = []
         # `problems` makes the run INVALID; `notes` describes what a ramp
         # inherently is. Thermal lag and shots bunching at the destination are

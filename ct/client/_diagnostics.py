@@ -943,15 +943,10 @@ class DiagnosticsMixin:
                         progress("filament", f, row)
         finally:
             self._scan_teardown(problems, "emission short scan end")
-        counts = count_verdicts(out["results"].values(), ("ok", "short", "unmeasured"))
-        out["counts"] = counts
-        for f, row in sorted(out["results"].items()):
-            if row["verdict"] == "short":
-                problems.append(f"filament {f}{self._mosfet_site(f)}: SHORT -- +{row['di_ma']} mA "
-                                f"over the all-open baseline at -{abs(emission_v):g} V (threshold "
-                                f"{threshold_ma:g} mA)")
-        out["ok"] = bool(out["results"]) and not problems
-        return out
+        return self._finish_scan(out, problems, "short", lambda f, row: (
+            f"filament {f}{self._mosfet_site(f)}: SHORT -- +{row['di_ma']} mA "
+            f"over the all-open baseline at -{abs(emission_v):g} V (threshold "
+            f"{threshold_ma:g} mA)"), report_unmeasured=False)
 
     def focus_leak_scan(self, filaments=None, emission_v: float = _LEAK_SCAN_EMISSION_V,
                         limit_ma: float = _LEAK_SCAN_LIMIT_MA, settle_s: float = 0.5,
@@ -1025,14 +1020,21 @@ class DiagnosticsMixin:
                                 f"the per-filament readings are unreliable")
         finally:
             self._scan_teardown(problems, "focus leak scan end")
-        counts = count_verdicts(out["results"].values(), ("ok", "leak", "unmeasured"))
-        out["counts"] = counts
+        return self._finish_scan(out, problems, "leak", lambda f, row: (
+            f"filament {f}{self._mosfet_site(f)}: LEAK -- focus {row['focus_v']} V "
+            f"with emission {row['emission_v']} V ({round(row['ratio'] * _PCT)}% of "
+            f"the way)"), report_unmeasured=True)
+
+    @staticmethod
+    def _finish_scan(out: dict, problems: list, bad: str, describe, report_unmeasured: bool) -> dict:
+        """End of a per-filament scan: counts of ok / `bad` / unmeasured, one
+        problem line per `bad` filament (describe(f, row)) -- and per unmeasured
+        one when report_unmeasured -- and ok = something measured, no problem."""
+        out["counts"] = count_verdicts(out["results"].values(), ("ok", bad, "unmeasured"))
         for f, row in sorted(out["results"].items()):
-            if row["verdict"] == "leak":
-                problems.append(f"filament {f}{self._mosfet_site(f)}: LEAK -- focus {row['focus_v']} V "
-                                f"with emission {row['emission_v']} V ({round(row['ratio'] * _PCT)}% of "
-                                f"the way)")
-            elif row["verdict"] == "unmeasured":
+            if row["verdict"] == bad:
+                problems.append(describe(f, row))
+            elif report_unmeasured and row["verdict"] == "unmeasured":
                 problems.append(f"filament {f}: unmeasured -- {row['reason']}")
         out["ok"] = bool(out["results"]) and not problems
         return out

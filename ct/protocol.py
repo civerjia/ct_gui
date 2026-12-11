@@ -48,7 +48,7 @@ VERSION = 0x01
 RP2350_MAX_PAYLOAD = 512
 """Largest payload of one RP2350 frame (firmware kUartMaxPayloadLength). source: RP2350 uart_protocol.md. unit: bytes."""
 TPS_OCP_SENSE_RESISTOR_OHMS = 0.015
-"""Current-sense resistor of a TPS55289 board's output-current limit. source: RP2350 include/devices/tps55289_board_constants.h kOcpSenseResistorOhms. unit: ohm."""
+"""Current-sense resistor of a TPS55289 board's output-current limit. source: RP2350 include/devices/tps55289_board_constants.h OCP_SENSE_RESISTOR_OHMS. unit: ohm."""
 
 FLAG_ACK_REQUIRED = 1 << 0
 """FLAGS bit 0: the request wants a response frame. source: RP2350 uart_protocol.md section 8.2. unit: bit mask."""
@@ -86,7 +86,7 @@ FRAME_HEADER = struct.Struct("<BBBBH")
 FRAME_PREFIX_LEN = FRAME_SOF_LEN + FRAME_HEADER.size
 """SOF bytes plus header: the payload starts this far into a frame. source: RP2350 uart_protocol.md section 6. unit: bytes."""
 BRIDGE_PORT = 3333
-"""TCP port of the ESP32 bridge that relays the RP2350 UART frames. source: ESP32 include/config.h kTcpPort. unit: TCP port."""
+"""TCP port of the ESP32 bridge that relays the RP2350 UART frames. source: ESP32 include/config.h TCP_PORT. unit: TCP port."""
 
 
 TYPE_NAMES = {
@@ -1614,7 +1614,7 @@ def build_command_payload(command: str, body: dict[str, Any]) -> tuple[int, int,
 # fallback, and (b) the /24 of whatever interface routes to the internet.
 
 BRIDGE_HTTP_PORT = 80
-"""TCP port of the ESP32 bridge's HTTP portal (config_portal). source: ESP32 include/config.h kHttpPort. unit: TCP port."""
+"""TCP port of the ESP32 bridge's HTTP portal (config_portal). source: ESP32 include/config.h HTTP_PORT. unit: TCP port."""
 BRIDGE_HTTP_TIMEOUT = 0.6
 """HTTP timeout when scraping a bridge's portal page during a LAN scan. source: design choice (LAN round trips are sub-second). unit: s."""
 HTTP_OK = 200
@@ -2017,7 +2017,7 @@ def adc_get_stream_status(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) 
 # -----------------------------------------------------------------------------
 
 STM32_BRIDGE_PORT = 3335
-"""TCP port of the ESP32 transparent bridge to the STM32. source: ESP32 include/config.h kStmTcpPort. unit: TCP port."""
+"""TCP port of the ESP32 transparent bridge to the STM32. source: ESP32 include/config.h STM_TCP_PORT. unit: TCP port."""
 
 
 def fetch_stm32_status(host: str, timeout: float = ADC_DEFAULT_HTTP_TIMEOUT) -> dict[str, Any]:
@@ -2513,13 +2513,13 @@ _ADC_HDR_LEN = struct.calcsize(_ADC_HDR_FMT)
 """Size of the ADC stream packet header computed from its format. source: ESP32 include/adc_stream.h (struct Header). unit: bytes."""
 assert _ADC_HDR_LEN == ADC_HEADER_BYTES, f"unexpected adc header size {_ADC_HDR_LEN}"
 ADC_MAGIC          = 0x31434441
-"""'ADC1' -- legacy alias. source: ESP32 include/adc_stream.h kMagicSampler. unit: u32 tag."""
+"""'ADC1' -- legacy alias. source: ESP32 include/adc_stream.h MAGIC_SAMPLER. unit: u32 tag."""
 ADC_MAGIC_SAMPLER  = 0x31434441
-"""'ADC1' -- ESP32 internal ADC. source: ESP32 include/adc_stream.h kMagicSampler. unit: u32 tag."""
+"""'ADC1' -- ESP32 internal ADC. source: ESP32 include/adc_stream.h MAGIC_SAMPLER. unit: u32 tag."""
 ADC_MAGIC_SPI      = 0x32434441
-"""'ADC2' -- STM32 SPI source. source: ESP32 include/adc_stream.h kMagicSpi. unit: u32 tag."""
+"""'ADC2' -- STM32 SPI source. source: ESP32 include/adc_stream.h MAGIC_SPI. unit: u32 tag."""
 ADC_MAGIC_SYNTH    = 0x53434441
-"""'ADCS' -- synthetic load generator. source: ESP32 include/adc_stream.h kMagicSynth. unit: u32 tag."""
+"""'ADCS' -- synthetic load generator. source: ESP32 include/adc_stream.h MAGIC_SYNTH. unit: u32 tag."""
 ADC_VALID_MAGICS = {ADC_MAGIC_SAMPLER, ADC_MAGIC_SPI, ADC_MAGIC_SYNTH}
 """Packet magics the listener accepts. source: ESP32 include/adc_stream.h (kMagic*). unit: set of u32 tags."""
 ADC_MAGIC_NAMES = {
@@ -3027,25 +3027,25 @@ def primary_local_ip() -> str | None:
 # DISARM (request/response) + RING_PULSE_EVENT (pushed per GP40 edge). A
 # persistent reader thread keeps the socket open so pushed events arrive.
 ESP_CMD_PORT = 3334
-"""TCP port of the ESP32-native framed command server. source: ESP32 include/config.h kEspCmdTcpPort. unit: TCP port."""
+"""TCP port of the ESP32-native framed command server. source: ESP32 include/config.h ESP_CMD_TCP_PORT. unit: TCP port."""
 _ESP_SOF0 = RP2350_SOF0
-"""First start-of-frame byte of the ESP32-native protocol (0xA5, shared by every family). source: ESP32 src/esp_cmd.cpp kSof0. unit: byte."""
-_ESP_SOF1 = 0x5C
-"""Second start-of-frame byte of the ESP32-native protocol (STM32 0x5B, RP2350 0x5A). source: ESP32 src/esp_cmd.cpp kSof1. unit: byte."""
+"""First start-of-frame byte of the ESP32-native protocol (0xA5, shared by every family). source: ESP32 include/frame_family.h SOF0. unit: byte."""
+_ESP_SOF1 = 0x5C  # codegate: allow one-truth -- the host's copy of ESP32 src/esp_cmd.cpp ESP_SOF1; ct_gui ships on its own and cannot read the firmware headers
+"""Second start-of-frame byte of the ESP32-native protocol (STM32 0x5B, RP2350 0x5A). source: ESP32 src/esp_cmd.cpp ESP_SOF1. unit: byte."""
 _ESP_OP_PING = 0x01
-"""esp_cmd op: echo the payload back. source: ESP32 include/esp_cmd.h kOpPing. unit: op code."""
+"""esp_cmd op: echo the payload back. source: ESP32 include/esp_cmd.h OP_PING. unit: op code."""
 _ESP_OP_RING_PULSE_ARM = 0x45
-"""esp_cmd op: arm the fire-correlated per-pulse path (pre u32, post u32, thresh u16). source: ESP32 include/esp_cmd.h kOpRingPulseArm. unit: op code."""
+"""esp_cmd op: arm the fire-correlated per-pulse path (pre u32, post u32, thresh u16). source: ESP32 include/esp_cmd.h OP_RING_PULSE_ARM. unit: op code."""
 _ESP_OP_RING_PULSE_DISARM = 0x46
-"""esp_cmd op: disarm the per-pulse path. source: ESP32 include/esp_cmd.h kOpRingPulseDisarm. unit: op code."""
+"""esp_cmd op: disarm the per-pulse path. source: ESP32 include/esp_cmd.h OP_RING_PULSE_DISARM. unit: op code."""
 _ESP_OP_RING_PULSE_EVENT = 0x47
-"""esp_cmd op of the pushed per-pulse summary event. source: ESP32 include/esp_cmd.h kOpRingPulseEvent. unit: op code."""
+"""esp_cmd op of the pushed per-pulse summary event. source: ESP32 include/esp_cmd.h OP_RING_PULSE_EVENT. unit: op code."""
 _ESP_F_RESP = FLAG_IS_RESPONSE
-"""esp_cmd FLAGS bit 1: response frame (same bit as the RP2350 protocol). source: ESP32 src/esp_cmd.cpp kFlagIsResponse. unit: bit mask."""
+"""esp_cmd FLAGS bit 1: response frame (same bit as the RP2350 protocol). source: ESP32 include/frame_family.h FLAG_IS_RESPONSE. unit: bit mask."""
 _ESP_F_ERR = FLAG_IS_ERROR
-"""esp_cmd FLAGS bit 2: error response (same bit as the RP2350 protocol). source: ESP32 src/esp_cmd.cpp kFlagIsError. unit: bit mask."""
+"""esp_cmd FLAGS bit 2: error response (same bit as the RP2350 protocol). source: ESP32 include/frame_family.h FLAG_IS_ERROR. unit: bit mask."""
 _ESP_F_EVENT = FLAG_IS_EVENT
-"""esp_cmd FLAGS bit 3: unsolicited event (same bit as the RP2350 protocol). source: ESP32 src/esp_cmd.cpp kFlagIsEvent. unit: bit mask."""
+"""esp_cmd FLAGS bit 3: unsolicited event (same bit as the RP2350 protocol). source: ESP32 include/frame_family.h FLAG_IS_EVENT. unit: bit mask."""
 _ESP_EVENT_FMT = "<IqIIIHHIIq"
 """RING_PULSE_EVENT payload: seq u32 | t_edge_us i64 | fs_hz u32 | n u32 | pre u32 | baseline u16 | peak u16 | peak_index u32 | width u32 | integral i64. source: ESP32 include/esp_cmd.h (kOpRingPulseEvent payload). unit: struct format."""
 _ESP_EVENT_LEN = struct.calcsize(_ESP_EVENT_FMT)

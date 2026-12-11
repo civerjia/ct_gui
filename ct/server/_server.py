@@ -602,7 +602,7 @@ source: design choice. unit: s."""
 
 SCAN_MASK_DEFAULT = 0x3F
 """Default host poll set: channels CH1-6 (bit c = channel c).
-source: RP2350b include/project_config.h kI2CChannelEnableMaskDefault (this
+source: RP2350b include/project_config.h I2C_CHANNEL_ENABLE_MASK_DEFAULT (this
 controller populates 6 of 8 channels). unit: bit mask."""
 
 LINK_TIMEOUT_MEDIUM_S = 2.5
