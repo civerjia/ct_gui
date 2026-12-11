@@ -411,6 +411,12 @@ def decode_shv_status(resp) -> dict[str, Any] | None:
         # Trigger edges the RP2350 rejected this run as too short (1 us level
         # check; arc glitches, 2026-12-11). None = firmware without the filter.
         "triggerGlitches": _proto.shv_status_field(p, "triggerGlitches"),
+        # PIO post-mortem of this run's last inter-pulse timeout (RP2350 fw
+        # 2026-12-11+), taken before the pulser was disabled. None = older
+        # firmware; inside, 0xFF / -32768 = the run had no such timeout.
+        "timeoutPostMortem": (None if _proto.shv_status_field(p, "toLatchPc") is None else {
+            k: _proto.shv_status_field(p, "to" + k) for k in (
+                "LatchPc", "ShiftPc", "PioIrq", "LatchTx", "ShiftTx", "ShiftRx", "Pipeline", "StageLeft")}),
     }
 
 

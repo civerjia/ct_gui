@@ -1285,8 +1285,14 @@ SHV_STATUS_FIELDS = (
     ("rbDropped", "I"), ("rbStale", "I"), ("rbIrqs", "I"), ("gated", "B"),
     ("releasedRows", "H"), ("droppedEdges", "I"), ("suppressedNotHot", "I"),
     ("skippedRows", "H"), ("cuts", "I"), ("cutsLate", "I"), ("triggerGlitches", "I"),
+    ("toLatchPc", "B"), ("toShiftPc", "B"), ("toPioIrq", "B"), ("toLatchTx", "B"),
+    ("toShiftTx", "B"), ("toShiftRx", "B"), ("toPipeline", "h"), ("toStageLeft", "B"),
 )
-"""SHV_GET_STATUS reply fields after the status byte, in wire order, as (name, struct code); little endian. Fields from triggerEdges on are appended by newer firmware. source: RP2350 uart_protocol.md section 17A.0 (SHV_GET_STATUS 0x79), cuts / cutsLate / triggerGlitches included. unit: (name, struct code)."""
+"""SHV_GET_STATUS reply fields after the status byte, in wire order, as (name, struct code); little endian. Fields from triggerEdges on are appended by newer firmware. source: RP2350 uart_protocol.md section 17A.0 (SHV_GET_STATUS 0x79), cuts / cutsLate / triggerGlitches / the to* timeout post-mortem included. unit: (name, struct code)."""
+
+
+SHV_FIELD_CODES = dict(SHV_STATUS_FIELDS)
+"""{field: struct code} of SHV_STATUS_FIELDS, for the signedness of each. unit: struct code"""
 
 
 def _shv_spans() -> dict[str, tuple[int, int]]:
@@ -1326,7 +1332,8 @@ def shv_status_field(p: bytes, name: str):
     """Value of one SHV_GET_STATUS field, or None when an older firmware's shorter
     reply does not hold it (absent, not zero)."""
     start, end = SHV_SPANS[name]
-    return int.from_bytes(p[start:end], "little") if len(p) >= end else None
+    signed = SHV_FIELD_CODES[name].islower()   # struct codes: lower case = signed
+    return int.from_bytes(p[start:end], "little", signed=signed) if len(p) >= end else None
 
 
 def shv_status_flag(p: bytes, bit: int | None, name: str = "capabilityFlags"):
