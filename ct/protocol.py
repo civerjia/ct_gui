@@ -1284,9 +1284,9 @@ SHV_STATUS_FIELDS = (
     ("mismatches", "I"), ("rbSaturated", "I"), ("unsafeSlots", "Q"), ("off_mismatches", "I"),
     ("rbDropped", "I"), ("rbStale", "I"), ("rbIrqs", "I"), ("gated", "B"),
     ("releasedRows", "H"), ("droppedEdges", "I"), ("suppressedNotHot", "I"),
-    ("skippedRows", "H"), ("cuts", "I"), ("cutsLate", "I"),
+    ("skippedRows", "H"), ("cuts", "I"), ("cutsLate", "I"), ("triggerGlitches", "I"),
 )
-"""SHV_GET_STATUS reply fields after the status byte, in wire order, as (name, struct code); little endian. Fields from triggerEdges on are appended by newer firmware. source: RP2350 uart_protocol.md section 17A.0 (SHV_GET_STATUS 0x79); cuts and cutsLate follow it in the v3 firmware (the doc ends at skipped_rows). unit: (name, struct code)."""
+"""SHV_GET_STATUS reply fields after the status byte, in wire order, as (name, struct code); little endian. Fields from triggerEdges on are appended by newer firmware. source: RP2350 uart_protocol.md section 17A.0 (SHV_GET_STATUS 0x79), cuts / cutsLate / triggerGlitches included. unit: (name, struct code)."""
 
 
 def _shv_spans() -> dict[str, tuple[int, int]]:

@@ -408,6 +408,9 @@ def decode_shv_status(resp) -> dict[str, Any] | None:
         # the RP2350 booted. None = firmware without it, not zero.
         "cuts": _proto.shv_status_field(p, "cuts"),
         "cutsLate": _proto.shv_status_field(p, "cutsLate"),
+        # Trigger edges the RP2350 rejected this run as too short (1 us level
+        # check; arc glitches, 2026-12-11). None = firmware without the filter.
+        "triggerGlitches": _proto.shv_status_field(p, "triggerGlitches"),
     }
 
 
